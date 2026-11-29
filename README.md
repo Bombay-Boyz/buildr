@@ -67,6 +67,76 @@ All Cabal passthrough arguments (e.g. `-j8`, `--enable-tests`, `--flags=static`)
 
 ---
 
+## Demonstrations & Visual Showcase
+
+`buildr` includes recorded Event Protocol v1 traces and an automated demonstration harness so you can inspect every view mode, cascading failure scenario, and automatic fallback tier:
+
+### 1. Replay Individual Views
+```bash
+# Graph Frontier View (Default View)
+cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=graph
+
+# Zen View (Single-line for narrow terminal splits or watch loops)
+cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=zen
+
+# Mosaic View (Dense multi-column module grid)
+cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=mosaic
+
+# Plain CI View (GitHub Actions collapsible groups)
+cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=plain
+
+# Linear Accessible View (Zero-redraw screen-reader stream)
+cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=linear
+```
+
+### 2. High-Level Showcase Modules
+Run [`./examples/demo/run-demo.sh`](file:///Users/air/Documents/seby/projects/Haskell/buildr/examples/demo/run-demo.sh) to target specific showcase workflows:
+```bash
+# Single-Package live build and trace replay
+./examples/demo/run-demo.sh --single
+
+# Multi-Package monorepo live build (6 packages) and binary execution
+./examples/demo/run-demo.sh --multi
+
+# Failure cascade demonstration with blocked dependency paths
+./examples/demo/run-demo.sh --failure
+
+# Visual tour across all 5 canonical views
+./examples/demo/run-demo.sh --tour
+
+# Automatic Colour & Font Fallback Showcase (TrueColor, 256-Color, 16-Color, ASCII)
+./examples/demo/run-demo.sh --fallbacks
+
+# Full end-to-end showcase suite
+./examples/demo/run-demo.sh --all
+```
+
+### 3. Inspect Colour Depth & Font Fallback Tiers
+Simulate and inspect how `buildr` adapts across different host environments:
+```bash
+# 24-bit TrueColor (Modern Terminals: Ghostty, iTerm2, WezTerm, VSCode)
+TERM_PROGRAM=Ghostty COLORTERM=truecolor cabal run exe:buildr -- replay examples/demo/single/events/clean-build.jsonl --view=graph
+
+# 256-Colour Palette Downgrade (macOS Terminal.app, tmux, screen)
+TERM_PROGRAM=Apple_Terminal COLORTERM="" TERM=xterm-256color cabal run exe:buildr -- replay examples/demo/single/events/clean-build.jsonl --view=graph
+
+# 16-Colour High-Intensity ANSI (Linux Virtual Consoles, VT100)
+TERM_PROGRAM="" COLORTERM="" TERM=vt100 cabal run exe:buildr -- replay examples/demo/single/events/clean-build.jsonl --view=graph
+
+# Monochrome Mode (NO_COLOR standard)
+NO_COLOR=1 cabal run exe:buildr -- replay examples/demo/single/events/clean-build.jsonl --view=graph
+
+# Strict 7-bit ASCII Glyphs (Non-UTF8 Locales / TERM=dumb)
+LC_ALL=C LANG=C TERM=dumb cabal run exe:buildr -- replay examples/demo/single/events/clean-build.jsonl --view=graph
+```
+
+### 4. Live Environment Health Check
+```bash
+cabal run exe:buildr -- doctor
+```
+
+---
+
 ## Configuration (`buildr.toml`)
 
 Create a `buildr.toml` in your project root or in `~/.config/buildr/config.toml`:
