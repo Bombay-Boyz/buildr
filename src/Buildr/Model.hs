@@ -174,14 +174,15 @@ applyEvent model ev = case eventPayload ev of
     in deriveBlockedAndNotReached uid m1
 
   PayloadModuleStarted uid modName _k _n _src _obj _reas ->
-    updateUnitByPkgOrId uid (\u ->
-      let mods = uiModules u
-      in case Map.lookup modName mods of
-           Nothing ->
-             let newM = ModuleInfo modName (uiId u) (ModCompiling (eventTimestamp ev)) Set.empty False Map.empty
-             in u { uiModules = Map.insert modName newM mods }
-           Just m  -> u { uiModules = Map.insert modName (m { miStatus = ModCompiling (eventTimestamp ev) }) mods }
-      ) model
+    recountBusySlots $
+      updateUnitByPkgOrId uid (\u ->
+        let mods = uiModules u
+        in case Map.lookup modName mods of
+             Nothing ->
+               let newM = ModuleInfo modName (uiId u) (ModCompiling (eventTimestamp ev)) Set.empty False Map.empty
+               in u { uiModules = Map.insert modName newM mods }
+             Just m  -> u { uiModules = Map.insert modName (m { miStatus = ModCompiling (eventTimestamp ev) }) mods }
+        ) model
 
   PayloadModulePhase uid modName phase ms alloc ->
     updateUnitByPkgOrId uid (\u ->
@@ -196,33 +197,35 @@ applyEvent model ev = case eventPayload ev of
       ) model
 
   PayloadModuleFinished uid modName ->
-    updateUnitByPkgOrId uid (\u ->
-      let mods = uiModules u
-      in case Map.lookup modName mods of
-           Nothing ->
-             let newM = ModuleInfo modName (uiId u) (ModDone 1 0) Set.empty True Map.empty
-             in u { uiModules = Map.insert modName newM mods }
-           Just m  ->
-             let totalMs = sum (map fst (Map.elems (miPhases m)))
-                 totalAlloc = sum (map snd (Map.elems (miPhases m)))
-                 elapsedFallback = case miStatus m of
-                                     ModCompiling started ->
-                                       max 1 ((eventTimestamp ev - started) `div` 1000000)
-                                     _ -> 1
-                 finalMs = if totalMs > 0 then totalMs else elapsedFallback
-                 newStatus = ModDone finalMs totalAlloc
-             in u { uiModules = Map.insert modName (m { miStatus = newStatus, miHasReportedFinish = True }) mods }
-      ) model
+    recountBusySlots $
+      updateUnitByPkgOrId uid (\u ->
+        let mods = uiModules u
+        in case Map.lookup modName mods of
+             Nothing ->
+               let newM = ModuleInfo modName (uiId u) (ModDone 1 0) Set.empty True Map.empty
+               in u { uiModules = Map.insert modName newM mods }
+             Just m  ->
+               let totalMs = sum (map fst (Map.elems (miPhases m)))
+                   totalAlloc = sum (map snd (Map.elems (miPhases m)))
+                   elapsedFallback = case miStatus m of
+                                       ModCompiling started ->
+                                         max 1 ((eventTimestamp ev - started) `div` 1000000)
+                                       _ -> 1
+                   finalMs = if totalMs > 0 then totalMs else elapsedFallback
+                   newStatus = ModDone finalMs totalAlloc
+               in u { uiModules = Map.insert modName (m { miStatus = newStatus, miHasReportedFinish = True }) mods }
+        ) model
 
   PayloadModuleSkipped uid modName reas ->
-    updateUnitByPkgOrId uid (\u ->
-      let mods = uiModules u
-      in case Map.lookup modName mods of
-           Nothing ->
-             let newM = ModuleInfo modName (uiId u) (ModSkipped reas) Set.empty False Map.empty
-             in u { uiModules = Map.insert modName newM mods }
-           Just m  -> u { uiModules = Map.insert modName (m { miStatus = ModSkipped reas }) mods }
-      ) model
+    recountBusySlots $
+      updateUnitByPkgOrId uid (\u ->
+        let mods = uiModules u
+        in case Map.lookup modName mods of
+             Nothing ->
+               let newM = ModuleInfo modName (uiId u) (ModSkipped reas) Set.empty False Map.empty
+               in u { uiModules = Map.insert modName newM mods }
+             Just m  -> u { uiModules = Map.insert modName (m { miStatus = ModSkipped reas }) mods }
+        ) model
 
   PayloadDiagnostic _mu diag ->
     model { bmDiagnostics = if diag `elem` bmDiagnostics model then bmDiagnostics model else diag : bmDiagnostics model }
@@ -231,9 +234,21 @@ applyEvent model ev = case eventPayload ev of
     model { bmBusySlots = busy, bmTotalSlots = total }
 
   PayloadBuildDone outcome _counts _wallNs ->
-    model { bmCompleted = True, bmOutcome = Just outcome }
+    model { bmCompleted = True, bmOutcome = Just outcome, bmBusySlots = 0 }
 
   _ -> model
+
+-- | Recalculates the active busy slots count from compiling modules (§14).
+recountBusySlots :: BuildModel -> BuildModel
+recountBusySlots model =
+  let compilingCount = length [ ()
+                              | u <- Map.elems (bmUnits model)
+                              , m <- Map.elems (uiModules u)
+                              , case miStatus m of
+                                  ModCompiling _ -> True
+                                  _              -> False
+                              ]
+  in model { bmBusySlots = compilingCount }
 
 -- | Propagates blocked and not-reached states for modules in a failed or stopped unit.
 deriveBlockedAndNotReached :: Text -> BuildModel -> BuildModel

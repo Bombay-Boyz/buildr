@@ -118,3 +118,9 @@ This document tracks implementation items, architectural enhancements, and bench
   - Implemented pure `computeMedianAbsoluteError`, `computeMedianAbsolutePercentageError`, and `countHistoricalOverruns` in `Buildr.History`.
   - Surfaced Median Absolute Error (MAE in ms), Median Absolute Percentage Error (MAPE %), Criterion B6 status, and historical overrun counts in `buildr stats`.
   - Verified with QuickCheck Property 48.
+- [x] **Dynamic Job Slots & Concurrency Semaphore Tracking (§12.1, §14, §18)**:
+  - Added pure `parseJobSlots` in `Buildr.Cli` supporting `-j<N>`, `-j <N>`, `--jobs=<N>`, `--jobs <N>`, and `-jsem <semaphore>` with fallback to CPU capability detection (`getNumCapabilities`).
+  - Emitted `PayloadSlotsChanged` derived event on build initialization to populate the total available concurrency slots.
+  - Implemented `recountBusySlots` in `Buildr.Model` to dynamically synchronize `bmBusySlots` across module compilation lifecycle (`PayloadModuleStarted`, `PayloadModuleFinished`, `PayloadModuleFailed`, `PayloadModuleSkipped`) and reset to 0 upon `PayloadBuildDone`.
+  - Surfaced active and total concurrency slots dynamically in the Graph Frontier header (`Slots: busy/total`).
+  - Verified with QuickCheck Properties 49 and 50.

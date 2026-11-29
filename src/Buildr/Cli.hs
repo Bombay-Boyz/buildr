@@ -29,6 +29,7 @@ module Buildr.Cli
     -- * Pure Argument Partitioning (§18)
   , partitionCliArgs
   , isCabalQueryArg
+  , parseJobSlots
     -- * Execution & Routing
   , runBuildrCli
   , runCabalBuildrCli
@@ -175,6 +176,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Conc (getNumCapabilities)
 import System.Directory
   ( canonicalizePath
   , createDirectoryIfMissing
@@ -296,6 +298,28 @@ isCabalQueryArg = \case
   "--only-configure"   -> Just QueryOnlyConfigure
   "--only-download"    -> Just QueryOnlyDownload
   _                    -> Nothing
+
+-- | Parses requested concurrency slot limits from Cabal options or command-line arguments (§14, §18).
+-- Recognizes -j<N>, -j <N>, --jobs=<N>, --jobs <N>, and -jsem <semaphore>.
+parseJobSlots :: [String] -> Maybe Int
+parseJobSlots = \case
+  [] -> Nothing
+  ("-j" : val : rest)
+    | Just n <- readMaybe val, n > 0 -> Just n
+    | otherwise -> parseJobSlots rest
+  ("--jobs" : val : rest)
+    | Just n <- readMaybe val, n > 0 -> Just n
+    | otherwise -> parseJobSlots rest
+  ("-jsem" : _sem : rest) ->
+    case parseJobSlots rest of
+      Just n  -> Just n
+      Nothing -> Just 8
+  (tok : rest)
+    | "-j" `isPrefixOf` tok && length tok > 2
+    , Just n <- readMaybe (drop 2 tok), n > 0 -> Just n
+    | "--jobs=" `isPrefixOf` tok
+    , Just n <- readMaybe (drop 7 tok), n > 0 -> Just n
+    | otherwise -> parseJobSlots rest
 
 -- | Purely partitions and interprets command-line arguments.
 -- When 'isCabalPluginMode' is 'True' (invoked as @cabal-buildr@), arguments without an explicit
@@ -677,8 +701,11 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           TIO.putStrLn (describeError (BuildrPlanError err))
           exitFailure
         Right units -> do
-          let planEvent = mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady units)
-              m0 = applyEvent initialModel planEvent
+          capsCount <- getNumCapabilities
+          let detectedSlots = fromMaybe (max 1 capsCount) (parseJobSlots (cabalArgs <> targets))
+              slotsEvent = mkEvent 1 0 SrcBuildr ValueDerived (PayloadSlotsChanged 0 detectedSlots)
+              planEvent = mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady units)
+              m0 = foldEvents initialModel [planEvent, slotsEvent]
 
           -- Discover upfront module dependency graph for local units (§8.2, §10, §14)
           graphEvents <- discoverLocalUnitGraphs units

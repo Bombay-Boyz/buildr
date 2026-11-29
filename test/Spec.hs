@@ -1119,6 +1119,33 @@ prop_computeMedianAbsoluteErrorBounded = property $
          && overruns == 1
        _ -> False
 
+-- | Property 49: Concurrency slot limit parsing correctly identifies -j, --jobs, and -jsem (§14, §18).
+prop_parseJobSlotsSound :: Property
+prop_parseJobSlotsSound = property $
+  parseJobSlots ["-j4"] == Just 4
+  && parseJobSlots ["-j", "8"] == Just 8
+  && parseJobSlots ["--jobs=12"] == Just 12
+  && parseJobSlots ["--jobs", "16"] == Just 16
+  && parseJobSlots ["-jsem", "buildr-sem"] == Just 8
+  && parseJobSlots ["-jsem", "buildr-sem", "-j6"] == Just 6
+  && parseJobSlots ["--view", "zen", "-k"] == Nothing
+
+-- | Property 50: Pure model busy slots dynamically track compiling modules (§14).
+prop_busySlotsTracksCompilingModules :: Property
+prop_busySlotsTracksCompilingModules = property $
+  let evStart1 = mkEvent 1 100 SrcGhc ValueObserved (PayloadModuleStarted "lib:app" "Mod.A" 1 10 "src/Mod/A.hs" "build/Mod/A.o" Nothing)
+      evStart2 = mkEvent 2 200 SrcGhc ValueObserved (PayloadModuleStarted "lib:app" "Mod.B" 2 10 "src/Mod/B.hs" "build/Mod/B.o" Nothing)
+      evFinish1 = mkEvent 3 300 SrcGhc ValueObserved (PayloadModuleFinished "lib:app" "Mod.A")
+      evFinish2 = mkEvent 4 400 SrcGhc ValueObserved (PayloadModuleFinished "lib:app" "Mod.B")
+      m1 = applyEvent initialModel evStart1
+      m2 = applyEvent m1 evStart2
+      m3 = applyEvent m2 evFinish1
+      m4 = applyEvent m3 evFinish2
+  in bmBusySlots m1 == 1
+  && bmBusySlots m2 == 2
+  && bmBusySlots m3 == 1
+  && bmBusySlots m4 == 0
+
 -- | Comprehensive verification of non-Haskell Event Protocol v1 producer integration (§23 Phase 3).
 runNonHaskellProducerTests :: IO Bool
 runNonHaskellProducerTests = do
@@ -1256,6 +1283,8 @@ main = do
   res46 <- quickCheckResult (withNumTests 100 prop_attachStoreLogBoundsToTwentyLines)
   res47 <- quickCheckResult (withNumTests 100 prop_summaryBlockRendersStoreLogTail)
   res48 <- quickCheckResult (withNumTests 100 prop_computeMedianAbsoluteErrorBounded)
+  res49 <- quickCheckResult (withNumTests 100 prop_parseJobSlotsSound)
+  res50 <- quickCheckResult (withNumTests 100 prop_busySlotsTracksCompilingModules)
 
   let allPassed = bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
                       && isSuccess res1 && isSuccess res2 && isSuccess res3
@@ -1274,6 +1303,7 @@ main = do
                       && isSuccess res40 && isSuccess res41 && isSuccess res42
                       && isSuccess res43 && isSuccess res44 && isSuccess res45
                       && isSuccess res46 && isSuccess res47 && isSuccess res48
+                      && isSuccess res49 && isSuccess res50
   if allPassed
     then do
       putStrLn "\nAll QuickCheck properties, IPC tests, and boundary invariants PASSED."
