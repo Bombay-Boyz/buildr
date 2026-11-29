@@ -1146,6 +1146,48 @@ prop_busySlotsTracksCompilingModules = property $
   && bmBusySlots m3 == 1
   && bmBusySlots m4 == 0
 
+-- | Property 51: Weighted critical path duration matches sum of durations on longest chain (§10.4, §16).
+prop_computeWeightedCriticalPathMonotonic :: Property
+prop_computeWeightedCriticalPathMonotonic = property $
+  let leafMod = ModuleInfo "Mod.Leaf" "lib:app" (ModDone 450 2000) (Set.singleton "Mod.Root") True Map.empty
+      rootMod = ModuleInfo "Mod.Root" "lib:app" (ModDone 250 1000) Set.empty True Map.empty
+      unitInfo = UnitInfo "lib:app" "lib:app" (UnitBuilding 100) (Map.fromList [("Mod.Root", rootMod), ("Mod.Leaf", leafMod)])
+      mWithDeps = initialModel { bmUnits = Map.singleton "lib:app" unitInfo }
+      (critPath, critDur) = computeWeightedCriticalPath mWithDeps
+  in critPath == ["Mod.Root", "Mod.Leaf"]
+  && critDur == 700
+
+-- | Property 52: Theme TOML serialization and parsing round-trips losslessly (§17, §18).
+prop_parseThemeTomlRoundTrip :: Property
+prop_parseThemeTomlRoundTrip = property $
+  let tomlStr = renderThemeToml rasikaTheme
+  in case parseThemeToml tomlStr of
+       Left _ -> False
+       Right parsedTheme ->
+         themeName parsedTheme == themeName rasikaTheme
+         && themeBackground parsedTheme == themeBackground rasikaTheme
+         && themePalette parsedTheme == themePalette rasikaTheme
+
+-- | Property 53: Watch mode source file recognition accurately filters extensions and project files (§18).
+prop_isSourceFileSound :: Property
+prop_isSourceFileSound = property $
+  isSourceFile "src/Buildr/Cli.hs"
+  && isSourceFile "test/Spec.hs"
+  && isSourceFile "src/Lib.lhs"
+  && isSourceFile "buildr.cabal"
+  && isSourceFile "buildr.toml"
+  && isSourceFile "cabal.project"
+  && isSourceFile "cabal.project.local"
+  && not (isSourceFile "dist-newstyle/build/Main.o")
+  && not (isSourceFile "dist-newstyle/build/Main.hi")
+  && not (isSourceFile "buildr.log")
+  && not (isSourceFile "README.md")
+  && shouldIgnoreDirectory ".git"
+  && shouldIgnoreDirectory "dist-newstyle"
+  && shouldIgnoreDirectory ".gemini"
+  && not (shouldIgnoreDirectory "src")
+  && not (shouldIgnoreDirectory "app")
+
 -- | Comprehensive verification of non-Haskell Event Protocol v1 producer integration (§23 Phase 3).
 runNonHaskellProducerTests :: IO Bool
 runNonHaskellProducerTests = do
@@ -1285,6 +1327,9 @@ main = do
   res48 <- quickCheckResult (withNumTests 100 prop_computeMedianAbsoluteErrorBounded)
   res49 <- quickCheckResult (withNumTests 100 prop_parseJobSlotsSound)
   res50 <- quickCheckResult (withNumTests 100 prop_busySlotsTracksCompilingModules)
+  res51 <- quickCheckResult (withNumTests 100 prop_computeWeightedCriticalPathMonotonic)
+  res52 <- quickCheckResult (withNumTests 100 prop_parseThemeTomlRoundTrip)
+  res53 <- quickCheckResult (withNumTests 100 prop_isSourceFileSound)
 
   let allPassed = bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
                       && isSuccess res1 && isSuccess res2 && isSuccess res3
@@ -1304,6 +1349,7 @@ main = do
                       && isSuccess res43 && isSuccess res44 && isSuccess res45
                       && isSuccess res46 && isSuccess res47 && isSuccess res48
                       && isSuccess res49 && isSuccess res50
+                      && isSuccess res51 && isSuccess res52 && isSuccess res53
   if allPassed
     then do
       putStrLn "\nAll QuickCheck properties, IPC tests, and boundary invariants PASSED."

@@ -43,6 +43,11 @@ module Buildr.Cli
   , runStats
   , runTheme
   , runDoctor
+    -- * Watch Mode Helpers (§18)
+  , isSourceFile
+  , shouldIgnoreDirectory
+  , scanSourceModTimes
+  , hasFileChanges
     -- * Informational Formatting
   , formatCliHelp
   , formatCliVersion
@@ -144,6 +149,7 @@ import Buildr.Theme
   , builtinThemes
   , checkThemeContrast
   , getThemeByName
+  , parseThemeToml
   , previewTheme
   , rasikaTheme
   )
@@ -175,6 +181,7 @@ import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
+import Data.Time.Clock (UTCTime)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc (getNumCapabilities)
 import System.Directory
@@ -184,11 +191,13 @@ import System.Directory
   , doesFileExist
   , findExecutable
   , getCurrentDirectory
+  , getModificationTime
   , getTemporaryDirectory
+  , listDirectory
   )
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess, exitWith)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO
   ( Handle
   , hFlush
@@ -1139,12 +1148,68 @@ liveRenderLoop caps modelVar tuiVar = forever $ do
     TIO.putStr frame
     hFlush stdout
 
--- | Watch mode rebuilding targets on change (§18).
+-- | Purely checks if a file is a source or project configuration file watched by buildr (§18).
+isSourceFile :: FilePath -> Bool
+isSourceFile fp =
+  let ext = takeExtension fp
+      base = takeFileName fp
+  in (ext `elem` [".hs", ".lhs", ".cabal", ".toml"])
+     || (base `elem` ["cabal.project", "cabal.project.local", "buildr.toml"])
+
+-- | Purely checks if a directory should be skipped during file watching (§18).
+shouldIgnoreDirectory :: FilePath -> Bool
+shouldIgnoreDirectory dir =
+  let name = takeFileName dir
+  in name `elem` [".git", "dist-newstyle", ".gemini", ".bgo", "_build", "dist", ".stack-work", "tmp"]
+
+-- | Recursively scans for source files in a directory and records their modification timestamps (§18).
+scanSourceModTimes :: FilePath -> IO (Map.Map FilePath UTCTime)
+scanSourceModTimes root = do
+  exists <- doesDirectoryExist root
+  if not exists
+    then pure Map.empty
+    else go root Map.empty
+  where
+    go dir acc = do
+      entries <- listDirectory dir
+      foldM (\curAcc item -> do
+        let fullPath = dir </> item
+        isDir <- doesDirectoryExist fullPath
+        if isDir
+          then if shouldIgnoreDirectory fullPath
+                 then pure curAcc
+                 else go fullPath curAcc
+          else if isSourceFile fullPath
+                 then do
+                   mtime <- getModificationTime fullPath
+                   pure (Map.insert fullPath mtime curAcc)
+                 else pure curAcc
+        ) acc entries
+
+-- | Purely checks if two file modification maps differ (§18).
+hasFileChanges :: Map.Map FilePath UTCTime -> Map.Map FilePath UTCTime -> Bool
+hasFileChanges oldMap newMap = oldMap /= newMap
+
+-- | Watch mode rebuilding targets continuously on change (§18).
 runWatch :: [String] -> IO ()
 runWatch targets = do
-  putStrLn "buildr watch: starting continuous rebuild loop..."
-  putStrLn ("Monitoring workspace for targets: " <> unwords targets)
+  putStrLn "=== buildr watch: continuous rebuild mode (default: zen view) ==="
+  putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
+  -- Perform initial build
   runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [])
+  initialTimes <- scanSourceModTimes "."
+  watchLoop initialTimes
+  where
+    watchLoop lastTimes = do
+      threadDelay 500000 -- 500ms debounced polling interval (§20)
+      currentTimes <- scanSourceModTimes "."
+      if hasFileChanges lastTimes currentTimes
+        then do
+          putStr "\ESC[2J\ESC[H" -- Clear terminal and reposition cursor (§19, §20)
+          putStrLn "=== Change detected. Rebuilding... ==="
+          runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [])
+          watchLoop currentTimes
+        else watchLoop lastTimes
 
 -- | Why mode showing rebuild reasons and interface diffs (§14, §18).
 runWhy :: String -> Maybe String -> IO ()
@@ -1212,24 +1277,46 @@ runTheme = \case
   ("list":_) -> do
     putStrLn "Available themes: "
     mapM_ (TIO.putStrLn . ("  * " <>) . themeName) builtinThemes
-  ("preview":name:_) ->
-    case getThemeByName (T.pack name) of
-      Just t  -> TIO.putStr (previewTheme t)
-      Nothing -> putStrLn ("Unknown theme: " <> name)
+  ("preview":name:_) -> do
+    isFile <- doesFileExist name
+    if isFile
+      then do
+        content <- TIO.readFile name
+        case parseThemeToml content of
+          Left err -> putStrLn ("Failed to parse theme TOML file '" <> name <> "': " <> T.unpack err)
+          Right t  -> TIO.putStr (previewTheme t)
+      else case getThemeByName (T.pack name) of
+        Just t  -> TIO.putStr (previewTheme t)
+        Nothing -> putStrLn ("Unknown theme or file not found: " <> name)
   ("preview":[]) ->
     TIO.putStr (previewTheme rasikaTheme)
-  ("check":name:_) ->
-    case getThemeByName (T.pack name) of
-      Just t -> do
-        putStrLn ("Checking contrast ratios for theme '" <> name <> "' against WCAG 2.1 (minimum 4.5:1):")
-        let results = checkThemeContrast t
-        mapM_ (\(role, ratio, pass) ->
-          let status = if pass then "PASS" else "FAIL"
-              ratioVal = (fromIntegral (round (ratio * 10.0) :: Int) / 10.0) :: Double
-              ratioStr = show ratioVal <> ":1"
-          in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
-          ) results
-      Nothing -> putStrLn ("Unknown theme: " <> name)
+  ("check":name:_) -> do
+    isFile <- doesFileExist name
+    if isFile
+      then do
+        content <- TIO.readFile name
+        case parseThemeToml content of
+          Left err -> putStrLn ("Failed to parse theme TOML file '" <> name <> "': " <> T.unpack err)
+          Right t -> do
+            putStrLn ("Checking contrast ratios for theme file '" <> name <> "' against WCAG 2.1 (minimum 4.5:1):")
+            let results = checkThemeContrast t
+            mapM_ (\(role, ratio, pass) ->
+              let status = if pass then "PASS" else "FAIL"
+                  ratioVal = (fromIntegral (round (ratio * 10.0) :: Int) / 10.0) :: Double
+                  ratioStr = show ratioVal <> ":1"
+              in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
+              ) results
+      else case getThemeByName (T.pack name) of
+        Just t -> do
+          putStrLn ("Checking contrast ratios for theme '" <> name <> "' against WCAG 2.1 (minimum 4.5:1):")
+          let results = checkThemeContrast t
+          mapM_ (\(role, ratio, pass) ->
+            let status = if pass then "PASS" else "FAIL"
+                ratioVal = (fromIntegral (round (ratio * 10.0) :: Int) / 10.0) :: Double
+                ratioStr = show ratioVal <> ":1"
+            in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
+            ) results
+        Nothing -> putStrLn ("Unknown theme or file not found: " <> name)
   ("check":[]) ->
     runTheme ["check", "rasika"]
   ("use":name:_) ->

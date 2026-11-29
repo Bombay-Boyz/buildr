@@ -34,6 +34,7 @@ module Buildr.View
   , computeHeaviestModule
   , computeSlowestModule
   , computeCriticalPath
+  , computeWeightedCriticalPath
   ) where
 
 import Buildr.Event
@@ -56,6 +57,7 @@ import Data.Int (Int64)
 import Data.List (maximumBy, partition)
 import qualified Data.Map.Strict as Map
 import Data.Ord (comparing)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -312,25 +314,46 @@ computeSlowestModule model =
        then Nothing
        else Just (maximumBy (comparing snd) doneDurations)
 
--- | Approximates the critical path (longest chain by module count and dependencies).
-computeCriticalPath :: BuildModel -> [Text]
-computeCriticalPath model =
+-- | Computes the weighted critical path (longest path through the dependency DAG by reported durations).
+-- Unfinished modules use 1000ms estimate fallback per §10.4.
+computeWeightedCriticalPath :: BuildModel -> ([Text], Int64)
+computeWeightedCriticalPath model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
       modMap = Map.fromList [ (miName m, m) | m <- allMods ]
-      longestFrom name visited =
+      nodeWeight m = case miStatus m of
+        ModDone ms _ -> max 1 ms
+        _            -> 1000
+
+      -- Successors: modules that directly depend on `name`
+      succsOf name = [ miName other | other <- allMods, name `Set.member` miDependencies other ]
+
+      -- DFS search for longest weighted dependency path
+      longestWeightedFrom name visited =
         if name `elem` visited
-          then []
+          then ([], 0)
           else case Map.lookup name modMap of
-                 Nothing -> [name]
-                 Just _ ->
-                   let deps = [ d | d <- Map.keys (Map.filter (\other -> name `elem` miDependencies other) modMap) ]
-                   in if null deps
-                        then [name]
-                        else name : maximumBy (comparing length) (map (\d -> longestFrom d (name : visited)) deps)
+                 Nothing -> ([name], 0)
+                 Just m ->
+                   let w = nodeWeight m
+                       succs = succsOf name
+                       validSuccs = filter (`notElem` visited) succs
+                   in if null validSuccs
+                        then ([name], w)
+                        else
+                          let paths = map (\s -> longestWeightedFrom s (name : visited)) validSuccs
+                              (bestPath, bestWeight) = maximumBy (comparing snd) paths
+                          in (name : bestPath, w + bestWeight)
+
       roots = [ miName m | m <- allMods, null (miDependencies m) ]
-  in if null roots
-       then map miName (take 5 allMods)
-       else maximumBy (comparing length) (map (\r -> longestFrom r []) roots)
+  in if null allMods
+       then ([], 0)
+       else if null roots
+              then (map miName (take 5 allMods), sum (map nodeWeight (take 5 allMods)))
+              else maximumBy (comparing snd) (map (\r -> longestWeightedFrom r []) roots)
+
+-- | Approximates the critical path (longest chain by module count and dependencies).
+computeCriticalPath :: BuildModel -> [Text]
+computeCriticalPath model = fst (computeWeightedCriticalPath model)
 
 -- | Formats a human-readable duration in milliseconds to seconds / minutes.
 formatDurationMs :: Int64 -> Text
@@ -382,10 +405,12 @@ renderSummaryBlock model wallTimeNs =
           "Slowest module:  " <> name <> " (" <> formatDurationMs dur <> ")"
         Nothing -> "Slowest module:  none recorded"
 
-      critPath = computeCriticalPath model
+      (critPath, critDur) = computeWeightedCriticalPath model
       critPathLine = if null critPath
                        then ""
                        else "Critical path:   " <> T.intercalate " -> " (take 6 critPath)
+                            <> (if length critPath > 6 then " -> ..." else "")
+                            <> " [" <> formatDurationMs critDur <> "]"
 
       failedUnits = [ uiId u | u <- Map.elems (bmUnits model), any isModFailed (Map.elems (uiModules u)) ]
       isModFailed m = case miStatus m of

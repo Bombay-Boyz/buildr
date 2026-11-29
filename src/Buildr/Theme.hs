@@ -30,6 +30,11 @@ module Buildr.Theme
     -- * Verification & Preview
   , checkThemeContrast
   , previewTheme
+    -- * TOML Codecs (§17, §18)
+  , parseThemeToml
+  , renderThemeToml
+  , hexOfColor
+  , parseSemanticRole
   ) where
 
 import Data.Aeson (FromJSON, FromJSONKey, ToJSON, ToJSONKey)
@@ -330,3 +335,150 @@ previewTheme theme =
        , "  " <> paint RoleDiagError "error [GHC-12345]" <> " in " <> paint RoleDiagFilename "src/Main.hs:12:4"
        , "  " <> paint RoleDiagWarning "warning [-Wunused-imports]" <> " " <> paint RoleDiagHelp "Consider removing"
        ]
+
+-- | Formats an RGB color into a 6-digit hex string (e.g. \"#A3BE8C\").
+hexOfColor :: RgbColor -> Text
+hexOfColor (RgbColor r g b) =
+  let pad s = if length s == 1 then "0" ++ s else s
+  in "#" <> T.pack (pad (showHex r "") <> pad (showHex g "") <> pad (showHex b ""))
+
+-- | Purely renders a Theme as a valid TOML document complying with §17.
+renderThemeToml :: Theme -> Text
+renderThemeToml theme =
+  let bgHex = hexOfColor (themeBackground theme)
+      renderRoleGroup grp =
+        [ "[" <> grp <> "]" ]
+        ++ [ T.drop (T.length grp + 1) (roleLabel r) <> " = \"" <> hexOfColor col <> "\""
+           | (r, col) <- Map.toList (themePalette theme)
+           , (grp <> ".") `T.isPrefixOf` roleLabel r
+           ]
+  in T.unlines $
+       [ "name = \"" <> themeName theme <> "\""
+       , "description = \"" <> themeDescription theme <> "\""
+       , "background = \"" <> bgHex <> "\""
+       , ""
+       ]
+       ++ renderRoleGroup "state" ++ [""]
+       ++ renderRoleGroup "phase" ++ [""]
+       ++ renderRoleGroup "diag" ++ [""]
+       ++ renderRoleGroup "chrome"
+
+-- | Parses a semantic role from section and key names.
+parseSemanticRole :: Text -> Text -> Maybe SemanticRole
+parseSemanticRole sec key =
+  let full = if T.null sec then key else sec <> "." <> key
+      normalized
+        | Just k <- T.stripPrefix "states." full      = "state." <> k
+        | Just k <- T.stripPrefix "phases." full      = "phase." <> k
+        | Just k <- T.stripPrefix "diagnostics." full = "diag." <> k
+        | otherwise                                   = full
+  in case normalized of
+    "state.done"           -> Just RoleStateDone
+    "state.done-dim"       -> Just RoleStateDoneDim
+    "state.compiling"      -> Just RoleStateCompiling
+    "state.overrun"        -> Just RoleStateOverrun
+    "state.waiting"        -> Just RoleStateWaiting
+    "state.skipped"        -> Just RoleStateSkipped
+    "state.failed"         -> Just RoleStateFailed
+    "state.blocked"        -> Just RoleStateBlocked
+    "state.not-reached"    -> Just RoleStateNotReached
+    "phase.parse"          -> Just RolePhaseParse
+    "phase.typecheck"      -> Just RolePhaseTypecheck
+    "phase.simplify"       -> Just RolePhaseSimplify
+    "phase.codegen"        -> Just RolePhaseCodegen
+    "phase.other"          -> Just RolePhaseOther
+    "diag.error"           -> Just RoleDiagError
+    "diag.warning"         -> Just RoleDiagWarning
+    "diag.advice"          -> Just RoleDiagAdvice
+    "diag.label-primary"   -> Just RoleDiagLabelPrimary
+    "diag.label-secondary" -> Just RoleDiagLabelSecondary
+    "diag.code"            -> Just RoleDiagCode
+    "diag.flag"            -> Just RoleDiagFlag
+    "diag.help"            -> Just RoleDiagHelp
+    "diag.link"            -> Just RoleDiagLink
+    "diag.gutter"          -> Just RoleDiagGutter
+    "diag.frame"           -> Just RoleDiagFrame
+    "diag.filename"        -> Just RoleDiagFilename
+    "chrome.text"          -> Just RoleChromeText
+    "chrome.text-strong"   -> Just RoleChromeTextStrong
+    "chrome.muted"         -> Just RoleChromeMuted
+    "chrome.muted-strong"  -> Just RoleChromeMutedStrong
+    "chrome.accent"        -> Just RoleChromeAccent
+    "chrome.background"    -> Just RoleChromeBackground
+    _                      -> Nothing
+
+-- | Purely parses a Theme from TOML content complying with §17.
+parseThemeToml :: Text -> Either Text Theme
+parseThemeToml input =
+  let rawLines = map cleanLine (T.lines input)
+      cleanLine l =
+        let stripped = T.strip l
+            stripComment txt
+              | T.null txt = ""
+              | otherwise =
+                  let (pre, post) = T.break (\c -> c == '#' || c == '"' || c == '\'') txt
+                  in case T.uncons post of
+                       Nothing -> pre
+                       Just ('#', _) -> T.strip pre
+                       Just ('"', rest) ->
+                         let (quoted, after) = T.break (== '"') rest
+                         in pre <> "\"" <> quoted <> (if T.null after then "" else "\"") <> stripComment (T.drop 1 after)
+                       Just ('\'', rest) ->
+                         let (quoted, after) = T.break (== '\'') rest
+                         in pre <> "'" <> quoted <> (if T.null after then "" else "'") <> stripComment (T.drop 1 after)
+                       Just (_, _) -> pre
+        in T.strip (stripComment stripped)
+
+      step (curSec, mName, mDesc, mBg, roles) line
+        | T.null line = Right (curSec, mName, mDesc, mBg, roles)
+        | "[" `T.isPrefixOf` line && "]" `T.isSuffixOf` line =
+            let secName = T.strip (T.drop 1 (T.dropEnd 1 line))
+            in Right (secName, mName, mDesc, mBg, roles)
+        | "=" `T.isInfixOf` line =
+            let (kRaw, vWithEq) = T.breakOn "=" line
+                k = T.strip kRaw
+                v = T.strip (T.drop 1 vWithEq)
+                unquote s =
+                  if (T.isPrefixOf "\"" s && T.isSuffixOf "\"" s && T.length s >= 2)
+                     || (T.isPrefixOf "'" s && T.isSuffixOf "'" s && T.length s >= 2)
+                    then T.drop 1 (T.dropEnd 1 s)
+                    else s
+                val = unquote v
+            in case (curSec, k) of
+                 ("", "name") -> Right (curSec, Just val, mDesc, mBg, roles)
+                 ("theme", "name") -> Right (curSec, Just val, mDesc, mBg, roles)
+                 ("", "description") -> Right (curSec, mName, Just val, mBg, roles)
+                 ("theme", "description") -> Right (curSec, mName, Just val, mBg, roles)
+                 ("", "background") ->
+                   case hexColor val of
+                     Just col -> Right (curSec, mName, mDesc, Just col, roles)
+                     Nothing  -> Left ("Invalid hex background color: " <> val)
+                 ("theme", "background") ->
+                   case hexColor val of
+                     Just col -> Right (curSec, mName, mDesc, Just col, roles)
+                     Nothing  -> Left ("Invalid hex background color: " <> val)
+                 _ ->
+                   case parseSemanticRole curSec k of
+                     Just role ->
+                       case hexColor val of
+                         Just col -> Right (curSec, mName, mDesc, mBg, Map.insert role col roles)
+                         Nothing  -> Left ("Invalid hex color for role " <> roleLabel role <> ": " <> val)
+                     Nothing ->
+                       Right (curSec, mName, mDesc, mBg, roles)
+        | otherwise = Right (curSec, mName, mDesc, mBg, roles)
+
+      foldResult = foldl (\acc l -> acc >>= \st -> step st l) (Right ("", Nothing, Nothing, Nothing, Map.empty)) rawLines
+  in case foldResult of
+       Left err -> Left err
+       Right (_, mName, mDesc, mBg, roles) ->
+         let name = fromMaybe "custom" mName
+             desc = fromMaybe "Custom imported theme" mDesc
+             bg = fromMaybe (RgbColor 24 26 31) mBg
+             baseRoles = themePalette rasikaTheme
+             mergedRoles = Map.union roles baseRoles
+         in Right Theme
+              { themeName        = name
+              , themeDescription = desc
+              , themeBackground  = bg
+              , themePalette     = mergedRoles
+              }

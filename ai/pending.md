@@ -124,3 +124,21 @@ This document tracks implementation items, architectural enhancements, and bench
   - Implemented `recountBusySlots` in `Buildr.Model` to dynamically synchronize `bmBusySlots` across module compilation lifecycle (`PayloadModuleStarted`, `PayloadModuleFinished`, `PayloadModuleFailed`, `PayloadModuleSkipped`) and reset to 0 upon `PayloadBuildDone`.
   - Surfaced active and total concurrency slots dynamically in the Graph Frontier header (`Slots: busy/total`).
   - Verified with QuickCheck Properties 49 and 50.
+
+---
+
+## 8. Advanced Core Analytics, Continuous Watch & Theme Loading (§10.4, §16, §17, §18, §20)
+
+- [x] **Weighted Critical Path Engine (§10.4, §16)**:
+  - Implemented `computeWeightedCriticalPath` in `Buildr.View` finding the longest weighted chain through the dependency DAG using reported compilation times (`ModDone ms alloc`) and estimated durations for pending/compiling modules.
+  - Enhanced `renderSummaryBlock` to surface the full weighted critical path duration (`[<duration>]`) and module path chain.
+  - Verified with QuickCheck Property 51 (`prop_computeWeightedCriticalPathMonotonic`).
+- [x] **External Theme TOML Codecs & Contract Verification (`buildr theme check FILE`) (§17, §18)**:
+  - Implemented pure `parseThemeToml`, `renderThemeToml`, `parseSemanticRole`, and `hexOfColor` in `Buildr.Theme`.
+  - Added support in `buildr theme check <file>` and `buildr theme preview <file>` to inspect and validate external custom TOML theme files against WCAG 2.1 minimum 4.5:1 contrast requirements.
+  - Verified with QuickCheck Property 52 (`prop_parseThemeTomlRoundTrip`).
+- [x] **Continuous File Watch Mode (`buildr watch`) (§18, §19, §20)**:
+  - Implemented pure `isSourceFile` and `shouldIgnoreDirectory` to filter workspace sources (`.hs`, `.lhs`, `.cabal`, `.toml`, `cabal.project`).
+  - Added `scanSourceModTimes` and `hasFileChanges` with 500ms debounced change detection.
+  - Enhanced `runWatch` in `Buildr.Cli` into a continuous rebuild loop with terminal screen clearing (`\ESC[2J\ESC[H`) and default Zen view rendering per §18.
+  - Verified with QuickCheck Property 53 (`prop_isSourceFileSound`).
