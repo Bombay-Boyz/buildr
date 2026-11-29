@@ -19,6 +19,7 @@ module Buildr.Terminal
   , effectiveViewMode
   , calculateDynamicBarWidth
   , truncateToCols
+  , visibleWidth
     -- * Terminal Capabilities
   , TerminalCaps (..)
   , defaultCaps
@@ -86,12 +87,53 @@ calculateDynamicBarWidth cols
   | cols < 140 = 20
   | otherwise  = 28
 
+-- | Computes visible character count of text, ignoring ANSI escape sequences.
+visibleWidth :: Text -> Int
+visibleWidth = go . T.unpack
+  where
+    go [] = 0
+    go ('\ESC':'[':cs) = go (dropAnsi cs)
+    go ('\ESC':']':cs) = go (dropOsc cs)
+    go (_:cs) = 1 + go cs
+
+    dropAnsi [] = []
+    dropAnsi (c:cs)
+      | c >= '@' && c <= '~' = cs
+      | otherwise = dropAnsi cs
+
+    dropOsc [] = []
+    dropOsc ('\ESC':'\\':cs) = cs
+    dropOsc ('\a':cs) = cs
+    dropOsc (_:cs) = dropOsc cs
+
 -- | Truncates text cleanly with an ellipsis if it exceeds the specified terminal column width.
+-- Preserves embedded ANSI escape formatting.
 truncateToCols :: Int -> Text -> Text
 truncateToCols cols txt
-  | cols <= 0            = ""
-  | T.length txt <= cols = txt
-  | otherwise            = T.take (max 0 (cols - 1)) txt <> "…"
+  | cols <= 0                 = ""
+  | visibleWidth txt <= cols  = txt
+  | otherwise                 = takeVisible (cols - 1) (T.unpack txt) <> "…"
+  where
+    takeVisible _ [] = ""
+    takeVisible n ('\ESC':'[':cs) =
+      let (seqChars, rest) = spanAnsi cs
+      in "\ESC[" <> T.pack seqChars <> takeVisible n rest
+    takeVisible n ('\ESC':']':cs) =
+      let (seqChars, rest) = spanOsc cs
+      in "\ESC]" <> T.pack seqChars <> takeVisible n rest
+    takeVisible n (c:cs)
+      | n <= 0    = ""
+      | otherwise = T.singleton c <> takeVisible (n - 1) cs
+
+    spanAnsi [] = ([], [])
+    spanAnsi (c:cs)
+      | c >= '@' && c <= '~' = ([c], cs)
+      | otherwise = let (s, r) = spanAnsi cs in (c : s, r)
+
+    spanOsc [] = ([], [])
+    spanOsc ('\ESC':'\\':cs) = (['\ESC', '\\'], cs)
+    spanOsc ('\a':cs) = (['\a'], cs)
+    spanOsc (c:cs) = let (s, r) = spanOsc cs in (c : s, r)
 
 -- | Terminal emulator feature support matrix detected from environment and TERM capabilities.
 data TerminalCaps = TerminalCaps

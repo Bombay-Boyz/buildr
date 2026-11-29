@@ -1,0 +1,48 @@
+cabal-version:      3.0
+name:               demo-project
+version:            0.1.0.0
+synopsis:           Showcase demo project for buildr compilation visualization
+description:        Multi-module Haskell project demonstrating buildr's visual grammar,
+                    dynamic dependency frontier, diagnostics, and summary analytics.
+license:            MIT
+author:             Bombay Boyz
+maintainer:         259497327+Bombay-Boyz@users.noreply.github.com
+category:           Development
+build-type:         Simple
+
+common warnings
+    default-extensions:
+        OverloadedStrings
+    ghc-options:
+        -Wall
+        -Wcompat
+        -Wincomplete-uni-patterns
+        -Wincomplete-record-updates
+        -Widentities
+        -Wredundant-constraints
+
+library
+    import:           warnings
+    exposed-modules:
+        Demo.Types
+        Demo.Config
+        Demo.Parser
+        Demo.Engine
+        Demo.Analytics
+        Demo.Holes
+    hs-source-dirs:   src
+    default-language: Haskell2010
+    build-depends:
+        base >= 4.14 && < 5.0,
+        text >= 1.2 && < 2.2,
+        containers >= 0.6 && < 0.8
+
+executable demo-project
+    import:           warnings
+    main-is:          Main.hs
+    hs-source-dirs:   src
+    default-language: Haskell2010
+    build-depends:
+        base >= 4.14 && < 5.0,
+        text >= 1.2 && < 2.2,
+        demo-project

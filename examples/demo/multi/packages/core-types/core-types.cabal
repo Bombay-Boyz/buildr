@@ -1,0 +1,17 @@
+cabal-version:      3.0
+name:               core-types
+version:            0.1.0.0
+synopsis:           Core foundational types for multi-package demo
+license:            MIT
+build-type:         Simple
+
+library
+    default-extensions: OverloadedStrings
+    ghc-options:        -Wall
+    exposed-modules:
+        Core.Types
+        Core.Id
+        Core.Clock
+    hs-source-dirs:     src
+    default-language:   Haskell2010
+    build-depends:      base >= 4.14 && < 5.0, text >= 1.2 && < 2.2

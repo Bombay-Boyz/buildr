@@ -1,0 +1,21 @@
+cabal-version:      3.0
+name:               compute-engine
+version:            0.1.0.0
+synopsis:           Data processing and execution pipeline
+license:            MIT
+build-type:         Simple
+
+library
+    default-extensions: OverloadedStrings
+    ghc-options:        -Wall
+    exposed-modules:
+        Compute.Pipeline
+        Compute.Worker
+    hs-source-dirs:     src
+    default-language:   Haskell2010
+    build-depends:
+        base >= 4.14 && < 5.0,
+        text >= 1.2 && < 2.2,
+        core-types,
+        crypto-util,
+        storage-db

@@ -13,28 +13,47 @@ module Buildr.View
     ViewMode (..)
     -- * View Dispatcher
   , renderView
+  , renderViewThemed
   , renderViewSelected
+  , renderViewSelectedThemed
   , renderViewWithDims
+  , renderViewWithDimsThemed
     -- * Specific Renderers
   , renderGraphView
+  , renderGraphViewThemed
   , renderGraphViewSelected
+  , renderGraphViewSelectedThemed
   , renderGraphViewWithDims
+  , renderGraphViewWithDimsThemed
   , renderUnitSummary
+  , renderUnitSummaryThemed
   , renderUnitSummaryWithWidth
+  , renderUnitSummaryWithWidthThemed
   , renderOverallBar
+  , renderOverallBarThemed
   , renderOverallBarWithWidth
+  , renderOverallBarWithWidthThemed
   , renderZenView
+  , renderZenViewThemed
   , renderMosaicView
+  , renderMosaicViewThemed
   , renderMosaicViewWithDims
+  , renderMosaicViewWithDimsThemed
   , renderPlainView
   , renderPlainViewCi
   , renderLinearView
     -- * Summary Block (§16)
   , renderSummaryBlock
+  , renderSummaryBlockThemed
   , computeHeaviestModule
   , computeSlowestModule
   , computeCriticalPath
   , computeWeightedCriticalPath
+    -- * Themed Styling Helpers
+  , paintRole
+  , paintBold
+  , roleForVisual
+  , renderColoredBar
   ) where
 
 import Buildr.Event
@@ -53,6 +72,12 @@ import Buildr.Terminal
   , effectiveViewMode
   , truncateToCols
   )
+import Buildr.Theme
+  ( SemanticRole (..)
+  , Theme (..)
+  , rasikaTheme
+  , rgbToAnsi
+  )
 import Data.Int (Int64)
 import Data.List (maximumBy, partition)
 import qualified Data.Map.Strict as Map
@@ -61,33 +86,104 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 
--- | Top-level view rendering function dispatching purely by mode.
+-- | Colors text using a semantic role from the theme.
+paintRole :: Theme -> SemanticRole -> Text -> Text
+paintRole theme role txt
+  | themeName theme == "plain" = txt
+  | otherwise =
+      case Map.lookup role (themePalette theme) of
+        Just col -> rgbToAnsi col <> txt <> "\ESC[0m"
+        Nothing  -> txt
+
+-- | Colors bold text using a semantic role from the theme.
+paintBold :: Theme -> SemanticRole -> Text -> Text
+paintBold theme role txt
+  | themeName theme == "plain" = txt
+  | otherwise =
+      case Map.lookup role (themePalette theme) of
+        Just col -> "\ESC[1m" <> rgbToAnsi col <> txt <> "\ESC[0m"
+        Nothing  -> "\ESC[1m" <> txt <> "\ESC[0m"
+
+-- | Maps a visual state to its semantic color role.
+roleForVisual :: VisualState -> SemanticRole
+roleForVisual = \case
+  VisDone       -> RoleStateDone
+  VisCompiling  -> RoleStateCompiling
+  VisOverrun    -> RoleStateOverrun
+  VisNoHistory  -> RoleStateWaiting
+  VisWaiting    -> RoleStateWaiting
+  VisSkipped    -> RoleStateSkipped
+  VisFolded     -> RoleChromeAccent
+  VisFailed     -> RoleStateFailed
+  VisBlocked    -> RoleStateBlocked
+  VisNotReached -> RoleStateNotReached
+
+-- | Formats a fractional progress bar with theme colors on the filled portion.
+renderColoredBar :: Theme -> SemanticRole -> Int -> Double -> Text
+renderColoredBar theme role width ratio
+  | width <= 0 = ""
+  | themeName theme == "plain" = renderBar width ratio
+  | otherwise =
+      let clamped = max 0.0 (min 1.0 ratio)
+          totalEighths = round (clamped * fromIntegral (width * 8)) :: Int
+          fullBlocks = min width (totalEighths `div` 8)
+          remEighth = totalEighths `mod` 8
+          emptyBlocks = max 0 (width - fullBlocks - if remEighth > 0 then 1 else 0)
+          fractionChar = if remEighth > 0 && fullBlocks < width
+                           then [lookupEighth remEighth]
+                           else ""
+          fullStr = T.pack (replicate fullBlocks '█' <> fractionChar)
+          emptyStr = T.pack (replicate emptyBlocks ' ')
+          coloredFull = if T.null fullStr then "" else paintRole theme role fullStr
+      in "[" <> coloredFull <> emptyStr <> "]"
+
+-- | Top-level view rendering function dispatching purely by mode using default Rasika theme.
 renderView :: ViewMode -> BuildModel -> Text
-renderView mode = renderViewSelected mode Nothing
+renderView = renderViewThemed rasikaTheme
 
--- | Formats view with an optional selected row index for keyboard navigation (§12.6).
+-- | Formats view with a specific theme.
+renderViewThemed :: Theme -> ViewMode -> BuildModel -> Text
+renderViewThemed theme mode = renderViewSelectedThemed theme mode Nothing
+
+-- | Formats view with an optional selected row index using default Rasika theme.
 renderViewSelected :: ViewMode -> Maybe Int -> BuildModel -> Text
-renderViewSelected = renderViewWithDims defaultDimensions
+renderViewSelected = renderViewSelectedThemed rasikaTheme
 
--- | Formats view with dynamic terminal dimensions (§7, §19, §20):
+-- | Formats view with a specific theme and optional selected row index.
+renderViewSelectedThemed :: Theme -> ViewMode -> Maybe Int -> BuildModel -> Text
+renderViewSelectedThemed theme = renderViewWithDimsThemed theme defaultDimensions
+
+-- | Formats view with dynamic terminal dimensions using default Rasika theme.
+renderViewWithDims :: TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
+renderViewWithDims = renderViewWithDimsThemed rasikaTheme
+
+-- | Formats view with dynamic terminal dimensions and specified theme (§7, §17, §19, §20):
 -- Dynamically collapses to Zen view if terminal height drops below 10 rows.
 -- Recalculates progress bar widths and truncates module rows to terminal columns.
-renderViewWithDims :: TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
-renderViewWithDims dims mode mSel model =
+renderViewWithDimsThemed :: Theme -> TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
+renderViewWithDimsThemed theme dims mode mSel model =
   case effectiveViewMode mode dims of
-    ViewZen    -> renderZenView model
-    ViewGraph  -> renderGraphViewWithDims dims mSel model
-    ViewMosaic -> renderMosaicViewWithDims dims model
+    ViewZen    -> renderZenViewThemed theme model
+    ViewGraph  -> renderGraphViewWithDimsThemed theme dims mSel model
+    ViewMosaic -> renderMosaicViewWithDimsThemed theme dims model
     ViewPlain  -> renderPlainView model
     ViewLinear -> renderLinearView model
 
 -- | Formats the default Graph Frontier view with optional keyboard selection cursor (§12.1, §12.6).
 renderGraphViewSelected :: Maybe Int -> BuildModel -> Text
-renderGraphViewSelected = renderGraphViewWithDims defaultDimensions
+renderGraphViewSelected = renderGraphViewSelectedThemed rasikaTheme
+
+-- | Formats Graph Frontier view with a specific theme and keyboard selection.
+renderGraphViewSelectedThemed :: Theme -> Maybe Int -> BuildModel -> Text
+renderGraphViewSelectedThemed theme = renderGraphViewWithDimsThemed theme defaultDimensions
 
 -- | Formats the Graph Frontier view with dynamic column width scaling and truncation (§19, §20).
 renderGraphViewWithDims :: TerminalDimensions -> Maybe Int -> BuildModel -> Text
-renderGraphViewWithDims dims mSel model =
+renderGraphViewWithDims = renderGraphViewWithDimsThemed rasikaTheme
+
+-- | Formats the Graph Frontier view with explicit theme, dynamic scaling, and truncation.
+renderGraphViewWithDimsThemed :: Theme -> TerminalDimensions -> Maybe Int -> BuildModel -> Text
+renderGraphViewWithDimsThemed theme dims mSel model =
   let units = Map.elems (bmUnits model)
       totalUnits = length units
       isActive u = case uiStatus u of
@@ -97,17 +193,18 @@ renderGraphViewWithDims dims mSel model =
       (activeLines, _) = foldl renderUnitWithCursor ([], 0) activeUnits
       foldedLine = if null inactiveUnits
                      then []
-                     else [truncateToCols cols ("  ▸ " <> T.pack (show (length inactiveUnits)) <> " dependencies planned/waiting")]
-      footer = truncateToCols cols ("Overall: " <> renderOverallBarWithWidth dynBarWidth model)
+                     else [truncateToCols cols ("  " <> paintRole theme RoleChromeAccent "▸ " <> T.pack (show (length inactiveUnits)) <> " dependencies planned/waiting")]
+      footer = truncateToCols cols (paintBold theme RoleChromeTextStrong "Overall: " <> renderOverallBarWithWidthThemed theme dynBarWidth model)
       helpLine = case mSel of
-        Just idx -> [truncateToCols cols ("  [Keys: ↑/↓ select (row " <> T.pack (show idx) <> ") | g/m/z view | t warnings | x explain | 1-9 fits | e edit | q detach]")]
-        Nothing  -> [truncateToCols cols "  [Keys: g/m/z view | t warnings | x explain | 1-9 fits | ↑/↓ select | q detach]"]
-      header = truncateToCols cols ("=== buildr: Graph Frontier (Units: " <> T.pack (show totalUnits)
-                                   <> " | Slots: " <> T.pack (show (bmBusySlots model)) <> "/"
-                                   <> T.pack (show (bmTotalSlots model)) <> ") ===")
+        Just idx -> [truncateToCols cols (paintRole theme RoleChromeMutedStrong ("  [Keys: ↑/↓ select (row " <> T.pack (show idx) <> ") | g/m/z view | t warnings | x explain | 1-9 fits | e edit | q detach]"))]
+        Nothing  -> [truncateToCols cols (paintRole theme RoleChromeMutedStrong "  [Keys: g/m/z view | t warnings | x explain | 1-9 fits | ↑/↓ select | q detach]")]
+      headerRaw = "=== buildr: Graph Frontier (Units: " <> T.pack (show totalUnits)
+               <> " | Slots: " <> T.pack (show (bmBusySlots model)) <> "/"
+               <> T.pack (show (bmTotalSlots model)) <> ") ==="
+      header = truncateToCols cols (paintBold theme RoleChromeAccent headerRaw)
   in T.unlines
        ( [header]
-       <> (if null activeLines then map (renderUnitSummaryWithWidth dynBarWidth cols) (take 10 units) else activeLines)
+       <> (if null activeLines then map (renderUnitSummaryWithWidthThemed theme dynBarWidth cols) (take 10 units) else activeLines)
        <> foldedLine
        <> [footer]
        <> helpLine
@@ -116,27 +213,30 @@ renderGraphViewWithDims dims mSel model =
     cols = tdCols dims
     dynBarWidth = calculateDynamicBarWidth cols
     renderUnitWithCursor (accLines, curIdx) u =
-      let uHeader = renderUnitSummaryWithWidth dynBarWidth cols u
+      let uHeader = renderUnitSummaryWithWidthThemed theme dynBarWidth cols u
           mods = Map.elems (uiModules u)
           renderMod (mAcc, rIdx) m =
             let vState = statusToVisual (miStatus m)
                 glyph = stateGlyph vState
+                vRole = roleForVisual vState
+                coloredGlyph = paintBold theme vRole (T.singleton glyph)
                 modRatio = case miStatus m of
                   ModDone _ _ -> 1.0
                   ModCompiling _ -> 0.5
                   _ -> 0.0
-                modBar = renderBar (max 6 (dynBarWidth `div` 2)) modRatio
+                modBar = renderColoredBar theme vRole (max 6 (dynBarWidth `div` 2)) modRatio
                 infoStr = case miStatus m of
-                  ModDone ms alloc -> formatDurationMs ms <> " (" <> formatBytes alloc <> ")"
+                  ModDone ms alloc -> paintRole theme RoleChromeMuted (formatDurationMs ms <> " (" <> formatBytes alloc <> ")")
                   ModCompiling _ ->
                     let phases = Map.keys (miPhases m)
-                    in if null phases then "compiling" else T.intercalate "/" (take 2 phases)
-                  ModSkipped reas -> reas
-                  ModFailed errs -> "failed (" <> T.pack (show errs) <> " errors)"
-                  ModBlocked blk -> "blocked by " <> blk
-                  _ -> stateName vState
-                cursor = if mSel == Just rIdx then "▶ " else "  "
-                rowRaw = cursor <> "  " <> T.singleton glyph <> " " <> miName m <> " " <> modBar <> " " <> infoStr
+                        pName = if null phases then "compiling" else T.intercalate "/" (take 2 phases)
+                    in paintRole theme RoleStateCompiling ("compiling (" <> pName <> ")")
+                  ModSkipped reas -> paintRole theme RoleStateSkipped reas
+                  ModFailed errs -> paintBold theme RoleStateFailed ("failed (" <> T.pack (show errs) <> " errors)")
+                  ModBlocked blk -> paintRole theme RoleStateBlocked ("blocked by " <> blk)
+                  _ -> paintRole theme vRole (stateName vState)
+                cursor = if mSel == Just rIdx then paintBold theme RoleChromeAccent "▶ " else "  "
+                rowRaw = cursor <> "  " <> coloredGlyph <> " " <> paintRole theme RoleChromeText (miName m) <> " " <> modBar <> " " <> infoStr
                 rowText = truncateToCols cols rowRaw
             in (rowText : mAcc, rIdx + 1)
           (modRowsRev, nextIdx) = foldl renderMod ([], curIdx) (take 10 mods)
@@ -144,70 +244,113 @@ renderGraphViewWithDims dims mSel model =
 
 -- | Formats the default Graph Frontier view (§12.1).
 renderGraphView :: BuildModel -> Text
-renderGraphView = renderGraphViewSelected Nothing
+renderGraphView = renderGraphViewThemed rasikaTheme
 
--- | Renders a concise summary for a single unit with dynamic width.
+-- | Formats Graph Frontier view with an explicit theme.
+renderGraphViewThemed :: Theme -> BuildModel -> Text
+renderGraphViewThemed theme = renderGraphViewSelectedThemed theme Nothing
+
+-- | Renders a concise summary for a single unit with dynamic width and default theme.
 renderUnitSummaryWithWidth :: Int -> Int -> UnitInfo -> Text
-renderUnitSummaryWithWidth barWidth cols u =
+renderUnitSummaryWithWidth = renderUnitSummaryWithWidthThemed rasikaTheme
+
+-- | Renders a concise summary for a single unit with dynamic width and explicit theme.
+renderUnitSummaryWithWidthThemed :: Theme -> Int -> Int -> UnitInfo -> Text
+renderUnitSummaryWithWidthThemed theme barWidth cols u =
   let totalMods = Map.size (uiModules u)
       doneMods = length (filter isModuleDone (Map.elems (uiModules u)))
       ratio = if totalMods > 0 then fromIntegral doneMods / fromIntegral totalMods else 0.0
-      bar = renderBar barWidth ratio
-      statusLabel = case uiStatus u of
-        UnitPlanned       -> "planned"
-        UnitBuilding _    -> "building"
-        UnitCompleted c   -> "completed (" <> T.pack (show c) <> ")"
-        UnitFailed c _    -> "failed (" <> T.pack (show c) <> ")"
-        UnitStopped       -> "stopped"
-      raw = "  " <> uiPackage u <> " " <> bar <> " "
-         <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods) <> " [" <> statusLabel <> "]"
+      unitRole = case uiStatus u of
+        UnitCompleted _ -> RoleStateDone
+        UnitBuilding _  -> RoleStateCompiling
+        UnitFailed _ _  -> RoleStateFailed
+        _               -> RoleStateWaiting
+      bar = renderColoredBar theme unitRole barWidth ratio
+      (statusLabel, statusRole) = case uiStatus u of
+        UnitPlanned       -> ("planned", RoleStateWaiting)
+        UnitBuilding _    -> ("building", RoleStateCompiling)
+        UnitCompleted c   -> ("completed (" <> T.pack (show c) <> ")", RoleStateDone)
+        UnitFailed c _    -> ("failed (" <> T.pack (show c) <> ")", RoleStateFailed)
+        UnitStopped       -> ("stopped", RoleStateSkipped)
+      coloredStatus = paintRole theme statusRole statusLabel
+      pkgName = paintBold theme RoleChromeTextStrong (uiPackage u)
+      raw = "  " <> pkgName <> " " <> bar <> " "
+         <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods) <> " [" <> coloredStatus <> "]"
   in truncateToCols cols raw
 
 -- | Renders a concise summary for a single unit within the graph view.
 renderUnitSummary :: UnitInfo -> Text
-renderUnitSummary = renderUnitSummaryWithWidth defaultBarWidth 80
+renderUnitSummary = renderUnitSummaryThemed rasikaTheme
 
--- | Computes the overall progress bar with customized width.
+-- | Renders a concise summary for a single unit with an explicit theme.
+renderUnitSummaryThemed :: Theme -> UnitInfo -> Text
+renderUnitSummaryThemed theme = renderUnitSummaryWithWidthThemed theme defaultBarWidth 80
+
+-- | Computes the overall progress bar with customized width and default theme.
 renderOverallBarWithWidth :: Int -> BuildModel -> Text
-renderOverallBarWithWidth barW model =
+renderOverallBarWithWidth = renderOverallBarWithWidthThemed rasikaTheme
+
+-- | Computes the overall progress bar with customized width and explicit theme.
+renderOverallBarWithWidthThemed :: Theme -> Int -> BuildModel -> Text
+renderOverallBarWithWidthThemed theme barW model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
       totalMods = length allMods
       doneMods = length (filter isModuleDone allMods)
       ratio = if totalMods > 0 then fromIntegral doneMods / fromIntegral totalMods else 0.0
-  in renderBar barW ratio <> " " <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods)
+      bar = renderColoredBar theme RoleStateDone barW ratio
+  in bar <> " " <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods)
 
--- | Renders the single-line Zen view (§12.2).
+-- | Renders the single-line Zen view with default theme (§12.2).
 renderZenView :: BuildModel -> Text
-renderZenView model =
+renderZenView = renderZenViewThemed rasikaTheme
+
+-- | Renders the single-line Zen view with explicit theme (§12.2).
+renderZenViewThemed :: Theme -> BuildModel -> Text
+renderZenViewThemed theme model =
   let counts = countModulesByStatus model
       doneCount = Map.findWithDefault 0 "done" counts
       failedCount = Map.findWithDefault 0 "failed" counts
       totalMods = sum (Map.elems counts)
       ratio = if totalMods > 0 then fromIntegral doneCount / fromIntegral totalMods else 0.0
-      bar = renderBar defaultBarWidth ratio
+      barRole = if failedCount > 0
+                  then RoleStateFailed
+                  else if doneCount == totalMods && totalMods > 0
+                         then RoleStateDone
+                         else RoleStateCompiling
+      bar = renderColoredBar theme barRole defaultBarWidth ratio
       statusStr = if failedCount > 0
-                    then "✖ " <> T.pack (show failedCount) <> " failed"
-                    else "compiling"
-  in "buildr " <> bar <> " " <> T.pack (show doneCount) <> "/" <> T.pack (show totalMods) <> " · " <> statusStr
+                    then paintBold theme RoleStateFailed ("✖ " <> T.pack (show failedCount) <> " failed")
+                    else if doneCount == totalMods && totalMods > 0
+                           then paintBold theme RoleStateDone "completed"
+                           else paintBold theme RoleStateCompiling "compiling"
+      logo = paintBold theme RoleChromeAccent "buildr"
+  in logo <> " " <> bar <> " " <> T.pack (show doneCount) <> "/" <> T.pack (show totalMods) <> " · " <> statusStr
 
 -- | Renders the Mosaic view adapted to dynamic terminal dimensions (§12.3, §19, §20).
 renderMosaicViewWithDims :: TerminalDimensions -> BuildModel -> Text
-renderMosaicViewWithDims dims model =
+renderMosaicViewWithDims = renderMosaicViewWithDimsThemed rasikaTheme
+
+-- | Renders the Mosaic view adapted to dynamic terminal dimensions and explicit theme (§12.3, §17).
+renderMosaicViewWithDimsThemed :: Theme -> TerminalDimensions -> BuildModel -> Text
+renderMosaicViewWithDimsThemed theme dims model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
-      cellForMod m = case miStatus m of
-        ModPending     -> '·'
-        ModCompiling _ -> '◐'
-        ModDone _ _    -> '█'
-        ModSkipped _   -> '◇'
-        ModFailed _    -> '✖'
-        ModBlocked _   -> '⊘'
-        ModNotReached  -> '◌'
+      cellForMod m =
+        let (ch, role) = case miStatus m of
+              ModPending     -> ("·", RoleStateWaiting)
+              ModCompiling _ -> ("◐", RoleStateCompiling)
+              ModDone _ _    -> ("█", RoleStateDone)
+              ModSkipped _   -> ("◇", RoleStateSkipped)
+              ModFailed _    -> ("✖", RoleStateFailed)
+              ModBlocked _   -> ("⊘", RoleStateBlocked)
+              ModNotReached  -> ("◌", RoleStateNotReached)
+        in paintRole theme role ch
       cells = map cellForMod allMods
       chunkSize = max 10 (tdCols dims - 6)
-      chunkedLines = map T.pack (chunksOf chunkSize cells)
+      chunkedLines = map T.concat (chunksOf chunkSize cells)
+      header = paintBold theme RoleChromeAccent "buildr mosaic:"
   in if null chunkedLines
-       then "buildr mosaic: []"
-       else T.unlines ("buildr mosaic:" : map (\l -> "  [" <> l <> "]") chunkedLines)
+       then header <> " []"
+       else T.unlines (header : map (\l -> "  [" <> l <> "]") chunkedLines)
   where
     chunksOf _ [] = []
     chunksOf n xs = take n xs : chunksOf n (drop n xs)
@@ -215,6 +358,33 @@ renderMosaicViewWithDims dims model =
 -- | Renders the Mosaic view with default terminal dimensions (§12.3).
 renderMosaicView :: BuildModel -> Text
 renderMosaicView = renderMosaicViewWithDims defaultDimensions
+
+-- | Renders the Mosaic view with explicit theme and default terminal dimensions.
+renderMosaicViewThemed :: Theme -> BuildModel -> Text
+renderMosaicViewThemed theme = renderMosaicViewWithDimsThemed theme defaultDimensions
+
+-- | Formats the composite overall progress bar for the footer using default theme.
+renderOverallBar :: BuildModel -> Text
+renderOverallBar = renderOverallBarThemed rasikaTheme
+
+-- | Formats the composite overall progress bar for the footer with an explicit theme.
+renderOverallBarThemed :: Theme -> BuildModel -> Text
+renderOverallBarThemed theme model =
+  let counts = countModulesByStatus model
+      doneCount = Map.findWithDefault 0 "done" counts
+      blockedCount = Map.findWithDefault 0 "blocked" counts
+      totalMods = sum (Map.elems counts)
+  in if themeName theme == "plain"
+       then renderSegmentedBar defaultBarWidth doneCount blockedCount totalMods
+       else
+         let width = defaultBarWidth
+             doneCells = if totalMods > 0 then (doneCount * width) `div` totalMods else 0
+             blockedCells = if totalMods > 0 then (blockedCount * width) `div` totalMods else 0
+             remCells = max 0 (width - doneCells - blockedCells)
+             donePart = if doneCells > 0 then paintRole theme RoleStateDone (T.replicate doneCells "█") else ""
+             blockedPart = if blockedCells > 0 then paintRole theme RoleStateBlocked (T.replicate blockedCells "╳") else ""
+             remPart = T.replicate remCells " "
+         in "[" <> donePart <> blockedPart <> remPart <> "]"
 
 -- | Renders the Plain / CI view suitable for non-interactive log files (§12.4).
 renderPlainView :: BuildModel -> Text
@@ -268,15 +438,6 @@ renderLinearView model =
       pct = if totalMods > 0 then (doneCount * 100) `div` totalMods else 0
   in "Build progress is at " <> T.pack (show pct) <> " percent. "
        <> T.pack (show doneCount) <> " of " <> T.pack (show totalMods) <> " modules compiled."
-
--- | Formats the composite overall progress bar for the footer.
-renderOverallBar :: BuildModel -> Text
-renderOverallBar model =
-  let counts = countModulesByStatus model
-      doneCount = Map.findWithDefault 0 "done" counts
-      blockedCount = Map.findWithDefault 0 "blocked" counts
-      totalMods = sum (Map.elems counts)
-  in renderSegmentedBar defaultBarWidth doneCount blockedCount totalMods
 
 -- | Maps domain module status to the visual state grammar.
 statusToVisual :: ModuleStatus -> VisualState
@@ -371,10 +532,14 @@ formatBytes b
   | b < 1048576 = T.pack (show (b `div` 1024)) <> " KB"
   | otherwise = T.pack (show (b `div` 1048576)) <> " MB"
 
--- | Canonical Summary Block specified in §16.
+-- | Canonical Summary Block specified in §16 using default Rasika theme.
 -- Always printed at the end of a build run in all views except Zen.
 renderSummaryBlock :: BuildModel -> Int64 -> Text
-renderSummaryBlock model wallTimeNs =
+renderSummaryBlock = renderSummaryBlockThemed rasikaTheme
+
+-- | Canonical Summary Block specified in §16 with an explicit theme.
+renderSummaryBlockThemed :: Theme -> BuildModel -> Int64 -> Text
+renderSummaryBlockThemed theme model wallTimeNs =
   let wallMs = wallTimeNs `div` 1000000
       counts = countModulesByStatus model
       doneCount    = Map.findWithDefault 0 "done" counts
@@ -388,6 +553,14 @@ renderSummaryBlock model wallTimeNs =
         Just BuildFailed    -> "FAILED"
         Just BuildCancelled -> "CANCELLED"
         Nothing -> if failedCount > 0 then "FAILED" else "SUCCESS"
+
+      outcomeRole = case bmOutcome model of
+        Just BuildSuccess   -> RoleStateDone
+        Just BuildFailed    -> RoleStateFailed
+        Just BuildCancelled -> RoleStateOverrun
+        Nothing -> if failedCount > 0 then RoleStateFailed else RoleStateDone
+
+      styledOutcome = paintBold theme outcomeRole outcomeLabel
 
       countsLine = "Modules: " <> T.pack (show doneCount) <> " done, "
                               <> T.pack (show skippedCount) <> " skipped, "
@@ -437,7 +610,7 @@ renderSummaryBlock model wallTimeNs =
                      ]
   in T.unlines (
        [ "================================================================================"
-       , "=== buildr Outcome: " <> outcomeLabel <> " (Wall time: " <> formatDurationMs wallMs <> ") ==="
+       , "=== buildr Outcome: " <> styledOutcome <> " (Wall time: " <> formatDurationMs wallMs <> ") ==="
        , "================================================================================"
        , countsLine
        , heaviestInfo

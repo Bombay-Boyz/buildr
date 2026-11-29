@@ -84,6 +84,8 @@ This document tracks implementation items, architectural enhancements, and bench
 - [x] **External Ecosystem Horizon & Non-Haskell Prototype Producer**:
   - Prototype non-Haskell compiler producer [buildr-clang](file:///Users/air/Documents/seby/projects/Haskell/buildr/examples/clang-producer/buildr-clang) emitting Event Protocol v1 JSON Lines.
   - Verified with automated integration tests in `test/Spec.hs` confirming event deserialization, pure model fold, and multi-view rendering.
+- [x] **Multi-Module Showcase Demonstration Project**:
+  - Created complete showcase demo package [`examples/demo-project`](file:///Users/air/Documents/seby/projects/Haskell/buildr/examples/demo-project) with `demo-project.cabal`, `buildr.toml`, multi-tier library/executable modules, Event Protocol v1 traces, and interactive runner [`run-demo.sh`](file:///Users/air/Documents/seby/projects/Haskell/buildr/examples/demo-project/run-demo.sh) demonstrating all 5 pure view renderers, diagnostics, store log tails, and critical path analytics.
 - [x] **Interactive TTY Keyboard Controls (§12.6)**:
   - Interactive key handler (`handleTuiKey`) supporting dynamic view switching (`g`/`m`/`z`), warning toggles (`t`), raw GHC toggles (`r`), row navigation (`↑`/`↓`), diagnostic inspection (`⏎`), error explanation (`x`), typed hole fitting (`1`–`9`), editor invocation (`e`), and display detachment (`q`).
 

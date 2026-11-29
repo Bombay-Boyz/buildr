@@ -1,0 +1,7 @@
+packages:
+    packages/core-types
+    packages/crypto-util
+    packages/storage-db
+    packages/compute-engine
+    packages/api-gateway
+    packages/app-cli

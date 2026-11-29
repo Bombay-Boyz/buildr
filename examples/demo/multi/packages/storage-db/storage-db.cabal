@@ -1,0 +1,20 @@
+cabal-version:      3.0
+name:               storage-db
+version:            0.1.0.0
+synopsis:           In-memory and key-value store for multi-package demo
+license:            MIT
+build-type:         Simple
+
+library
+    default-extensions: OverloadedStrings
+    ghc-options:        -Wall
+    exposed-modules:
+        Storage.Memory
+        Storage.Kv
+    hs-source-dirs:     src
+    default-language:   Haskell2010
+    build-depends:
+        base >= 4.14 && < 5.0,
+        text >= 1.2 && < 2.2,
+        containers >= 0.6 && < 0.8,
+        core-types

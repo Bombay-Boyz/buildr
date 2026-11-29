@@ -389,8 +389,12 @@ partitionCliArgs isPlugin args = case args of
       [] -> InvokeFailure "Error: 'replay' command requires a FILE.jsonl path."
 
     extractViewMode [] def = def
-    extractViewMode ("--view":v:_) _ = parseViewModeStr v
-    extractViewMode _ def = def
+    extractViewMode (arg:remA) def
+      | arg == "--view" = case remA of
+          (v:_) -> parseViewModeStr v
+          []    -> def
+      | "--view=" `isPrefixOf` arg = parseViewModeStr (drop 7 arg)
+      | otherwise = extractViewMode remA def
 
     parseViewModeStr = \case
       "zen"    -> ViewZen
@@ -614,10 +618,14 @@ runCommand = \case
 runDoctor :: IO ()
 runDoctor = do
   putStrLn "buildr doctor: running environment health check..."
-  (cabalCode, cabalOut, _) <- readProcessWithExitCode "cabal" ["--numeric-version"] ""
-  (ghcCode, ghcOut, _) <- readProcessWithExitCode "ghc" ["--numeric-version"] ""
-  let ghcVer = if ghcCode == ExitSuccess then safeFirstLine ghcOut else "not found"
-      cabalVer = if cabalCode == ExitSuccess then safeFirstLine cabalOut else "not found"
+  resCabal <- try (readProcessWithExitCode "cabal" ["--numeric-version"] "") :: IO (Either SomeException (ExitCode, String, String))
+  resGhc <- try (readProcessWithExitCode "ghc" ["--numeric-version"] "") :: IO (Either SomeException (ExitCode, String, String))
+  let cabalVer = case resCabal of
+        Right (ExitSuccess, out, _) -> safeFirstLine out
+        _                           -> "not found"
+      ghcVer = case resGhc of
+        Right (ExitSuccess, out, _) -> safeFirstLine out
+        _                           -> "not found"
   putStrLn ("  cabal-install: " <> cabalVer)
   putStrLn ("  GHC:           " <> ghcVer)
 

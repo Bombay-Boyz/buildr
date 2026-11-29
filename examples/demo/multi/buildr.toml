@@ -1,0 +1,6 @@
+# buildr configuration for multi-package monorepo workspace (§18)
+view = "graph"
+errors = "friendly"
+keep-going = true
+explain-holes = true
+theme = "rasika"

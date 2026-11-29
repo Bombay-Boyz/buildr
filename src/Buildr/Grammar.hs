@@ -21,6 +21,7 @@ module Buildr.Grammar
   , defaultBarWidth
   , renderBar
   , renderSegmentedBar
+  , lookupEighth
   ) where
 
 import Data.Text (Text)

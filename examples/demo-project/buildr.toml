@@ -1,0 +1,17 @@
+# buildr project configuration (§18)
+# Precedence: CLI flags > buildr.toml > user config.toml > defaults
+
+# Default view renderer: "graph", "zen", "mosaic", "plain", or "linear"
+view = "graph"
+
+# Diagnostic formatting: "friendly" (styled spans & hints) or "classic"
+errors = "friendly"
+
+# Continue building independent branches when failures occur
+keep-going = true
+
+# Request typed hole explanations via hinsight when matched
+explain-holes = true
+
+# Color palette: "rasika" (canonical), "solarized", "nord", "monokai"
+theme = "rasika"
