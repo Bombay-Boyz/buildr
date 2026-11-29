@@ -25,6 +25,7 @@ module Buildr.Terminal
   , defaultCaps
   , detectTerminalCaps
   , pureDetectCaps
+  , pureDetectColorDepth
   , isWindowsHost
   , enableVirtualTerminalProcessing
     -- * Advanced VT Sequences
@@ -44,8 +45,10 @@ import Buildr.Event
   , ErrorStyle (..)
   , SourceSpan (..)
   )
-import Buildr.Grammar (ViewMode (..))
+import Buildr.Grammar (GlyphSet (..), ViewMode (..), pureDetectGlyphSet)
+import Buildr.Theme (ColorDepth (..))
 import Data.Char (isDigit)
+import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -137,16 +140,18 @@ truncateToCols cols txt
 
 -- | Terminal emulator feature support matrix detected from environment and TERM capabilities.
 data TerminalCaps = TerminalCaps
-  { tcOsc8Hyperlinks :: !Bool  -- ^ OSC 8 clickable file:// and https:// links
-  , tcUndercurl      :: !Bool  -- ^ SGR 4:3 wavy undercurl and SGR 58 color
-  , tcOsc9Progress   :: !Bool  -- ^ OSC 9;4 taskbar/tab progress updates
-  , tcTrueColor      :: !Bool  -- ^ 24-bit RGB truecolor support
-  , tcColorEnabled   :: !Bool  -- ^ General ANSI escape sequence enablement
+  { tcOsc8Hyperlinks :: !Bool        -- ^ OSC 8 clickable file:// and https:// links
+  , tcUndercurl      :: !Bool        -- ^ SGR 4:3 wavy undercurl and SGR 58 color
+  , tcOsc9Progress   :: !Bool        -- ^ OSC 9;4 taskbar/tab progress updates
+  , tcTrueColor      :: !Bool        -- ^ 24-bit RGB truecolor support (legacy/backward-compatibility)
+  , tcColorEnabled   :: !Bool        -- ^ General ANSI escape sequence enablement
+  , tcColorDepth     :: !ColorDepth  -- ^ Exact supported color depth tier (§17)
+  , tcGlyphSet       :: !GlyphSet    -- ^ Character and font rendering capability (§11)
   } deriving (Eq, Show)
 
 -- | Minimalist baseline capabilities with no advanced sequences.
 defaultCaps :: TerminalCaps
-defaultCaps = TerminalCaps False False False False True
+defaultCaps = TerminalCaps False False False True True DepthTrueColor24 GlyphRichUnicode
 
 -- | Indicates whether buildr is executing on a Windows host.
 isWindowsHost :: Bool
@@ -165,14 +170,43 @@ enableVirtualTerminalProcessing = pure True
 detectTerminalCaps :: IO TerminalCaps
 detectTerminalCaps = pureDetectCaps <$> getEnvironment
 
+-- | Pure determination of color depth based on environment inspection.
+pureDetectColorDepth :: [(String, String)] -> ColorDepth
+pureDetectColorDepth env
+  -- 1. NO_COLOR specification takes precedence over all other variables
+  | hasEnv "NO_COLOR" = DepthMonochrome
+  -- 2. Apple Terminal explicitly lacks 24-bit TrueColor support regardless of COLORTERM
+  | getEnv "TERM_PROGRAM" == "Apple_Terminal" = DepthPalette256
+  -- 3. Confirmed 24-bit modern terminal emulators
+  | isModernTrueColorTerminal = DepthTrueColor24
+  -- 4. Explicit COLORTERM truecolor indication (non-Apple)
+  | getEnv "COLORTERM" `elem` ["truecolor", "24bit"] = DepthTrueColor24
+  -- 5. 256-color palette terminals
+  | "256" `isInfixOf` getEnv "TERM" = DepthPalette256
+  | getEnv "TERM" `elem` ["xterm-color", "screen", "tmux"] = DepthPalette256
+  -- 6. Baseline ANSI 16 color
+  | not (null (getEnv "TERM")) && getEnv "TERM" /= "dumb" = DepthAnsi16
+  -- 7. Dumb terminal
+  | otherwise = DepthMonochrome
+  where
+    getEnv k = fromMaybe "" (lookup k env)
+    hasEnv k = case lookup k env of
+      Just v  -> not (null v)
+      Nothing -> False
+    termProg = getEnv "TERM_PROGRAM"
+    term = getEnv "TERM"
+    isModernTrueColorTerminal =
+      termProg `elem` ["ghostty", "Ghostty", "iTerm.app", "WezTerm", "vscode", "alacritty"]
+      || term `elem` ["xterm-ghostty", "xterm-kitty"]
+      || hasEnv "WT_SESSION"
+
 -- | Pure capability evaluation from an environment association list.
 pureDetectCaps :: [(String, String)] -> TerminalCaps
 pureDetectCaps env
-  | hasEnv "NO_COLOR" = TerminalCaps False False False False False
+  | hasEnv "NO_COLOR" = TerminalCaps False False False False False DepthMonochrome (pureDetectGlyphSet env)
   | otherwise =
       let termProg = getEnv "TERM_PROGRAM"
           term = getEnv "TERM"
-          colorTerm = getEnv "COLORTERM"
           hasWt = hasEnv "WT_SESSION"
           vteVer = parseVte (getEnv "VTE_VERSION")
           isGhostty = termProg `elem` ["ghostty", "Ghostty"] || term == "xterm-ghostty"
@@ -180,7 +214,10 @@ pureDetectCaps env
           isVscode = termProg == "vscode"
           isKitty = term == "xterm-kitty"
           isModernVte = vteVer >= 5000
-          hasTrueColor = colorTerm `elem` ["truecolor", "24bit"] || isGhostty || isKitty || isIterm || hasWt
+          depth = pureDetectColorDepth env
+          hasTrueColor = depth == DepthTrueColor24
+          colorEnabled = depth /= DepthMonochrome
+          glyphSet = pureDetectGlyphSet env
 
           supportsOsc8 = isGhostty || isIterm || isVscode || isKitty || hasWt || isModernVte || termProg == "alacritty"
           supportsUndercurl = isGhostty || isIterm || isKitty || isVscode || hasWt || isModernVte
@@ -190,7 +227,9 @@ pureDetectCaps env
            , tcUndercurl      = supportsUndercurl
            , tcOsc9Progress   = supportsOsc9
            , tcTrueColor      = hasTrueColor
-           , tcColorEnabled   = True
+           , tcColorEnabled   = colorEnabled
+           , tcColorDepth     = depth
+           , tcGlyphSet       = glyphSet
            }
   where
     getEnv k = case lookup k env of

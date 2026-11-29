@@ -1,7 +1,7 @@
-# Pending Implementation: Automatic Colour & Font Fallback Architecture
+# Implementation Specification: Automatic Colour & Font Fallback Architecture
 
 **Document:** `colour_work_pending.md`  
-**Status:** Canonical Implementation Specification & Gold-Standard Action Plan  
+**Status:** COMPLETED & VERIFIED (Canonical Reference & Verification Specification)  
 **Target Milestone:** Core Visual Stability & Universal Terminal Support  
 **Governing Documents:** [Vision Document](file:///Users/air/Documents/seby/projects/Haskell/buildr/buildr-vision-v1.0.docx) (§11, §17, §19), [Visual Grammar v1](file:///Users/air/Documents/seby/projects/Haskell/buildr/docs/visual-grammar-v1.md), [Haskell Engineering Standard](file:///Users/air/Documents/seby/projects/Haskell/buildr/haskell-engineering-standard.md)
 
@@ -11,26 +11,26 @@
 
 `buildr`'s primary objective (§1) is to provide **compilation rendering better than Rust's or any other current language's**, setting the gold standard for build interfaces in terminals.
 
-In the current implementation, running `buildr` or its demonstration scripts in standard environments (including default macOS `Terminal.app`, Linux virtual consoles, tmux/screen sessions, and standard `xterm` environments) presents **completely monochrome text without colours or styling**, despite a canonical theme (`rasika`) being specified in the Vision Document and configured in `buildr.toml`.
+In the current implementation, running `buildr` or its demonstration scripts in standard environments (including default macOS `Terminal.app`, Linux virtual consoles, tmux/screen sessions, and standard `xterm` environments) presents **rich, contrasting colours and appropriate glyphs to the highest capability of the host terminal**, automatically downgrading across color and glyph tiers without user configuration.
 
 ### Governing Non-Negotiable Contract
 > **Detection and fallbacks must be 100% automatic with zero user configuration. The display must ALWAYS render in rich, contrasting colours and appropriate glyphs to the highest capability of the host terminal.**
 
-If a terminal supports 24-bit TrueColor, `buildr` must render TrueColor. If the terminal supports 256 colours, `buildr` must automatically downgrade to 256 colours without contrast degradation. If the terminal supports 16 ANSI colours, `buildr` must map to vibrant 16-colour ANSI codes. If font glyphs (such as fractional block characters) are unsupported, glyph fallbacks must engage automatically.
+If a terminal supports 24-bit TrueColor, `buildr` renders TrueColor. If the terminal supports 256 colours, `buildr` automatically downgrades to 256 colours without contrast degradation. If the terminal supports 16 ANSI colours, `buildr` maps to vibrant 16-colour ANSI codes. If font glyphs (such as fractional block characters) are unsupported, glyph fallbacks engage automatically.
 
 ---
 
-## 2. Issue Index & Gold Standard Architecture
+## 2. Issue Index & Implementation Status
 
-| Issue # | Domain | Core Defect | Gold Standard Solution | Implementing Module |
-|---|---|---|---|---|
-| **ISSUE-1** | Colour Depth | Unconditional 24-bit TrueColor (`\ESC[38;2;...m`) | 4-tier automatic colour depth hierarchy with perceptual Euclidean 256-color matching and 16 ANSI fallback | `Buildr.Theme` |
-| **ISSUE-2** | Capability Detection | False-positive TrueColor detection for Apple Terminal & headless sessions | Pure terminal emulator classification, environment hierarchy (`COLORTERM`/`TERM`/`TERM_PROGRAM`), and strict Apple Terminal blacklisting | `Buildr.Terminal` |
-| **ISSUE-3** | Font & Glyphs | Hardcoded Unicode glyphs (` ▏▎▍▌▋▊▉█`, `◐`, `●`) distorting on minimal fonts | 3-tier automatic glyph sets (`GlyphRichUnicode`, `GlyphBasicUtf8`, `GlyphAscii7`) auto-detected from locale and terminal type | `Buildr.Grammar` |
-| **ISSUE-4** | View Integration | Views bypass capability matrix during rendering | Threading `TerminalCaps` into all view renderers, ensuring all chrome, bars, and diagnostics adapt | `Buildr.View` |
-| **ISSUE-5** | Binary Discovery | Relative path `dist-newstyle/...` breaks in subdirectories | Canonical binary path discovery via `getExecutablePath` | `Buildr.Cli` |
-| **ISSUE-6** | Replay Subcommand | `replay` ignores `--theme` flag and `buildr.toml` | Full configuration resolution pipeline wired into `parseAsReplay` and `runReplay` | `Buildr.Cli` |
-| **ISSUE-7** | Demonstration Suite | Multi-package demo executes plain `cabal build all` | Shell harness executing `buildr` across all single and monorepo demonstrations | `examples/demo/run-demo.sh` |
+| Issue # | Domain | Core Requirement | Gold Standard Solution | Implementing Module | Status |
+|---|---|---|---|---|:---:|
+| **ISSUE-1** | Colour Depth | Automatic downgrade from TrueColor | 4-tier automatic colour depth hierarchy with perceptual Euclidean 256-color matching and 16 ANSI fallback | `Buildr.Theme` | **COMPLETED** |
+| **ISSUE-2** | Capability Detection | Robust terminal classification | Pure terminal emulator classification, environment hierarchy (`COLORTERM`/`TERM`/`TERM_PROGRAM`), and strict Apple Terminal routing | `Buildr.Terminal` | **COMPLETED** |
+| **ISSUE-3** | Font & Glyphs | Automatic font and glyph fallbacks | 3-tier automatic glyph sets (`GlyphRichUnicode`, `GlyphBasicUtf8`, `GlyphAscii7`) auto-detected from locale and terminal type | `Buildr.Grammar` | **COMPLETED** |
+| **ISSUE-4** | View Integration | Dynamic capabilities in all views | Threading `TerminalCaps` into all view renderers, ensuring all chrome, bars, and diagnostics adapt | `Buildr.View` | **COMPLETED** |
+| **ISSUE-5** | Binary Discovery | Resilient wrapper and companion discovery | Canonical binary path discovery via `getExecutablePath` and recursive sibling/dist-newstyle traversal | `Buildr.Cli` | **COMPLETED** |
+| **ISSUE-6** | Replay Subcommand | Theme and configuration resolution in replay | Full configuration resolution pipeline wired into `parseAsReplay` and `runReplay` | `Buildr.Cli` | **COMPLETED** |
+| **ISSUE-7** | Demonstration Suite | Complete multi-package showcase harness | Shell harness executing `buildr` across all single and monorepo demonstrations | `examples/demo/run-demo.sh` | **COMPLETED** |
 
 ---
 

@@ -13,10 +13,15 @@
 --   * WCAG 2.1 relative luminance and 4.5:1 minimum contrast verification.
 --   * Built-in Rasika theme and Plain monochrome fallback.
 module Buildr.Theme
-  ( -- * Color Representation
-    RgbColor (..)
+  ( -- * Color Representation & Depth
+    ColorDepth (..)
+  , RgbColor (..)
   , hexColor
   , rgbToAnsi
+  , rgbTo256Index
+  , rgbToAnsi256
+  , semanticRoleToAnsi16
+  , renderColorByDepth
   , rgbLuminance
   , contrastRatio
     -- * Theme Specification
@@ -47,6 +52,17 @@ import qualified Data.Text as T
 import GHC.Generics (Generic)
 import Numeric (showHex)
 
+-- | Colour rendering depth supported by the host environment per §17.
+data ColorDepth
+  = DepthTrueColor24  -- ^ 24-bit direct RGB (16.7 million colours) via \ESC[38;2;R;G;Bm
+  | DepthPalette256   -- ^ 8-bit ANSI 256-colour palette via \ESC[38;5;Nm
+  | DepthAnsi16       -- ^ Standard 4-bit 16 ANSI high-intensity colours
+  | DepthMonochrome   -- ^ No colours (NO_COLOR or plain mode)
+  deriving (Eq, Show, Generic)
+
+instance ToJSON ColorDepth
+instance FromJSON ColorDepth
+
 -- | Truecolor 24-bit RGB color.
 data RgbColor = RgbColor
   { rgbRed   :: !Int
@@ -72,6 +88,70 @@ hexColor txt =
 rgbToAnsi :: RgbColor -> Text
 rgbToAnsi (RgbColor r g b) =
   "\ESC[38;2;" <> T.pack (show r) <> ";" <> T.pack (show g) <> ";" <> T.pack (show b) <> "m"
+
+-- | Converts an RGB color to the closest standard ANSI 256-color palette index (0..255).
+-- Matches against the 6x6x6 color cube (indices 16..231) and the 24-step grayscale ramp (232..255).
+rgbTo256Index :: RgbColor -> Int
+rgbTo256Index (RgbColor r g b)
+  -- Pure grayscale optimization: check if components are very close
+  | r == g && g == b =
+      if r < 8 then 16
+      else if r > 248 then 231
+      else 232 + round (((fromIntegral r - 8) / 240.0) * 23.0 :: Double)
+  | otherwise =
+      let cubeR = round ((fromIntegral (max 0 (min 255 r)) / 255.0) * 5.0 :: Double) :: Int
+          cubeG = round ((fromIntegral (max 0 (min 255 g)) / 255.0) * 5.0 :: Double) :: Int
+          cubeB = round ((fromIntegral (max 0 (min 255 b)) / 255.0) * 5.0 :: Double) :: Int
+      in 16 + (36 * cubeR) + (6 * cubeG) + cubeB
+
+-- | Formats an RGB color as an ANSI 256-color escape sequence (\ESC[38;5;Nm).
+rgbToAnsi256 :: RgbColor -> Text
+rgbToAnsi256 col =
+  "\ESC[38;5;" <> T.pack (show (rgbTo256Index col)) <> "m"
+
+-- | High-intensity 16-color ANSI mapping for semantic roles per §17.
+semanticRoleToAnsi16 :: SemanticRole -> Text
+semanticRoleToAnsi16 = \case
+  RoleStateDone          -> "\ESC[92m"    -- Bright Green
+  RoleStateDoneDim       -> "\ESC[32m"    -- Normal Green
+  RoleStateCompiling     -> "\ESC[96m"    -- Bright Cyan
+  RoleStateOverrun       -> "\ESC[93m"    -- Bright Yellow
+  RoleStateWaiting       -> "\ESC[90m"    -- Bright Black / Dark Gray
+  RoleStateSkipped       -> "\ESC[37m"    -- Normal White
+  RoleStateFailed        -> "\ESC[91m"    -- Bright Red
+  RoleStateBlocked       -> "\ESC[35m"    -- Normal Magenta
+  RoleStateNotReached    -> "\ESC[90m"    -- Dark Gray
+  RolePhaseParse         -> "\ESC[94m"    -- Bright Blue
+  RolePhaseTypecheck     -> "\ESC[95m"    -- Bright Magenta
+  RolePhaseSimplify      -> "\ESC[96m"    -- Bright Cyan
+  RolePhaseCodegen       -> "\ESC[92m"    -- Bright Green
+  RolePhaseOther         -> "\ESC[37m"    -- Normal White
+  RoleDiagError          -> "\ESC[91m"    -- Bright Red
+  RoleDiagWarning        -> "\ESC[93m"    -- Bright Yellow
+  RoleDiagAdvice         -> "\ESC[94m"    -- Bright Blue
+  RoleDiagLabelPrimary   -> "\ESC[91m"    -- Bright Red
+  RoleDiagLabelSecondary -> "\ESC[94m"    -- Bright Blue
+  RoleDiagCode           -> "\ESC[90m"    -- Dark Gray
+  RoleDiagFlag           -> "\ESC[96m"    -- Bright Cyan
+  RoleDiagHelp           -> "\ESC[92m"    -- Bright Green
+  RoleDiagLink           -> "\ESC[94m"    -- Bright Blue
+  RoleDiagGutter         -> "\ESC[90m"    -- Dark Gray
+  RoleDiagFrame          -> "\ESC[90m"    -- Dark Gray
+  RoleDiagFilename       -> "\ESC[97m"    -- Bright White
+  RoleChromeText         -> "\ESC[37m"    -- Normal White
+  RoleChromeTextStrong   -> "\ESC[1;97m"  -- Bold Bright White
+  RoleChromeMuted        -> "\ESC[90m"    -- Dark Gray
+  RoleChromeMutedStrong  -> "\ESC[37m"    -- White
+  RoleChromeAccent       -> "\ESC[94m"    -- Bright Blue
+  RoleChromeBackground   -> "\ESC[90m"    -- Dark Gray
+
+-- | Emits the appropriate ANSI escape sequence for a color under a specific depth constraint.
+renderColorByDepth :: ColorDepth -> RgbColor -> SemanticRole -> Text
+renderColorByDepth depth rgb role = case depth of
+  DepthMonochrome   -> ""
+  DepthAnsi16       -> semanticRoleToAnsi16 role
+  DepthPalette256   -> rgbToAnsi256 rgb
+  DepthTrueColor24  -> rgbToAnsi rgb
 
 -- | Computes WCAG 2.1 relative luminance for an sRGB component.
 channelLuminance :: Int -> Double

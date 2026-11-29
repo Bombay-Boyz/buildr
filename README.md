@@ -18,6 +18,9 @@ Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Docume
   * **OSC 8 Clickable Hyperlinks**: Direct `file://` hyperlinks to error source spans and `https://errors.haskell.org` documentation.
   * **SGR 4:3 Undercurl & SGR 58**: Wavy underlines and 24-bit RGB diagnostic highlights.
   * **OSC 9;4 Progress**: Native taskbar and window tab progress streaming to modern terminal emulators (Ghostty, iTerm2, WezTerm, Windows Terminal).
+* **Universal Terminal & Automatic Colour/Font Fallbacks**:
+  * **4-Tier Colour Depth**: 24-bit TrueColor, automatic Euclidean downgrade to 256 colours (for macOS Terminal.app & tmux), vibrant 16-colour ANSI, and `NO_COLOR` monochrome. Zero silent dropouts.
+  * **3-Tier Font Glyphs**: Rich Unicode 15 eighth-blocks, single-width UTF-8 blocks, and strict 7-bit ASCII fallbacks for minimal/non-UTF8 shells.
 * **Multiple Pure Views**:
   * `Graph`: Active frontier modules with progress bars and dependencies.
   * `Zen`: Clean minimalist summary bar for narrow windows and focused development.

@@ -59,7 +59,28 @@ You can target specific demonstration workflows directly:
   ```bash
   ./examples/demo/run-demo.sh --tour
   ```
+- **Automatic Colour & Font Fallback Showcase**:
+  ```bash
+  ./examples/demo/run-demo.sh --fallbacks
+  ```
 - **Run Full End-to-End Suite**:
   ```bash
   ./examples/demo/run-demo.sh --all
   ```
+
+---
+
+## Automatic Colour & Font Fallback Architecture (§11, §17, §19)
+
+`buildr` guarantees that terminal build progress always renders in rich color and crisp glyphs without manual user configuration:
+
+1. **4-Tier Colour Depth Model**:
+   - **24-bit TrueColor (`\ESC[38;2;R;G;Bm`)**: Direct RGB for modern terminal emulators (Ghostty, WezTerm, iTerm2, Alacritty, VSCode).
+   - **256-Colour Palette (`\ESC[38;5;Nm`)**: Perceptual Euclidean matching across the 216-color cube + 24-step grayscale ramp for default macOS `Terminal.app`, tmux, and screen.
+   - **16-Colour High-Intensity ANSI (`\ESC[92m`, `\ESC[96m`, etc.)**: Vibrant semantic role fallbacks for Linux consoles and legacy VT100 terminals.
+   - **Monochrome**: Strict honoring of `NO_COLOR` standard and `--theme=plain`.
+
+2. **3-Tier Font Glyph Hierarchy**:
+   - **Rich Unicode 15**: Fractional eighth-block resolution (` ▏▎▍▌▋▊▉█`) and geometric markers (`●`, `◐`, `◇`, `✖`, `⊘`, `◌`).
+   - **Basic UTF-8**: Standard single-width blocks (`█`) and universal symbols (`✔`, `o`, `!`, `·`, `-`, `X`, `#`, `.`).
+   - **Strict 7-bit ASCII**: Bracketed markers (`[O]`, `[>]`, `[!]`, `[ ]`, `[-]`, `[X]`, `[#]`, `[.]`) and `=` progress bars for non-UTF-8 locales (`LC_ALL=C`) or minimal terminals (`TERM=dumb`).

@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
 -- |
 -- Module      : Buildr.Grammar
 -- Description : Visual Grammar v1 specification for states, glyphs, and 20-cell progress bars.
@@ -10,22 +12,54 @@
 --   * Distinction without colour: every state is unique by glyph and position.
 --   * Exact 20-cell progress bars with unicode eighth-block fractional resolution.
 --   * Strict totality without partial indexing or runtime exceptions (Standard 1.1, 5.2).
+--   * Automatic glyph tiering and fallbacks (Unicode 15, Basic UTF-8, 7-bit ASCII).
 module Buildr.Grammar
   ( -- * View Modes
     ViewMode (..)
+    -- * Glyph Sets & Fallbacks
+  , GlyphSet (..)
+  , pureDetectGlyphSet
     -- * Visual States & Glyphs
   , VisualState (..)
   , stateGlyph
+  , stateGlyphForSet
   , stateName
     -- * Progress Bar Specification
   , defaultBarWidth
   , renderBar
+  , renderBarWithSet
   , renderSegmentedBar
+  , renderSegmentedBarWithSet
   , lookupEighth
   ) where
 
+import Data.Aeson (FromJSON, ToJSON)
+import Data.List (isInfixOf)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import GHC.Generics (Generic)
+
+-- | Font and character rendering tier for terminal output.
+data GlyphSet
+  = GlyphRichUnicode  -- ^ Full Unicode 15 with fractional 8th blocks and geometric markers
+  | GlyphBasicUtf8    -- ^ Standard UTF-8 single-width blocks and common symbols
+  | GlyphAscii7       -- ^ Strict 7-bit ASCII fallback for non-UTF8/legacy terminals
+  deriving (Eq, Show, Generic)
+
+instance ToJSON GlyphSet
+instance FromJSON GlyphSet
+
+-- | Pure detection of glyph capability from locale and environment.
+pureDetectGlyphSet :: [(String, String)] -> GlyphSet
+pureDetectGlyphSet env
+  | not isUtf8Locale = GlyphAscii7
+  | getEnv "TERM" `elem` ["linux", "dumb"] = GlyphAscii7
+  | otherwise = GlyphRichUnicode
+  where
+    getEnv k = fromMaybe "" (lookup k env)
+    localeStr = getEnv "LC_ALL" <> getEnv "LC_CTYPE" <> getEnv "LANG"
+    isUtf8Locale = "UTF-8" `isInfixOf` localeStr || "utf8" `isInfixOf` localeStr
 
 -- | Closed sum of user-selectable viewing modes (§18).
 data ViewMode
@@ -34,7 +68,10 @@ data ViewMode
   | ViewMosaic
   | ViewPlain
   | ViewLinear
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
+
+instance ToJSON ViewMode
+instance FromJSON ViewMode
 
 -- | Semantic visual states recognized in Visual Grammar v1.
 data VisualState
@@ -48,25 +85,64 @@ data VisualState
   | VisFailed
   | VisBlocked
   | VisNotReached
-  deriving (Eq, Show)
+  deriving (Eq, Show, Generic)
+
+instance ToJSON VisualState
+instance FromJSON VisualState
 
 -- | Fixed width of progress bars across all standard views.
 defaultBarWidth :: Int
 defaultBarWidth = 20
 
--- | Assigns a unique Unicode glyph to each visual state (§11).
+-- | Assigns a unique Unicode glyph to each visual state (§11) using default Rich Unicode.
 stateGlyph :: VisualState -> Char
 stateGlyph = \case
   VisDone       -> '●'
   VisCompiling  -> '◐'
   VisOverrun    -> '◐'
-  VisNoHistory  -> '◐'
+  VisNoHistory  -> '○'
   VisWaiting    -> '○'
   VisSkipped    -> '◇'
   VisFolded     -> '▸'
   VisFailed     -> '✖'
   VisBlocked    -> '⊘'
   VisNotReached -> '◌'
+
+-- | Returns the visual state glyph formatted as Text for a given glyph set.
+stateGlyphForSet :: GlyphSet -> VisualState -> Text
+stateGlyphForSet GlyphRichUnicode = \case
+  VisDone       -> "●"
+  VisCompiling  -> "◐"
+  VisOverrun    -> "◐"
+  VisNoHistory  -> "○"
+  VisWaiting    -> "○"
+  VisSkipped    -> "◇"
+  VisFolded     -> "▸"
+  VisFailed     -> "✖"
+  VisBlocked    -> "⊘"
+  VisNotReached -> "◌"
+stateGlyphForSet GlyphBasicUtf8 = \case
+  VisDone       -> "✔"
+  VisCompiling  -> "o"
+  VisOverrun    -> "!"
+  VisNoHistory  -> "·"
+  VisWaiting    -> "·"
+  VisSkipped    -> "-"
+  VisFolded     -> ">"
+  VisFailed     -> "X"
+  VisBlocked    -> "#"
+  VisNotReached -> "."
+stateGlyphForSet GlyphAscii7 = \case
+  VisDone       -> "[O]"
+  VisCompiling  -> "[>]"
+  VisOverrun    -> "[!]"
+  VisNoHistory  -> "[ ]"
+  VisWaiting    -> "[ ]"
+  VisSkipped    -> "[-]"
+  VisFolded     -> " > "
+  VisFailed     -> "[X]"
+  VisBlocked    -> "[#]"
+  VisNotReached -> "[.]"
 
 -- | Canonical human-readable label for a visual state.
 stateName :: VisualState -> Text
@@ -94,10 +170,13 @@ lookupEighth = \case
   7 -> '▉'
   _ -> ' '
 
--- | Formats a fractional progress bar of exact width with eighth-block precision.
--- Clamps ratio to [0.0, 1.0]. Total and free of partial indexing.
+-- | Formats a fractional progress bar of exact width with eighth-block precision using Rich Unicode.
 renderBar :: Int -> Double -> Text
-renderBar width ratio
+renderBar = renderBarWithSet GlyphRichUnicode
+
+-- | Formats a progress bar adapted to the terminal's glyph set.
+renderBarWithSet :: GlyphSet -> Int -> Double -> Text
+renderBarWithSet GlyphRichUnicode width ratio
   | width <= 0 = ""
   | otherwise =
       let clamped = max 0.0 (min 1.0 ratio)
@@ -111,10 +190,37 @@ renderBar width ratio
           fullStr = replicate fullBlocks '█'
           emptyStr = replicate emptyBlocks ' '
       in "[" <> T.pack (fullStr <> fractionChar <> emptyStr) <> "]"
+renderBarWithSet GlyphBasicUtf8 width ratio
+  | width <= 0 = ""
+  | otherwise =
+      let clamped = max 0.0 (min 1.0 ratio)
+          full = round (clamped * fromIntegral width) :: Int
+          empty = max 0 (width - full)
+      in "[" <> T.replicate full "█" <> T.replicate empty " " <> "]"
+renderBarWithSet GlyphAscii7 width ratio
+  | width <= 0 = ""
+  | otherwise =
+      let clamped = max 0.0 (min 1.0 ratio)
+          full = round (clamped * fromIntegral width) :: Int
+          empty = max 0 (width - full)
+      in "[" <> T.replicate full "=" <> T.replicate empty " " <> "]"
 
--- | Renders a composite segmented bar showing completed, blocked, and remaining segments.
+-- | Renders a composite segmented bar showing completed, blocked, and remaining segments using Rich Unicode.
 renderSegmentedBar :: Int -> Int -> Int -> Int -> Text
-renderSegmentedBar width doneCount blockedCount totalCount
+renderSegmentedBar = renderSegmentedBarWithSet GlyphRichUnicode
+
+-- | Renders a composite segmented bar adapted to the terminal's glyph set.
+renderSegmentedBarWithSet :: GlyphSet -> Int -> Int -> Int -> Int -> Text
+renderSegmentedBarWithSet GlyphAscii7 width doneCount blockedCount totalCount
+  | totalCount <= 0 || width <= 0 = "[" <> T.replicate width " " <> "]"
+  | otherwise =
+      let doneCells = (doneCount * width) `div` totalCount
+          blockedCells = (blockedCount * width) `div` totalCount
+          remCells = max 0 (width - doneCells - blockedCells)
+      in "[" <> T.replicate doneCells "="
+             <> T.replicate blockedCells "X"
+             <> T.replicate remCells " " <> "]"
+renderSegmentedBarWithSet _ width doneCount blockedCount totalCount
   | totalCount <= 0 || width <= 0 = "[" <> T.replicate width " " <> "]"
   | otherwise =
       let doneCells = (doneCount * width) `div` totalCount

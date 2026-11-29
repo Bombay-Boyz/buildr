@@ -144,3 +144,30 @@ This document tracks implementation items, architectural enhancements, and bench
   - Added `scanSourceModTimes` and `hasFileChanges` with 500ms debounced change detection.
   - Enhanced `runWatch` in `Buildr.Cli` into a continuous rebuild loop with terminal screen clearing (`\ESC[2J\ESC[H`) and default Zen view rendering per §18.
   - Verified with QuickCheck Property 53 (`prop_isSourceFileSound`).
+
+---
+
+## 9. Automatic Colour & Font Fallback Architecture (§11, §17, §19)
+
+- [x] **Colour Depth Hierarchy & Automatic Downgrade (ISSUE-1)**:
+  - Implemented 4-tier color depth model (`DepthTrueColor24`, `DepthPalette256`, `DepthAnsi16`, `DepthMonochrome`) in `Buildr.Theme`.
+  - Added perceptual Euclidean 256-color cube + 24-step grayscale ramp matching (`rgbTo256Index`, `rgbToAnsi256`).
+  - Added high-intensity 16-color ANSI role mappings (`semanticRoleToAnsi16`) and depth-aware renderer (`renderColorByDepth`).
+  - Verified with QuickCheck Properties 54, 55, and 56.
+- [x] **Robust Terminal Capability Detection (ISSUE-2)**:
+  - Implemented pure environment classification in `Buildr.Terminal` (`pureDetectColorDepth`, `pureDetectCaps`).
+  - Strict Apple Terminal detection (`TERM_PROGRAM=Apple_Terminal`) routing to `DepthPalette256`.
+  - Complete `NO_COLOR` specification precedence to `DepthMonochrome`.
+- [x] **Automatic Font & Glyph Fallbacks (ISSUE-3)**:
+  - Added 3-tier glyph fallback (`GlyphRichUnicode`, `GlyphBasicUtf8`, `GlyphAscii7`) in `Buildr.Grammar`.
+  - Dynamic locale inspection (`pureDetectGlyphSet`) for UTF-8 vs ASCII terminals.
+  - Adapted progress bar renderers (`renderBarWithSet`, `renderSegmentedBarWithSet`) and state glyphs (`stateGlyphForSet`).
+  - Verified with QuickCheck Property 57.
+- [x] **Capability-Aware View Rendering Integration (ISSUE-4)**:
+  - Threaded `TerminalCaps` into all view renderers (`paintRoleWithCaps`, `paintBoldWithCaps`, `renderColoredBarWithCaps`, `renderViewWithDimsAndCaps`, `renderSummaryBlockWithCaps`) in `Buildr.View`.
+- [x] **Canonical Companion Binary Discovery (ISSUE-5)**:
+  - Implemented recursive `resolveCompanionBinary` in `Buildr.Cli` dynamically discovering companion executables (`buildr-ghc`, `cabal-buildr`) from sibling directories, dist-newstyle, and PATH.
+- [x] **Configuration Resolution in `replay` Subcommand (ISSUE-6)**:
+  - Updated `ReplayOpts` in `Buildr.Cli` to accept `--theme` / `--theme=...` flags and wired configuration resolution (`resolveEffectiveConfig`).
+- [x] **Comprehensive Demonstration Harness (ISSUE-7)**:
+  - Updated `examples/demo/run-demo.sh` to execute `buildr build` and `buildr build all` across all demo suites with canonical companion binaries.

@@ -27,6 +27,9 @@ This demo illustrates the capabilities defined in the [Vision Document](file:///
    - Real-time job slot tracking (`Slots: busy/total`).
    - Longest weighted critical path calculation.
    - Offline and online event replay via `buildr replay`.
+6. **Universal Terminal Colour & Font Fallback Architecture (§11, §17, §19)**:
+   - **4-Tier Colour Depth**: Automatic fallback between 24-bit TrueColor, ANSI 256-color palette (for Apple Terminal & tmux), 16-color ANSI, and Monochrome (`NO_COLOR`).
+   - **3-Tier Font Glyphs**: Automatic adaptation across Rich Unicode 15, Basic UTF-8, and 7-bit ASCII for legacy/minimal environments.
 
 ---
 

@@ -43,6 +43,7 @@ module Buildr.Cli
   , runStats
   , runTheme
   , runDoctor
+  , resolveCompanionBinary
     -- * Watch Mode Helpers (§18)
   , isSourceFile
   , shouldIgnoreDirectory
@@ -145,7 +146,8 @@ import Buildr.Terminal
   , getTerminalDimensions
   )
 import Buildr.Theme
-  ( Theme (..)
+  ( ColorDepth (..)
+  , Theme (..)
   , builtinThemes
   , checkThemeContrast
   , getThemeByName
@@ -154,9 +156,8 @@ import Buildr.Theme
   , rasikaTheme
   )
 import Buildr.View
-  ( renderSummaryBlock
-  , renderView
-  , renderViewWithDims
+  ( renderSummaryBlockWithCaps
+  , renderViewWithDimsAndCaps
   )
 
 import Control.Concurrent
@@ -195,7 +196,7 @@ import System.Directory
   , getTemporaryDirectory
   , listDirectory
   )
-import System.Environment (getEnvironment, lookupEnv)
+import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess, exitWith)
 import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO
@@ -274,7 +275,7 @@ defaultCliBuildOpts = CliBuildOpts
 
 newtype WatchOpts = WatchOpts [String] deriving (Eq, Show)
 data WhyOpts = WhyOpts !String !(Maybe String) deriving (Eq, Show)
-data ReplayOpts = ReplayOpts !FilePath !ViewMode deriving (Eq, Show)
+data ReplayOpts = ReplayOpts !FilePath !ViewMode !(Maybe String) deriving (Eq, Show)
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving (Eq, Show)
 newtype ThemeOpts = ThemeOpts [String] deriving (Eq, Show)
 
@@ -385,8 +386,15 @@ partitionCliArgs isPlugin args = case args of
     parseAsReplay = \case
       (file:remA) ->
         let mode = extractViewMode remA ViewGraph
-        in InvokeCommand (CmdReplay (ReplayOpts file mode))
+            mTheme = extractThemeOpt remA Nothing
+        in InvokeCommand (CmdReplay (ReplayOpts file mode mTheme))
       [] -> InvokeFailure "Error: 'replay' command requires a FILE.jsonl path."
+
+    extractThemeOpt [] acc = acc
+    extractThemeOpt ("--theme":t:_) _ = Just t
+    extractThemeOpt (arg:xs) acc
+      | "--theme=" `isPrefixOf` arg = Just (drop 8 arg)
+      | otherwise = extractThemeOpt xs acc
 
     extractViewMode [] def = def
     extractViewMode (arg:remA) def
@@ -582,7 +590,7 @@ safeFirstLine s = case lines s of
 runCommand :: Command -> IO ()
 runCommand = \case
   CmdDoctor -> runDoctor
-  CmdReplay (ReplayOpts filePath viewMode) -> runReplay filePath viewMode
+  CmdReplay (ReplayOpts filePath viewMode mTheme) -> runReplay filePath viewMode mTheme
   CmdBuild cliOpts -> do
     let cliConfig = BuildConfig
           { cfgViewMode     = cboViewMode cliOpts
@@ -614,6 +622,49 @@ runCommand = \case
   CmdStats (StatsOpts maybeDir) -> runStats maybeDir
   CmdTheme (ThemeOpts subargs) -> runTheme subargs
 
+-- | Safely resolves the absolute canonical path to companion binaries (e.g. buildr-ghc, cabal-buildr).
+-- 1. Searches the directory containing the currently executing buildr binary.
+-- 2. Checks standard System PATH.
+-- 3. Recursively inspects parent dist-newstyle directories if in developer mode.
+resolveCompanionBinary :: String -> IO FilePath
+resolveCompanionBinary binaryName = do
+  currentExe <- getExecutablePath
+  exeDir <- canonicalizePath (takeDirectory currentExe)
+  let siblingPath = exeDir </> binaryName
+  siblingExists <- doesFileExist siblingPath
+  if siblingExists
+    then canonicalizePath siblingPath
+    else do
+      mPath <- findExecutable binaryName
+      case mPath of
+        Just p  -> canonicalizePath p
+        Nothing -> do
+          distCandidate <- findInDistNewstyle exeDir binaryName
+          case distCandidate of
+            Just p  -> canonicalizePath p
+            Nothing -> pure binaryName
+  where
+    findInDistNewstyle dir name = do
+      let parent = takeDirectory dir
+      if parent == dir
+        then pure Nothing
+        else do
+          let c1 = parent </> name </> name
+              c2 = parent </> name </> "build" </> name </> name
+              c3 = parent </> "x" </> name </> "build" </> name </> name
+          e1 <- doesFileExist c1
+          if e1
+            then pure (Just c1)
+            else do
+              e2 <- doesFileExist c2
+              if e2
+                then pure (Just c2)
+                else do
+                  e3 <- doesFileExist c3
+                  if e3
+                    then pure (Just c3)
+                    else findInDistNewstyle parent name
+
 -- | Environment diagnostic and compatibility validator per §7, §8.3, §15, §18, and §19.
 runDoctor :: IO ()
 runDoctor = do
@@ -635,17 +686,19 @@ runDoctor = do
     then putStrLn "  Cabal support: >= 3.0 (native external command discovery supported)"
     else putStrLn "  Cabal support: < 3.0 (cabal external commands require Cabal 3.0+)"
 
-  -- Check cabal-buildr discovery on PATH
-  mCabalBuildr <- findExecutable "cabal-buildr"
-  case mCabalBuildr of
-    Just p  -> putStrLn ("  cabal-buildr:  available at " <> p <> " ('cabal buildr' ready)")
-    Nothing -> putStrLn "  cabal-buildr:  not found on PATH (run 'cabal install' to enable 'cabal buildr')"
+  -- Check cabal-buildr discovery on PATH or companion directory (§18)
+  cabalBuildrCandidate <- resolveCompanionBinary "cabal-buildr"
+  cabalBuildrExists <- doesFileExist cabalBuildrCandidate
+  if cabalBuildrExists
+    then putStrLn ("  cabal-buildr:  available at " <> cabalBuildrCandidate <> " ('cabal buildr' ready)")
+    else putStrLn "  cabal-buildr:  not found on PATH (run 'cabal install' to enable 'cabal buildr')"
 
-  -- Check buildr-ghc transparent compiler wrapper on PATH (§8.1)
-  mBuildrGhc <- findExecutable "buildr-ghc"
-  case mBuildrGhc of
-    Just p  -> putStrLn ("  buildr-ghc:    available at " <> p <> " (compiler wrapper ready)")
-    Nothing -> putStrLn "  buildr-ghc:    not found on PATH (run 'cabal install' or put buildr-ghc on PATH)"
+  -- Check buildr-ghc transparent compiler wrapper on PATH or companion directory (§8.1)
+  wrapperPath <- resolveCompanionBinary "buildr-ghc"
+  wrapperExists <- doesFileExist wrapperPath
+  if wrapperExists
+    then putStrLn ("  buildr-ghc:    available at " <> wrapperPath <> " (compiler wrapper ready)")
+    else putStrLn "  buildr-ghc:    not found on PATH (run 'cabal install' or put buildr-ghc on PATH)"
 
   -- Check IPC transport abstraction (§7, §23, §24)
   let sampleIpcPath = resolveIpcPath "health-check"
@@ -655,15 +708,15 @@ runDoctor = do
         TransportUnixSocket       -> "Unix domain sockets (/tmp/buildr-*.sock)"
   putStrLn ("  IPC transport: " <> ipcDesc)
 
-  -- Check Terminal Dimensions and VT Sequence Capabilities (§7, §19)
+  -- Check Terminal Dimensions and VT Sequence Capabilities (§7, §17, §19)
   dims <- getTerminalDimensions
   caps <- detectTerminalCaps
   putStrLn ("  Terminal size: " <> show (tdCols dims) <> " cols x " <> show (tdRows dims) <> " rows")
-  let colorDesc = if tcTrueColor caps
-                    then "24-bit TrueColor"
-                    else if tcColorEnabled caps
-                      then "ANSI 16/256 color"
-                      else "monochrome (NO_COLOR set)"
+  let colorDesc = case tcColorDepth caps of
+        DepthTrueColor24 -> "24-bit TrueColor"
+        DepthPalette256  -> "ANSI 256 color (automatic downgrade)"
+        DepthAnsi16      -> "ANSI 16 color (high-intensity)"
+        DepthMonochrome  -> "monochrome (NO_COLOR set)"
   putStrLn ("  Color support: " <> colorDesc)
   let vtFeatures = filter (not . null)
         [ if tcOsc8Hyperlinks caps then "OSC 8 Hyperlinks" else ""
@@ -683,9 +736,9 @@ runDoctor = do
       let digits = takeWhile isDigit str
       in fromMaybe 0 (readMaybe digits :: Maybe Int)
 
--- | Replays a recorded Event Protocol v1 JSON log file through the pure model.
-runReplay :: FilePath -> ViewMode -> IO ()
-runReplay filePath viewMode = do
+-- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
+runReplay :: FilePath -> ViewMode -> Maybe String -> IO ()
+runReplay filePath viewMode cliTheme = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
       events = mapMaybe decodeEventLine rawLines
@@ -694,14 +747,33 @@ runReplay filePath viewMode = do
       TIO.putStrLn "Warning: no valid Event Protocol v1 events decoded from log."
       exitFailure
     else do
+      let partialConfig = BuildConfig
+            { cfgViewMode     = Just viewMode
+            , cfgErrorStyle   = Nothing
+            , cfgKeepGoing    = Nothing
+            , cfgExplainHoles = Nothing
+            , cfgThemeName    = cliTheme
+            }
+      resConfig <- resolveEffectiveConfig partialConfig
+      theme <- case resConfig of
+        Right resolved -> case resThemeName resolved of
+          Just t  -> pure (fromMaybe rasikaTheme (getThemeByName (T.pack t)))
+          Nothing -> pure rasikaTheme
+        Left _ -> pure rasikaTheme
+
+      dims <- getTerminalDimensions
+      caps <- detectTerminalCaps
       let finalModel = foldEvents initialModel events
-      TIO.putStr (renderView viewMode finalModel)
+      TIO.putStr (renderViewWithDimsAndCaps caps theme dims (effectiveViewMode viewMode dims) Nothing finalModel)
       exitSuccess
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO ()
-runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile _ targets cabalArgs) = do
+runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs) = do
   startNs <- getMonotonicTimeNSec
+  let resolvedTheme = case themeNameOpt of
+        Just tName -> fromMaybe rasikaTheme (getThemeByName (T.pack tName))
+        Nothing    -> rasikaTheme
 
   -- 1. Discover build plan with cabal build --dry-run
   putStrLn "Discovering Cabal build plan..."
@@ -758,15 +830,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           createDirectoryIfMissing True wrapBinDir
 
           -- Locate buildr-ghc with canonical absolute path
-          mWrapperPath <- findExecutable "buildr-ghc"
-          absWrapperPath <- case mWrapperPath of
-            Just p -> canonicalizePath p
-            Nothing -> do
-              let devPath = "dist-newstyle/build/aarch64-osx/ghc-9.10.3/buildr-0.1.0.0/x/buildr-ghc/build/buildr-ghc/buildr-ghc"
-              exists <- doesFileExist devPath
-              if exists
-                then canonicalizePath devPath
-                else pure "buildr-ghc"
+          absWrapperPath <- resolveCompanionBinary "buildr-ghc"
 
           let ghcLink = wrapBinDir </> "ghc"
           _ <- readProcessWithExitCode "rm" ["-f", ghcLink] ""
@@ -799,7 +863,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                   d <- getTerminalDimensions
                   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $
                   -- 3. Run live display loop in background
-                  bracket (forkIO (liveRenderLoop caps modelVar tuiVar)) killThread $ \_renderThread ->
+                  bracket (forkIO (liveRenderLoop caps resolvedTheme modelVar tuiVar)) killThread $ \_renderThread ->
                     -- 3b. Interactive keyboard input loop if attached to a terminal (§12.6, §14, §15)
                     bracket (if isTty && viewMode /= ViewPlain
                                then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)
@@ -849,7 +913,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
                         unless (viewMode == ViewZen) $ do
                           summaryModel <- attachFailedStoreLogs finalModel
-                          TIO.putStr (renderSummaryBlock summaryModel totalWallNs)
+                          TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
                         exitWith code
                       (_, Nothing, _, ph) -> do
                         let onAbort = renderCancellation ph
@@ -867,7 +931,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
                         unless (viewMode == ViewZen) $ do
                           summaryModel <- attachFailedStoreLogs finalModel
-                          TIO.putStr (renderSummaryBlock summaryModel totalWallNs)
+                          TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
                         exitWith code
   where
     cleanupServer _ = pure ()
@@ -1130,9 +1194,9 @@ interactiveInputLoop tuiVar modelVar = forever $ do
           [] -> pure ()
       _ -> pure ()
 
--- | Periodically refreshes terminal display with latest model state and dynamic dimensions (§7, §19, §20).
-liveRenderLoop :: TerminalCaps -> MVar BuildModel -> MVar TuiState -> IO ()
-liveRenderLoop caps modelVar tuiVar = forever $ do
+-- | Periodically refreshes terminal display with latest model state and dynamic dimensions (§7, §17, §19, §20).
+liveRenderLoop :: TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
+liveRenderLoop caps theme modelVar tuiVar = forever $ do
   threadDelay 150000
   dims <- getTerminalDimensions
   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = dims })
@@ -1141,7 +1205,7 @@ liveRenderLoop caps modelVar tuiVar = forever $ do
     m <- readMVar modelVar
     let effMode = effectiveViewMode (tsViewMode tState) dims
         mSel = if effMode == ViewGraph then Just (tsSelectedRow tState) else Nothing
-        frame = renderViewWithDims dims effMode mSel m
+        frame = renderViewWithDimsAndCaps caps theme dims effMode mSel m
 
         counts = countModulesByStatus m
         doneCount = Map.findWithDefault 0 "done" counts

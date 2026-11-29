@@ -636,7 +636,11 @@ prop_truncateToColsLength = forAll (choose (-10, 200)) $ \cols ->
 prop_pureDetectCapsNoColor :: Property
 prop_pureDetectCapsNoColor = forAll (elements ["1", "true", "yes"]) $ \v ->
   let caps = pureDetectCaps [("NO_COLOR", v), ("TERM_PROGRAM", "ghostty"), ("COLORTERM", "truecolor")]
-  in caps == TerminalCaps False False False False False
+  in not (tcColorEnabled caps)
+     && tcColorDepth caps == DepthMonochrome
+     && not (tcOsc8Hyperlinks caps)
+     && not (tcUndercurl caps)
+     && not (tcOsc9Progress caps)
 
 -- | Property 25: Ghostty terminal enables OSC 8, undercurl, OSC 9 progress, and truecolor.
 prop_pureDetectCapsGhostty :: Property
@@ -687,7 +691,7 @@ prop_formatOsc9Progress = forAll (choose (-50, 150)) $ \pct ->
 prop_formatDiagnosticWithCapsHonesty :: Property
 prop_formatDiagnosticWithCapsHonesty = forAll genDiagnosticPayload $ \diag ->
   forAll genErrorStyle $ \style ->
-    let caps = TerminalCaps True True True True True
+    let caps = TerminalCaps True True True True True DepthTrueColor24 GlyphRichUnicode
         formatted = formatDiagnosticWithCaps caps style diag
         allMsgsIn = all (`T.isInfixOf` formatted) (diagMessage diag)
         fileLinked = T.isInfixOf "file://" formatted
@@ -850,17 +854,51 @@ runTerminalAndResizeTests = do
     pure ()
   let winchInstalledOk = True
 
-  -- 4. Outlier: negative and 0 dimensions in view rendering
+  -- 4. Pure color depth & glyph set detection tests (§11, §17, §19)
+  let appleDepth = pureDetectColorDepth [("TERM_PROGRAM", "Apple_Terminal"), ("COLORTERM", "truecolor")]
+      appleDepthOk = appleDepth == DepthPalette256
+      ghosttyDepth = pureDetectColorDepth [("TERM_PROGRAM", "Ghostty")]
+      ghosttyDepthOk = ghosttyDepth == DepthTrueColor24
+      noColorDepth = pureDetectColorDepth [("NO_COLOR", "1"), ("COLORTERM", "truecolor")]
+      noColorDepthOk = noColorDepth == DepthMonochrome
+      dumbDepth = pureDetectColorDepth [("TERM", "dumb")]
+      dumbDepthOk = dumbDepth == DepthMonochrome
+      term256Depth = pureDetectColorDepth [("TERM", "xterm-256color")]
+      term256DepthOk = term256Depth == DepthPalette256
+      ansi16Depth = pureDetectColorDepth [("TERM", "vt100")]
+      ansi16DepthOk = ansi16Depth == DepthAnsi16
+
+      asciiLocaleGlyphs = pureDetectGlyphSet [("LC_ALL", "C")]
+      asciiLocaleGlyphsOk = asciiLocaleGlyphs == GlyphAscii7
+      utf8LocaleGlyphs = pureDetectGlyphSet [("LANG", "en_US.UTF-8")]
+      utf8LocaleGlyphsOk = utf8LocaleGlyphs == GlyphRichUnicode
+      dumbTermGlyphs = pureDetectGlyphSet [("TERM", "dumb"), ("LANG", "en_US.UTF-8")]
+      dumbTermGlyphsOk = dumbTermGlyphs == GlyphAscii7
+
+  -- 5. Outlier: negative and 0 dimensions in view rendering across all depth tiers and glyph sets
   let zeroDims = TerminalDimensions 0 0
       model = initialModel
-      zenRendered = renderViewWithDims zeroDims ViewGraph Nothing model
-      mosaicRendered = renderViewWithDims zeroDims ViewMosaic Nothing model
-      plainRendered = renderViewWithDims zeroDims ViewPlain Nothing model
-      graphRendered = renderViewWithDims (TerminalDimensions 5 20) ViewGraph Nothing model
-      rendersTotalOk = not (T.null zenRendered) && not (T.null mosaicRendered)
-                    && not (T.null plainRendered) && not (T.null graphRendered)
+      testModel = foldEvents initialModel
+        [ mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady [PlanUnit "unit1" "pkg1" "0.1.0" "lib" StyleLocal [] Nothing])
+        ]
+      allDepths = [DepthTrueColor24, DepthPalette256, DepthAnsi16, DepthMonochrome]
+      allGlyphs = [GlyphRichUnicode, GlyphBasicUtf8, GlyphAscii7]
+      allModes = [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
+      allCapsCombos = [ defaultCaps { tcColorDepth = d, tcGlyphSet = g } | d <- allDepths, g <- allGlyphs ]
+      combosRenderOk = and
+        [ not (T.null (renderViewWithDimsAndCaps c rasikaTheme (TerminalDimensions 24 80) m Nothing testModel))
+        | c <- allCapsCombos
+        , m <- allModes
+        ]
+      zeroDimsRenderOk = and
+        [ not (T.null (renderViewWithDimsAndCaps defaultCaps rasikaTheme zeroDims m Nothing model))
+        | m <- allModes
+        ]
 
-  let allOk = dimsOk && capsOk && winchInstalledOk && rendersTotalOk
+  let allOk = dimsOk && capsOk && winchInstalledOk
+           && appleDepthOk && ghosttyDepthOk && noColorDepthOk && dumbDepthOk && term256DepthOk && ansi16DepthOk
+           && asciiLocaleGlyphsOk && utf8LocaleGlyphsOk && dumbTermGlyphsOk
+           && combosRenderOk && zeroDimsRenderOk
   if allOk
     then putStrLn "  Dynamic terminal resizing & advanced VT sequence tests: PASS"
     else putStrLn "  Dynamic terminal resizing & advanced VT sequence tests: FAIL"
@@ -1188,6 +1226,50 @@ prop_isSourceFileSound = property $
   && not (shouldIgnoreDirectory "src")
   && not (shouldIgnoreDirectory "app")
 
+-- | Property 54: 256-Colour Downgrade Soundness (§17).
+prop_rgbTo256IndexSound :: Property
+prop_rgbTo256IndexSound = forAll (RgbColor <$> choose (0, 255) <*> choose (0, 255) <*> choose (0, 255)) $ \rgb ->
+  let idx = rgbTo256Index rgb
+  in idx >= 0 && idx <= 255
+
+-- | Property 55: 16-Colour Fallback Non-Empty & Bounded (§17).
+prop_semanticRoleToAnsi16NonEmpty :: Property
+prop_semanticRoleToAnsi16NonEmpty = forAll (elements allSemanticRoles) $ \role ->
+  let code = semanticRoleToAnsi16 role
+  in T.isPrefixOf "\ESC[" code && T.isSuffixOf "m" code
+  where
+    allSemanticRoles =
+      [ RoleStateDone, RoleStateDoneDim, RoleStateCompiling, RoleStateOverrun
+      , RoleStateWaiting, RoleStateSkipped, RoleStateFailed, RoleStateBlocked, RoleStateNotReached
+      , RolePhaseParse, RolePhaseTypecheck, RolePhaseSimplify, RolePhaseCodegen, RolePhaseOther
+      , RoleDiagError, RoleDiagWarning, RoleDiagAdvice, RoleDiagLabelPrimary, RoleDiagLabelSecondary
+      , RoleDiagCode, RoleDiagFlag, RoleDiagHelp, RoleDiagLink, RoleDiagGutter, RoleDiagFrame, RoleDiagFilename
+      , RoleChromeText, RoleChromeTextStrong, RoleChromeMuted, RoleChromeMutedStrong, RoleChromeAccent, RoleChromeBackground
+      ]
+
+-- | Property 56: Contrast Preservation in 256-Color Downgrade (§17).
+prop_colorDowngradeContrastPreserved :: Property
+prop_colorDowngradeContrastPreserved = property $
+  let theme = rasikaTheme
+      bg = themeBackground theme
+      roles = [RoleStateDone, RoleStateCompiling, RoleStateFailed, RoleChromeTextStrong]
+      checkContrast r =
+        let col = Map.findWithDefault (RgbColor 255 255 255) r (themePalette theme)
+            idx = rgbTo256Index col
+        in idx >= 16 && contrastRatio col bg >= 3.0
+  in all checkContrast roles
+
+-- | Property 57: ASCII Glyph Fallback Purity (§11).
+prop_asciiGlyphSetPurity :: Property
+prop_asciiGlyphSetPurity = forAll (elements allVisualStates) $ \vState ->
+  let glyph = stateGlyphForSet GlyphAscii7 vState
+  in not (T.null glyph) && all (\c -> fromEnum c >= 32 && fromEnum c <= 126) (T.unpack glyph)
+  where
+    allVisualStates =
+      [ VisDone, VisCompiling, VisOverrun, VisNoHistory, VisWaiting
+      , VisSkipped, VisFolded, VisFailed, VisBlocked, VisNotReached
+      ]
+
 -- | Comprehensive verification of non-Haskell Event Protocol v1 producer integration (§23 Phase 3).
 runNonHaskellProducerTests :: IO Bool
 runNonHaskellProducerTests = do
@@ -1330,6 +1412,10 @@ main = do
   res51 <- quickCheckResult (withNumTests 100 prop_computeWeightedCriticalPathMonotonic)
   res52 <- quickCheckResult (withNumTests 100 prop_parseThemeTomlRoundTrip)
   res53 <- quickCheckResult (withNumTests 100 prop_isSourceFileSound)
+  res54 <- quickCheckResult (withNumTests 100 prop_rgbTo256IndexSound)
+  res55 <- quickCheckResult (withNumTests 100 prop_semanticRoleToAnsi16NonEmpty)
+  res56 <- quickCheckResult (withNumTests 100 prop_colorDowngradeContrastPreserved)
+  res57 <- quickCheckResult (withNumTests 100 prop_asciiGlyphSetPurity)
 
   let allPassed = bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
                       && isSuccess res1 && isSuccess res2 && isSuccess res3
@@ -1350,6 +1436,7 @@ main = do
                       && isSuccess res46 && isSuccess res47 && isSuccess res48
                       && isSuccess res49 && isSuccess res50
                       && isSuccess res51 && isSuccess res52 && isSuccess res53
+                      && isSuccess res54 && isSuccess res55 && isSuccess res56 && isSuccess res57
   if allPassed
     then do
       putStrLn "\nAll QuickCheck properties, IPC tests, and boundary invariants PASSED."

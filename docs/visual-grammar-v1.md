@@ -16,43 +16,33 @@ Colour is used strictly as a secondary reinforcement (WCAG 2.1 compliance). In e
 
 ## 2. State & Glyph Matrix
 
-| State | Glyph | Visual Bar Representation (20 cells) | Semantic Meaning & Informational Text |
-|---|---|---|---|
-| **Done** | `●` | `████████████████████` (full, dim) | Reported compilation time and heap allocation. |
-| **Compiling** | `◐` | `████████▌             ` (phase segments) | Elapsed observed time against statistical estimate. |
-| **Overrun** | `◐` | `████████████████████` (overrun highlight) | Exceeded statistical median duration (`+Xs vs usual`). |
-| **No History** | `◐` | `  ██████            ` (animated sweep) | Compiling module with no prior recorded history. |
-| **Waiting** | `○` | `····················` (tick per import) | Pending module, ticks show completed dependencies. |
-| **Skipped** | `◇` | `◇ ◇ ◇ ◇ ◇ ◇ ◇ ◇ ◇ ◇ ` | Cached or unchanged module (`interface unchanged`). |
-| **Folded Group**| `▸` | `████████████        ` (stacked) | Collapsed subtree showing done/compiling counts. |
-| **Failed** | `✖` | None (count only) | Fatal compilation failure (`✖ n errors`). |
-| **Blocked** | `⊘` | `╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳╳` (hatched) | Unreached due to upstream dependency failure. |
-| **Not Reached** | `◌` | `····················` (dotted) | Target aborted before compilation was attempted. |
+Visual states adapt dynamically across three glyph tiers based on the terminal's font and locale capabilities (`GlyphRichUnicode`, `GlyphBasicUtf8`, `GlyphAscii7`):
+
+| State | Rich Unicode | Basic UTF-8 | Strict 7-bit ASCII | Semantic Meaning & Informational Text |
+|---|:---:|:---:|:---:|---|
+| **Done** | `●` | `✔` | `[O]` | Reported compilation time and heap allocation. |
+| **Compiling** | `◐` | `o` | `[>]` | Elapsed observed time against statistical estimate. |
+| **Overrun** | `◐` | `!` | `[!]` | Exceeded statistical median duration (`+Xs vs usual`). |
+| **No History** | `○` | `·` | `[ ]` | Compiling module with no prior recorded history. |
+| **Waiting** | `○` | `·` | `[ ]` | Pending module awaiting upstream dependencies. |
+| **Skipped** | `◇` | `-` | `[-]` | Cached or unchanged module (`interface unchanged`). |
+| **Folded Group**| `▸` | `>` | ` > ` | Collapsed subtree showing done/compiling counts. |
+| **Failed** | `✖` | `X` | `[X]` | Fatal compilation failure (`✖ n errors`). |
+| **Blocked** | `⊘` | `#` | `[#]` | Unreached due to upstream dependency failure. |
+| **Not Reached** | `◌` | `.` | `[.]` | Target aborted before compilation was attempted. |
 
 ---
 
-## 3. Progress Bar Geometry (20 Cells)
+## 3. Progress Bar Geometry & Font Fallbacks
 
 ### 3.1 Cell Geometry
-All progress bars in `buildr` conform to a fixed geometric budget of **20 character cells**, right-aligned before the module diagnostic/info column.
+All progress bars in `buildr` conform to a fixed geometric budget of **20 character cells** (dynamically scaled across 8–28 cells on narrow/wide terminals), right-aligned before the module diagnostic/info column.
 
-### 3.2 Fractional Block Glyph Resolution
-To render smooth sub-character progress, fractional cells use Unicode eighth-block characters:
-
-```
-  (empty)
-▏ (1/8)
-▎ (2/8)
-▍ (3/8)
-▌ (4/8)
-▋ (5/8)
-▊ (6/8)
-▉ (7/8)
-█ (8/8 full)
-```
-
-The fractional character is chosen via:
-$$\text{remainder} = \lfloor 8 \times (\text{fractional remainder}) \rfloor$$
+### 3.2 Tiered Character Resolution
+- **Tier 1: Rich Unicode 15**: Fractional cells use Unicode eighth-block characters (` ▏▎▍▌▋▊▉█`):
+  $$\text{remainder} = \lfloor 8 \times (\text{fractional remainder}) \rfloor$$
+- **Tier 2: Basic UTF-8**: Single-width solid blocks `[████████            ]`.
+- **Tier 3: Strict 7-bit ASCII**: Equal-sign progress bars `[========            ]` for minimal shells and non-UTF8 locales.
 
 ---
 
