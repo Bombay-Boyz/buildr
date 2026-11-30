@@ -300,7 +300,8 @@ liveRenderLoop (LiveConsole linesVar dirty) usual caps theme modelVar tuiVar = d
         -- so the view is given one row less to keep the frame in the window
         estLine = if bmCompleted m then Nothing else renderEstimate (estimateRemaining usual m)
         viewDims = maybe dims (const dims { tdRows = tdRows dims - 1 }) estLine
-        frame = renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
+        body = renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
+        frame = body <> (if T.null body || "\n" `T.isSuffixOf` body then "" else "\n")
                   <> maybe "" (\l -> truncateToCols (tdCols dims) ("  " <> l) <> "\n") estLine
 
         counts = countModulesByStatus m

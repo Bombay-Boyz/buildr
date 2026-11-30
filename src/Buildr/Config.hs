@@ -147,6 +147,7 @@ parseTomlLine rawKey rawVal =
     "view" -> case valLower of
       "graph"  -> Right (\c -> c { cfgViewMode = Just ViewGraph })
       "zen"    -> Right (\c -> c { cfgViewMode = Just ViewZen })
+      "compact" -> Right (\c -> c { cfgViewMode = Just ViewZen })
       "mosaic" -> Right (\c -> c { cfgViewMode = Just ViewMosaic })
       "plain"  -> Right (\c -> c { cfgViewMode = Just ViewPlain })
       "linear" -> Right (\c -> c { cfgViewMode = Just ViewLinear })

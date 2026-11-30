@@ -236,6 +236,7 @@ partitionCliArgs isPlugin args = case args of
 
     parseViewModeStr = \case
       "zen"    -> ViewZen
+      "compact" -> ViewZen
       "mosaic" -> ViewMosaic
       "plain"  -> ViewPlain
       "linear" -> ViewLinear
@@ -308,10 +309,11 @@ partitionCliArgs isPlugin args = case args of
     parseViewModeE = \case
       "graph"  -> Right ViewGraph
       "zen"    -> Right ViewZen
+      "compact" -> Right ViewZen
       "mosaic" -> Right ViewMosaic
       "plain"  -> Right ViewPlain
       "linear" -> Right ViewLinear
-      other    -> Left ("Unknown view mode: '" <> T.pack other <> "'. Expected one of: graph, zen, mosaic, plain, linear.")
+      other    -> Left ("Unknown view mode: '" <> T.pack other <> "'. Expected one of: graph, zen (alias: compact), mosaic, plain, linear.")
 
     parseErrorStyleE = \case
       "classic"  -> Right ErrorClassic

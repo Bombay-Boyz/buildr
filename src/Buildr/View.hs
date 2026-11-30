@@ -234,7 +234,8 @@ renderViewWithDimsThemed = renderViewWithDimsAndCaps defaultCaps
 renderViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
 renderViewWithDimsAndCaps caps theme dims mode mSel model =
   case effectiveViewMode mode dims of
-    ViewZen    -> renderZenViewWithCaps caps theme model
+    -- one line, cut to the window; a 0-column size means "unknown": no cut
+    ViewZen    -> (if tdCols dims > 0 then truncateToCols (tdCols dims) else id) (renderZenViewWithCaps caps theme model)
     ViewGraph  -> renderGraphViewWithDimsAndCaps caps theme dims mSel model
     ViewMosaic -> renderMosaicViewWithDimsAndCaps caps theme dims model
     ViewPlain  -> renderPlainView model
@@ -505,7 +506,21 @@ renderZenViewWithCaps caps theme model =
                            then paintBoldWithCaps caps theme RoleStateDone "completed"
                            else paintBoldWithCaps caps theme RoleStateCompiling "compiling"
       logo = paintBoldWithCaps caps theme RoleChromeAccent "buildr"
-  in logo <> " " <> bar <> " " <> T.pack (show doneCount) <> "/" <> T.pack (show totalMods) <> " · " <> statusStr
+      -- compact mode (pending B3): what is compiling now, and the counts that matter
+      compiling = sortOn (\(t, _) -> negate t)
+                    [ (t, mi) | u <- Map.elems (bmUnits model), mi <- Map.elems (uiModules u), ModCompiling t <- [miStatus mi] ]
+      nowPart = case compiling of
+        [] -> ""
+        ((t, mi) : more) ->
+          " · " <> paintRoleWithCaps caps theme RoleStateCompiling
+                     (stateGlyphForSet (tcGlyphSet caps) VisCompiling <> " " <> unModuleName (miName mi) <> " "
+                      <> formatDurationMs (max 0 ((bmClockNs model - t) `div` 1000000)))
+                <> (if null more then "" else paintRoleWithCaps caps theme RoleChromeMuted (" +" <> T.pack (show (length more))))
+      nWarn = length [ () | d <- bmDiagnostics model, diagSeverity d == SeverityWarning ]
+      nErr  = length [ () | d <- bmDiagnostics model, diagSeverity d == SeverityError ]
+      diagPart = (if nErr > 0 then " · " <> paintBoldWithCaps caps theme RoleStateFailed (T.pack (show nErr) <> (if nErr == 1 then " error" else " errors")) else "")
+              <> (if nWarn > 0 then " · " <> paintRoleWithCaps caps theme RoleStateOverrun (T.pack (show nWarn) <> (if nWarn == 1 then " warning" else " warnings")) else "")
+  in logo <> " " <> bar <> " " <> T.pack (show doneCount) <> "/" <> T.pack (show totalMods) <> " · " <> statusStr <> nowPart <> diagPart
 
 -- | Renders the Mosaic view adapted to dynamic terminal dimensions (§12.3, §19, §20).
 renderMosaicViewWithDims :: TerminalDimensions -> BuildModel -> Text
