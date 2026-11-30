@@ -196,7 +196,7 @@ The stream uses newline-delimited JSON (JSON Lines). Every event is a single lin
 ## 5. Backward Compatibility & Performance Guarantees
 
 * **Zero Degradation When Disabled**: When `--event-stream` is not supplied, `cabal-install` executes its standard rendering path with zero performance penalty.
-* **Bounded Overhead**: In reference benchmarks conducted with `buildr`, streaming JSON Lines events introduces `< 0.01%` wall-clock overhead, well within standard measurement variance.
+* **Bounded Overhead**: buildr's own event streaming (measured 2026-11-30 with `scripts/bench-overhead.sh`, 40-module project) costs +0.02 s on a no-op build and +0.03 s on a one-module edit; most of buildr's clean-build overhead (+5.5 %) comes from GHC's `-ddump-timings` and from running a separate wrapper process per GHC invocation, neither of which a native cabal event stream would need. An in-cabal implementation has not been measured.
 * **Decoupled Architecture**: Cabal's internal progress reporting (`Cabal.Client.JobControl`) dispatches events to an abstract handler sink without coupling to any specific serialization format.
 
 ---

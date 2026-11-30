@@ -14,7 +14,7 @@ The **buildr Event Protocol v1** is a streaming, language-agnostic, machine-read
 1. **Nanosecond Timestamps**: Monotonically non-decreasing timestamps relative to the start of the build.
 2. **Strict Monotonic Sequencing**: Every event carries a monotonically increasing integer sequence number `seq`.
 3. **Honesty Annotations**: Every event explicitly declares whether its payload represents an `observed`, `reported`, `derived`, or `estimate` value.
-4. **Transport Independence**: Transmitted over Unix domain sockets, Windows Named Pipes (`\\.\pipe\...`), standard input/output pipes, or recorded trace files (`.jsonl`).
+4. **Transport Independence**: Carried over a Unix domain socket (buildr's wrapper → orchestrator), a Windows Named Pipe (`\\.\pipe\buildr-<session>`; implemented, not yet run on Windows), standard input/output, or a recorded `.jsonl` trace. The same lines are valid in every transport.
 
 ---
 

@@ -20,6 +20,15 @@ Everything still open from the technical audit report, the earlier pending files
 - [ ] **macOS and CI.** Run `cabal test` and one real `buildr build` on a Mac; push to run CI on Linux x86_64 and macOS. *Owner: you.*
 - [ ] **Real terminal matrix.** iTerm2, Terminal.app, Ghostty, tmux: live view, resize while building (these terminals re-wrap lines, which the emulated resize test does not cover), Ctrl+C. *Owner: you.*
 
+### Open criteria from the vision document (§5)
+
+- [ ] **B3 No-op output: "exactly 1 line".** A no-op build prints the full 11-line summary block. Needs a decision on what a no-op should print (e.g. one `Up to date (40 modules) · 0.05s` line) and a golden test. *Owner: you (decide), buildr (implement).*
+- [ ] **B5 Honesty: "100% of displayed values trace to events".** No general test exists. The 2026-11 audit found and removed four fabricated values by hand. Needs a property that every number in a rendered frame is derivable from the event stream. *Owner: buildr.*
+
+### Code structure
+
+- [ ] **Pure width functions live in an adapter.** `Buildr.View` (pure) imports `Buildr.Terminal` (an IO adapter) only for `charCellWidth`, `truncateToCols` and dimensions. Moving those into a pure module removes the only exception to the dependency rule in `ai/graph.md`. *Owner: buildr.*
+
 ### Release
 
 - [ ] **Version and date in CHANGELOG** when you cut a release (the hardening work is under "Unreleased"). *Owner: you.*

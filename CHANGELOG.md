@@ -31,6 +31,7 @@
 * History pruned and capped. `buildr doctor` no longer prints an unverified "100%" claim.
 * Build-overhead target B2 restated as an enforced budget (`scripts/bench-overhead.sh` exits 1 when over: no-op +0.05 s, edit +0.10 s, clean +8%).
 * New measurement scripts: `bench-latency.py`, `test-resize.py`, `compare/` (buildr vs Rich vs Cargo format), `typecheck-windows.sh`. Docs: install/uninstall/troubleshooting, compatibility matrix, terminal backend decision, comparison results, issue template.
+* Documents brought in line with the code: `ai/` copies of the pending files re-synced (they were the pre-audit versions); `ai/graph.md` regenerated from real imports; `ai/vision-document.md` status and benchmark tables corrected (B3 and B5 are not met; Windows and the objective itself are not proven); `AI-README.md` rules updated (pending files hold only open work, spec is canonical, no unmeasured claims); Visual Grammar and the cabal RFC updated; README highlights and links (relative) updated.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

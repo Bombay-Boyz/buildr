@@ -1,123 +1,153 @@
 # buildr Architecture & Module Dependency Graph
 
-This document provides a visual and structural blueprint of the **buildr** repository for AI agents and human contributors. It maps the module hierarchy, data pipelines, IPC streaming connections, and cross-cutting layers according to the [Haskell Engineering Standard](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/haskell-engineering-standard.md) (hexagonal architecture, acyclic dependencies pointing toward the pure core).
+Structural map of the **buildr** repository for AI agents and human contributors: module layers, the event pipeline, IPC, and the dependency rules of the [Haskell Engineering Standard](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/haskell-engineering-standard.md). Regenerated on 2026-11-30 from the actual `import` lines of every module (not from intent).
 
 ---
 
-## 1. High-Level Architectural Pipeline
+## 1. High-Level Pipeline
 
 ```mermaid
 flowchart TD
-    subgraph BoundaryAdapters["Boundary Adapters (IO Shell)"]
-        CLI["Buildr.Cli\n(Argument Partitioner & Cabal Passthrough)"]
-        Config["Buildr.Config\n(TOML File Resolution & Precedence)"]
-        Signal["Buildr.Signal\n(Process Group & Signal Handler)"]
-        IPC["Buildr.Ipc\n(Unix Sockets & Windows Named Pipes)"]
-        Terminal["Buildr.Terminal\n(Dimensions, VT Escapes, Capability Detection)"]
-        Wrapper["buildr-ghc Wrapper\n(GHC Subprocess & Stderr Interception)"]
-        ExtProducer["buildr-clang Producer\n(Non-Haskell C/C++ Prototype)"]
+    subgraph Producers["Producers (separate processes)"]
+        Wrapper["buildr-ghc\n(reads GHC stdout/stderr: Compiling lines,\n-ddump-timings, JSON diagnostics)"]
+        Cabal["cabal build stdout\n(unit lifecycle lines)"]
+        ExtProducer["buildr-clang\n(non-Haskell prototype)"]
     end
 
-    subgraph PureCore["Pure Domain Core (No IO)"]
-        Event["Buildr.Event\n(Event Protocol v1 Codecs & Envelopes)"]
-        Plan["Buildr.Plan\n(plan.json Parser & Interface Diffs)"]
-        Graph["Buildr.Graph\n(ghc -M & Kahn Topological Sort)"]
-        History["Buildr.History\n(Timing Cache & Overrun Detection)"]
-        Theme["Buildr.Theme\n(Semantic Palette & WCAG 2.1 Contrast)"]
-        Grammar["Buildr.Grammar\n(Visual Grammar v1 & 20-cell Bars)"]
-        Model["Buildr.Model\n(Pure State Machine, 6 Invariants)"]
+    subgraph Shell["IO shell (application)"]
+        CliTop["Buildr.Cli\n(command dispatch, doctor, why, stats, theme, replay)"]
+        Args["Buildr.Cli.Args\n(pure argument model)"]
+        Build["Buildr.Cli.Build\n(build orchestration, PlanGate, trace writer)"]
+        Tui["Buildr.Cli.Tui\n(LiveConsole, event-driven render loop, keys)"]
+        CliReplay["Buildr.Cli.Replay\n(timed replay loop)"]
+        Toolchain["Buildr.Cli.Toolchain\n(companion binaries, real ghc/cabal versions)"]
+        Watch["Buildr.Cli.Watch\n(source scanning)"]
     end
 
-    subgraph PresentationAndConsumers["Presentation & External Consumers"]
-        View["Buildr.View\n(Graph, Zen, Mosaic, Plain, Linear Views)"]
-        Editor["Buildr.Editor\n(LSP 3.17 Diagnostics & $/progress Stream)"]
-        Benchmark["Buildr.Benchmark\n(B1, B2, B4, B8 Measurable Harness)"]
+    subgraph Adapters["Boundary adapters"]
+        IPC["Buildr.Ipc\n(bounded framing, per-connection seq;\nUnix socket / Named Pipe*)"]
+        Signal["Buildr.Signal\n(process group, terminal restore)"]
+        Terminal["Buildr.Terminal\n(size, caps, cell width, paintFrame)"]
+        Config["Buildr.Config\n(buildr.toml)"]
+        Plan["Buildr.Plan\n(plan.json)"]
+        Graph["Buildr.Graph\n(import scan, Kahn sort)"]
+        History["Buildr.History\n(timing history, pruning)"]
+        Hinsight["Buildr.Hinsight\n(typed-hole explanations)"]
     end
 
-    Wrapper -- "JSON Lines" --> IPC
-    ExtProducer -- "JSON Lines" --> IPC
-    IPC -- "Event" --> Model
-    CLI --> Config
-    CLI --> Signal
-    Signal --> Model
-    Plan -- "PlanUnits" --> Event
-    Graph -- "ModuleGraph" --> Event
-    Event --> Model
-    History --> Model
+    subgraph Core["Pure core"]
+        Event["Buildr.Event\n(Event Protocol v1, spec-conformant codecs,\nUnitId/PackageName/ModuleName)"]
+        Model["Buildr.Model\n(strict fold, BuildLifecycle, tiered unit resolution)"]
+        Replay["Buildr.Replay\n(playback state machine)"]
+        Estimate["Buildr.Estimate\n(time left from history)"]
+        Compare["Buildr.Compare\n(previous-build comparison)"]
+        Grammar["Buildr.Grammar"]
+        Theme["Buildr.Theme"]
+        Error["Buildr.Error"]
+    end
+
+    subgraph Presentation["Presentation (pure renderers)"]
+        View["Buildr.View\n(graph/zen/mosaic/plain/linear, summary,\ndiagnostic digest, critical path O(V+E))"]
+        Editor["Buildr.Editor\n(LSP 3.17)"]
+    end
+
+    Wrapper -- "JSONL, one connection,\nseq 1,2,3…" --> IPC
+    ExtProducer -- "JSONL" --> IPC
+    Cabal --> Build
+    IPC -- "Event" --> Build
+    Build -- "held until plan.json (PlanGate)" --> Model
+    Plan --> Build
+    Graph --> Build
+    History --> Build
+    Build -- "trace / --json: seq 1..N, t since start" --> TraceFile[("trace.jsonl")]
     Model --> View
+    Estimate --> Tui
+    View --> Tui
+    Tui -- "paintFrame ≤ 20 fps" --> TTY[("terminal")]
+    TraceFile --> CliReplay
+    Replay --> CliReplay
+    Compare --> Build
     Model --> Editor
-    Theme --> View
-    Grammar --> View
-    Terminal --> View
-    Model --> Benchmark
 ```
 
+\* The Named Pipe transport is written and type-checks against Win32 stubs (`scripts/typecheck-windows.sh`); it has never been compiled or run on Windows.
+
 ---
 
-## 2. Component Breakdown & Module Roles
+## 2. Modules
 
-| Module | Architectural Layer | Responsibility | Pure? | Key Dependencies |
+"IO" means the module has functions in `IO`; "pure" modules have none. Dependencies are the `Buildr.*` modules it imports.
+
+| Module | Layer | Responsibility | IO? | Imports (`Buildr.*`) |
 |---|---|---|---|---|
-| [`Buildr.Core`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Core.hs) | Facade | Re-exports all core public modules and version identifiers | Pure | All `Buildr.*` |
-| [`Buildr.Error`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Error.hs) | Domain Types | Closed sum types for all pipeline failure modes | Pure | None |
-| [`Buildr.Event`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Event.hs) | Core IR | Event Protocol v1 envelope, payload sum types, JSON Lines codecs | Pure | `Buildr.Error` |
-| [`Buildr.Grammar`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Grammar.hs) | Core IR | Visual Grammar v1 states, glyphs, 20-cell progress bar geometry | Pure | None |
-| [`Buildr.Model`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Model.hs) | Domain Core | Pure state fold: `Event -> BuildModel -> BuildModel` | Pure | `Buildr.Event`, `Buildr.Grammar` |
-| [`Buildr.Plan`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Plan.hs) | Adapter / Core | Parses `plan.json`, interface diffs (`-ddump-hi-diffs`) | Pure IO Edge | `Buildr.Error`, `Buildr.Event` |
-| [`Buildr.Graph`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Graph.hs) | Domain Core | Dependency graph parsing (`ghc -M`) and Kahn's algorithm | Pure IO Edge | `Buildr.Event` |
-| [`Buildr.History`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/History.hs) | Domain Core | Statistical median compilation duration and overrun alerts | Pure IO Edge | `Buildr.Error` |
-| [`Buildr.Theme`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Theme.hs) | Core IR | Rasika color palette and WCAG 2.1 4.5:1 contrast verification | Pure | None |
-| [`Buildr.Hinsight`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Hinsight.hs) | Adapter | GHC version match gate and typed-hole explanations | IO Shell | `Buildr.Event` |
-| [`Buildr.Terminal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Terminal.hs) | Adapter | Dynamic dimensions, VT sequences (OSC 8, undercurl, OSC 9;4) | IO Shell | `Buildr.Grammar`, `Buildr.Event` |
-| [`Buildr.View`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/View.hs) | Presentation | Pure renderers for Graph, Zen, Mosaic, Plain, and Linear views | Pure | `Buildr.Model`, `Buildr.Terminal`, `Buildr.Theme` |
-| [`Buildr.Config`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Config.hs) | Adapter | TOML configuration resolution and precedence merging | IO Shell | `Buildr.Error`, `Buildr.View` |
-| [`Buildr.Signal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Signal.hs) | Adapter | Process group signal propagation, terminal attribute restoration | IO Shell | `Buildr.Model`, `Buildr.View` |
-| [`Buildr.Ipc`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Ipc.hs) | Adapter | Unix domain socket & Windows Named Pipe async streaming | IO Shell | `Buildr.Error`, `Buildr.Event` |
-| [`Buildr.Cli`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli.hs) | Application | Argument partitioner and native `cabal buildr` entry point | IO Shell | All `Buildr.*` |
-| [`Buildr.Editor`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Editor.hs) | Presentation | LSP 3.17 diagnostic conversion and `$/progress` stream | Pure | `Buildr.Event` |
-| [`Buildr.Benchmark`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Benchmark.hs) | Verification | Automated benchmark harness for B1, B2, B4, B8 | IO Shell | `Buildr.Core`, `Buildr.Model`, `Buildr.Ipc` |
+| [`Buildr.Event`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Event.hs) | Core | Event Protocol v1 envelope and payloads, wire format per `docs/event-protocol-v1.md` (old field names still decoded), identifier newtypes, GHC stdout/diagnostic recognisers, dump-line joiner | pure | — |
+| [`Buildr.Error`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Error.hs) | Core | Closed error sum types | pure | — |
+| [`Buildr.Grammar`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Grammar.hs) | Core | Visual Grammar v1 states, glyph sets, bars | pure | — |
+| [`Buildr.Theme`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Theme.hs) | Core | Palette, colour-depth downgrade, contrast checks | pure | — |
+| [`Buildr.Model`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Model.hs) | Core | Strict event fold, `BuildLifecycle`, exact tiered unit resolution (`bmUnresolved`), failed-module settlement, recent finishes, last phase | pure | Event |
+| [`Buildr.Replay`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Replay.hs) | Core | Replay state machine: due times, pause, step, seek, speed | pure | Event, Model |
+| [`Buildr.Estimate`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Estimate.hs) | Core | Remaining compile work from history, with coverage; "unknown" without history | pure | Event, Model |
+| [`Buildr.Compare`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Compare.hs) | Core + small IO edge | Build summaries and previous-build comparison; load/save of `builds.json` | IO (persistence only) | Event, Model |
+| [`Buildr.View`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/View.hs) | Presentation | All views, height-budgeted graph view, bottleneck line, summary, diagnostic digest, linear-time critical path | pure | Event, Grammar, Model, Terminal, Theme |
+| [`Buildr.Editor`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Editor.hs) | Presentation | LSP 3.17 diagnostics and progress | pure | Event |
+| [`Buildr.Terminal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Terminal.hs) | Adapter | Size (0×0 → 80×24), capability detection, `charCellWidth`/`visibleWidth`/`truncateToCols`, pure `paintFrame` | IO | Event, Grammar, Theme |
+| [`Buildr.Ipc`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Ipc.hs) | Adapter | Pure bounded framing (`feedIpcBuffer`), per-connection seq check, stats; transports: Unix socket in private session dir, Windows Named Pipe*; one thread per connection | IO | Error, Event |
+| [`Buildr.Signal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Signal.hs) | Adapter | Process-group signals, terminal restore, cancellation | IO | Event, Model, View |
+| [`Buildr.Plan`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Plan.hs) | Adapter | `plan.json` (incl. `components` depends), interface diffs | IO | Error, Event |
+| [`Buildr.Graph`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Graph.hs) | Adapter | Module graph from import declarations, Kahn sort | IO | Event |
+| [`Buildr.History`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/History.hs) | Adapter | Timing history (10 samples/key), medians, pruning and 50,000-key cap | IO | — |
+| [`Buildr.Config`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Config.hs) | Adapter | `buildr.toml` resolution and precedence | IO | Error, Event, View |
+| [`Buildr.Hinsight`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Hinsight.hs) | Adapter | hinsight gate, typed-hole fits | IO | Event |
+| [`Buildr.Cli`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli.hs) | Application | Command dispatch, doctor, replay, why, stats, theme; re-exports the `Cli.*` API | IO | Cli.*, Config, Error, Event, Hinsight, History, Ipc, Model, Plan, Terminal, Theme, View |
+| [`Buildr.Cli.Args`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli/Args.hs) | Application | Option types, `partitionCliArgs`, help/version | pure | Event, Grammar |
+| [`Buildr.Cli.Build`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli/Build.hs) | Application | `runBuild`: session dir, stable shim, cabal child, `PlanGate`, trace writer (seq/t), stderr above frame, summary, comparison, history | IO | Cli.Args, Cli.Toolchain, Cli.Tui, Cli.Watch, Compare, Error, Event, Grammar, Graph, Hinsight, History, Ipc, Model, Plan, Signal, Terminal, Theme, View |
+| [`Buildr.Cli.Tui`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli/Tui.hs) | Application | `LiveConsole` (print-above, clear, notify), event-driven render loop (≤ 20 fps, 250 ms idle refresh), keys | IO | Cli.Toolchain, Estimate, Event, Grammar, Hinsight, Model, Terminal, Theme, View |
+| [`Buildr.Cli.Replay`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli/Replay.hs) | Application | Timed replay loop | IO | Cli.Tui, Event, Grammar, Replay, Signal, Terminal, Theme, View |
+| [`Buildr.Cli.Toolchain`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli/Toolchain.hs) | Application | Companion binaries, real ghc/cabal versions, optimisation level | IO | — |
+| [`Buildr.Cli.Watch`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Cli/Watch.hs) | Application | Watch-mode source scanning | IO | — |
+| [`Buildr.Benchmark`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Benchmark.hs) | Verification | B1/B2/B4/B8 in-process benchmarks (forced work) | IO | Event, Ipc, Model, Terminal, View |
+| [`Buildr.Core`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Core.hs) | Facade | Re-exports the public modules | — | all |
+
+Executables: `buildr` and `cabal-buildr` (`app/`), `buildr-ghc` (`wrapper/`). Tests: `test/Spec.hs` (original suite), `test/Audit.hs` (audit regressions).
 
 ---
 
-## 3. Detailed Data Flow Architecture
+## 3. Build-time Data Flow
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as User / Cabal
-    participant CLI as Buildr.Cli
-    participant SIG as Buildr.Signal
-    participant IPC as Buildr.Ipc (Server)
-    participant W as buildr-ghc (Wrapper)
-    participant GHC as GHC Compiler
-    participant M as Buildr.Model (Pure)
-    participant V as Buildr.View (Terminal / Screen)
-
-    U->>CLI: cabal buildr [targets]
-    CLI->>SIG: withTerminalRestored & withProcessGroupSignals
-    CLI->>IPC: startIpcServer (/tmp/buildr.sock or \\.\pipe\)
-    CLI->>U: Spawn cabal build -w buildr-ghc
-    loop Each GHC invocation
-        W->>IPC: sendIpcEvent (PayloadModuleStarted)
-        W->>GHC: Invoke real GHC with -fdiagnostics-as-json -ddump-timings
-        GHC-->>W: Stream stderr (timings & json diagnostics)
-        W->>IPC: sendIpcEvent (PayloadDiagnostic / PayloadModulePhase)
-        GHC-->>W: Exit 0 / Exit 1
-        W->>IPC: sendIpcEvent (PayloadModuleFinished / PayloadUnitFailed)
+    participant U as User
+    participant B as Buildr.Cli.Build
+    participant C as cabal build
+    participant W as buildr-ghc
+    participant G as GHC
+    participant M as Buildr.Model
+    participant T as Buildr.Cli.Tui
+    U->>B: buildr build [targets]
+    B->>B: private session dir, stable shim ghc → buildr-ghc
+    B->>B: plan.json current? load it : close PlanGate
+    B->>C: cabal build -w shim (stderr piped when live)
+    C-->>B: plan.json written → PlanReady + GraphKnown, held events released
+    loop each GHC invocation
+        C->>W: ghc --make …
+        W->>G: same args + -fdiagnostics-as-json -ddump-timings
+        G-->>W: [k of n] Compiling M / Phase [M]: alloc= time= / JSON diagnostics
+        W->>B: one connection: ModuleStarted, ModulePhase, ModuleFinished, Diagnostic (seq 1,2,3…)
     end
-    IPC-->>M: foldEvents (monotonic event stream)
-    M-->>V: renderViewWithDims (Graph / Zen / Mosaic / Plain / Linear)
-    V-->>U: Framed terminal refresh (throttled <= 15 fps)
+    B->>M: applyEvent (strict), trace writer stamps seq/t
+    M-->>T: notify → frame within ≤ 50 ms
+    T-->>U: paintFrame in place; stderr printed above
+    C-->>B: exit code → BuildDone
+    B-->>U: erase frame, summary + digest + comparison
 ```
 
 ---
 
-## 4. Invariant Boundaries & Dependency Rules
+## 4. Dependency Rules (as enforced today)
 
-1. **Pure Core Dependency Rule**:
-   * Modules in `Pure Domain Core` (`Model`, `Event`, `Grammar`, `Theme`) **NEVER** import from `Boundary Adapters` (`Ipc`, `Signal`, `Terminal`, `Config`, `Cli`).
-   * No `IO` exists in `Buildr.Model`, `Buildr.Grammar`, `Buildr.Theme`, or `Buildr.Editor`.
-2. **Error Sum Rule**:
-   * Every failure constructor lives in [`Buildr.Error`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Error.hs). No strings or exceptions are propagated into the core domain.
-3. **Totality Enforcement**:
-   * Every function pattern matches exhaustively. Banned: `head`, `tail`, `fromJust`, `(!!)`, `error`, `undefined`.
+1. **Core purity.** `Event`, `Error`, `Grammar`, `Theme`, `Model`, `Replay`, `Estimate`, `View` and `Editor` contain no `IO`. `Compare` is pure except its two persistence functions.
+2. **Known exception.** `View` imports `Terminal` for `charCellWidth`/`truncateToCols`/dimensions, which are pure functions in an adapter module. Moving them to a pure `Buildr.Width` module would remove it.
+3. **Errors.** Failure constructors live in `Buildr.Error`; no `undefined`/`error` in production code.
+4. **Protocol.** The encoder follows `docs/event-protocol-v1.md`; every JSON example in it is decoded and re-encoded by `test/Audit.hs`.
+5. **Windows.** Every `#if defined(mingw32_HOST_OS)` branch must pass `scripts/typecheck-windows.sh` (run in CI on Linux).

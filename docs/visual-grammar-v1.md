@@ -36,7 +36,7 @@ Visual states adapt dynamically across three glyph tiers based on the terminal's
 ## 3. Progress Bar Geometry & Font Fallbacks
 
 ### 3.1 Cell Geometry
-All progress bars in `buildr` conform to a fixed geometric budget of **20 character cells** (dynamically scaled across 8–28 cells on narrow/wide terminals), right-aligned before the module diagnostic/info column.
+Progress bars are slim and scale with terminal width: **6 cells** below 60 columns, **10** below 100, **12** below 140 and **16** above (`calculateDynamicBarWidth`). With eighth-block glyphs, 10 cells already give 80 visible steps; the reclaimed columns go to module names, phase and memory. Module rows use a bar half that width (minimum 6). The overall summary bar in the zen/compact line keeps 20 cells.
 
 ### 3.2 Tiered Character Resolution
 - **Tier 1: Rich Unicode 15**: Fractional cells use Unicode eighth-block characters (` ▏▎▍▌▋▊▉█`):
@@ -49,18 +49,20 @@ All progress bars in `buildr` conform to a fixed geometric budget of **20 charac
 ## 4. Layout Rules & View Modes
 
 ### 4.1 Tree Truncation & Frontier Priority
-1. **Dynamic Row Allocation**: Terminal height minus header and summary block ($H - 8$).
-2. **Deepest First Folding**: Deep dependency subtrees are folded first into `▸` group nodes.
-3. **Frontier Invariant**: Active compiling modules (`◐`) are NEVER folded; they remain pinned in the active frontier view.
+1. **Height budget**: the whole live frame fits in $H - 1$ rows (it never makes the terminal scroll). Header, bottleneck line, folded-dependencies line, overall bar and key help are fixed; units share the rest.
+2. **Per unit**: modules that are compiling, failed or blocked are always shown (pinned); then the three most recently finished; everything else folds into one line (`▸ 18 done · 6 waiting · 2 not reached`).
+3. **If the window is still too short**: recently finished rows are dropped first, then rows are cut with a `… N more rows (window too short)` line.
+4. **Bottleneck line**: `Bottleneck: M compiling 2.5s · 36 modules wait on it` names the compiling module that the most unfinished modules of its unit depend on (counted from the observed module graph only).
 
 ### 4.2 Error Formatting & Scrollback Cleanliness
-1. Errors print **above** the active live region.
-2. In-progress live frames are rewritten in place using `\ESC[K` line clear sequences.
-3. The final exit frame preserves an honest, linear scrollback history with a deterministic summary block.
+1. GHC and cabal output (including errors) is printed **above** the live frame, permanently; the frame is redrawn below it.
+2. Live frames are rewritten in place: return to the frame's first row, rewrite each line clearing to end of line (`\ESC[K`), clear the rest of the screen (`\ESC[J`), inside synchronized output (`\ESC[?2026h` … `\ESC[?2026l`). Every line is cut to the terminal's width in cells (East Asian Wide and emoji = 2, combining marks = 0), so no line wraps.
+3. Redraws happen when something changes, at most 20 per second, plus a 250 ms refresh when idle.
+4. When the build ends the live frame is erased; the scrollback keeps only the diagnostics and the summary block.
 
 ### 4.3 Standard Views
 * **Graph View** (Default): Visual dependency frontier and active compiling units.
-* **Zen View** (One-line / Narrow): Minimalist single-line progress indicator, activated dynamically when rows $< 10$.
+* **Zen / Compact View** (`--view zen` or `--view compact`): one line — bar, n/N, state, the module compiling now and for how long, error and warning counts — cut to the window width; used automatically when rows $< 10$.
 * **Mosaic View**: High-density multi-column module grid for large monitors.
 * **Plain / CI View**: Non-interactive sequential stream formatting with GitHub Actions `::group::` folds.
 * **Linear View**: Accessible, non-redraw sequential stream formatted for screen readers.

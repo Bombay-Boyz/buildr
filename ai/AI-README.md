@@ -20,8 +20,10 @@ Before proposing, generating, or committing any code, you **must** read and adhe
 3. **[Module Dependency & Architecture Graph](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/graph.md)**:
    * The structural map of all modules, data flows, and IPC connections.
 4. **[Pending Tasks & Roadmap Matrix](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/pending.md)**:
-   * Current task checklist and benchmark criteria status.
-5. **[Intended Visual Mockups](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/images)**:
+   * The single list of **open** work, with an owner per item. Completed work is not kept there; it is recorded in [`CHANGELOG.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/CHANGELOG.md).
+5. **[Event Protocol v1](file:///Users/air/Documents/seby/projects/Haskell/buildr/docs/event-protocol-v1.md)**:
+   * **Canonical wire format.** The encoder must write exactly the field names in this spec; every JSON example in it is a test (`test/Audit.hs`). Change the spec and the code together.
+6. **[Intended Visual Mockups](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/images)**:
    * Canonical rendering output references (`00-visual-grammar.png` through `08-linear-accessible.png`).
 
 ---
@@ -36,17 +38,20 @@ cabal test
 ```
 * **Exit code must be 0**.
 * **Zero compiler warnings**. All warnings are treated as fatal errors (`-Werror`).
-* All QuickCheck properties, boundary invariants, IPC tests, golden replay tests, and benchmark criteria (**B1, B2, B4, B8**) must pass.
+* All QuickCheck properties, boundary invariants, IPC tests, golden replay tests, audit regressions (`test/Audit.hs`) and benchmark criteria (**B1, B2, B4, B8**) must pass.
+* If you touched any `#if defined(mingw32_HOST_OS)` branch or its imports: `scripts/typecheck-windows.sh src/Buildr/Core.hs wrapper/Main.hs app/Main.hs app/CabalMain.hs` must pass.
+* If you touched the build path, wrapper, IPC or live view: run one real `buildr build` on a project, and `scripts/bench-overhead.sh <project>` (it exits 1 when over budget: no-op +0.05 s, edit +0.10 s, clean +8 %).
 
 ### Step 2: Synchronize Pending List Documents
-* Update **both** [`pending.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/pending.md) (root) and [`ai/pending.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/pending.md).
-* If a pending task was addressed, mark it `[x]` and document the measured result or implementing module.
-* If a new sub-task or requirement was identified, add it under the appropriate section.
-* Keep `pending.md` and `ai/pending.md` 100% synchronized.
+* Pending files list **only work that is still open**. When an item is done and verified, **remove it** and record it in `CHANGELOG.md` under "Unreleased". Do not leave `[x]` items behind.
+* Never mark something done that was not verified. If code exists but is untested (e.g. Windows), the item stays open and says exactly what is missing.
+* If a new sub-task, defect or requirement was found, add it with an owner (*buildr* = doable in code, *you* = needs the maintainer's machine, a push or a decision).
+* Root and `ai/` copies of `pending.md`, `Visual_improvements_pending.md`, `colour_work_pending.md`, `AI-README.md` and `haskell-engineering-standard.md` must be **byte-identical** (`cmp` them).
 
 ### Step 3: Update Vision Document Status Matrix
 * Check [`ai/vision-document.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/vision-document.md).
-* If you modified or implemented functionality relating to any section (§1 to §25), update the status table in **§0** and the roadmap checklist in **§7** with exact module references.
+* If you modified or implemented functionality relating to any section (§1 to §25), update the status table in **§0**, the benchmark table in **§4** and the roadmap checklist in **§7** with exact module references.
+* **COMPLETED** means implemented *and* verified. Measured values in §4 must come from an actual run (say where), never from expectation.
 
 ### Step 4: Update the Architectural Graph
 * Check [`ai/graph.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/graph.md).
@@ -68,7 +73,10 @@ When authoring Haskell code in this codebase:
    * Any new pure function or state transformation must ship with a QuickCheck property test in [`test/Spec.hs`](file:///Users/air/Documents/seby/projects/Haskell/buildr/test/Spec.hs).
 4. **Platform Portability**:
    * When dealing with system resources (IPC, signals, console), use CPP (`#if defined(mingw32_HOST_OS)`) to guarantee portability across Linux, macOS, and Windows.
-   * On Windows, support Windows Named Pipes (`\\.\pipe\buildr-...`) and Job Object process tree termination.
+   * On Windows, the IPC transport is a Named Pipe (`\\.\pipe\buildr-<session>`) and cabal runs in a Job Object (`use_process_jobs`). These are **unverified on Windows**; do not describe them as working until a Windows CI run shows it.
+5. **Honesty of every displayed number**:
+   * Every value buildr shows or records must come from GHC, cabal, the clock or the build history, and estimates must say so. No placeholder values (the 2026-11 audit removed a fake `Unknown` module, a hard-coded 100 ms / 1024 B history entry, 1000 ms critical-path guesses and a "100%" doctor line).
+   * No performance or platform claim in any document without a script or test that reproduces it.
 
 ---
 
@@ -81,5 +89,7 @@ Before replying to the user or finalizing changes, confirm each item:
 - [ ] Has [`pending.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/pending.md) been updated?
 - [ ] Has [`ai/pending.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/pending.md) been updated?
 - [ ] Has [`ai/vision-document.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/vision-document.md) been updated?
-- [ ] Has [`ai/graph.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/graph.md) been updated if architecture changed?
+- [ ] Has [`ai/graph.md`](file:///Users/air/Documents/seby/projects/Haskell/buildr/ai/graph.md) been updated if architecture changed (module table generated from real imports)?
+- [ ] Are root and `ai/` copies of the shared documents identical?
+- [ ] Does every number you wrote in a document come from a run you can point to?
 - [ ] Are all references using clickable `file:///` markdown links?

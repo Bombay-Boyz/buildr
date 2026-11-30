@@ -4,7 +4,7 @@
 
 `buildr` provides a modern compilation experience for Haskell projects using **GHC 9.10+** and **cabal-install**. It replaces traditional wall-of-text compiler output with interactive visual dependency frontiers, honest progress metrics, structured diagnostics, and high-fidelity terminal rendering.
 
-Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Documents/seby/projects/Haskell/buildr/haskell-engineering-standard.md) and implementing specifications defined in the [Vision Document](file:///Users/air/Documents/seby/projects/Haskell/buildr/buildr-vision-v1.0.docx).
+Governed strictly by the [Haskell Engineering Standard](haskell-engineering-standard.md) and implementing specifications defined in the [Vision Document](buildr-vision-v1.0.docx).
 
 ---
 
@@ -12,8 +12,15 @@ Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Docume
 
 * **Visual Grammar v1**:
   * Distinction without colour: every state is uniquely identifiable by glyph, label, and layout.
-  * 20-cell progress bar geometry with precise fractional block glyph resolution (` ▏▎▍▌▋▊▉█`).
-  * Dynamic terminal resizing (`SIGWINCH`), collapsing into the **Zen view** when window height is under 10 rows.
+  * Slim progress bars (6–16 cells by terminal width) with eighth-block resolution (` ▏▎▍▌▋▊▉█`).
+  * Dynamic terminal resizing (`SIGWINCH`), collapsing into the one-line **Zen / compact view** when window height is under 10 rows.
+* **A live view that explains the build** ([details](#live-view)):
+  * Always fits the window; compiling, failed and blocked modules stay visible; the rest folds into one line.
+  * `Bottleneck:` names the module the most unfinished work is waiting on, and for how long it has been compiling.
+  * `Time left:` from your own timing history, labelled with how much history it is based on, or `unknown`.
+  * GHC's messages are printed above the live view, never under it; at the end only the diagnostics and the summary stay in your scrollback.
+* **A summary that says what to fix**: errors grouped by file with GHC codes and how many modules each one blocks, the first error to fix, warnings grouped by code, and a comparison with your previous build (what rebuilt, new and resolved warnings, time changes).
+* **Replay**: `buildr build --record trace.jsonl`, then `buildr replay trace.jsonl` plays the build back at its real timing with pause / step / speed controls.
 * **Modern Terminal VT Sequences**:
   * **OSC 8 Clickable Hyperlinks**: Direct `file://` hyperlinks to error source spans and `https://errors.haskell.org` documentation.
   * **SGR 4:3 Undercurl & SGR 58**: Wavy underlines and 24-bit RGB diagnostic highlights.
@@ -29,7 +36,7 @@ Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Docume
   * `Linear`: Accessible, screen-reader friendly sequential stream with zero redraws.
 * **Transparent GHC Wrapper (`buildr-ghc`)**:
   * Transparently captures JSON diagnostics (`-fdiagnostics-as-json`) and timing passes (`-ddump-timings`).
-  * Byte-identical artifacts and zero redundant rebuilds when alternating between `buildr` and bare `cabal`.
+  * Byte-identical object files and interfaces compared with plain GHC (benchmark B4). Switching between `buildr build` and plain `cabal build` makes cabal reconfigure once, because the compiler path differs.
 * **Native Cabal External Command Integration**:
   * Symlinked or installed as `cabal-buildr` on `PATH`, enabling `cabal buildr [TARGETS]`.
   * Preserves all Cabal informational query flags (`--numeric-version`, `--info`, `--dry-run`, `--version`).
@@ -39,9 +46,9 @@ Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Docume
   * Intercepts `SIGINT`/`SIGTERM` and propagates signals to the Cabal/GHC process group.
   * Restores cursor, echo, and line buffering under all abrupt exit paths.
 * **Phase 3 Standards & Cross-Platform Support**:
-  * Windows: partial — see [Platform support](#platform-support). Per-module IPC is Unix-socket only.
+  * Windows: **not yet verified** — a Named Pipe transport exists but has never been compiled or run on Windows; see [Platform support](#platform-support).
   * Editor Protocol: LSP 3.17 diagnostic translation and `$/progress` notifications for editor plugins.
-  * Published upstream RFC proposal for `cabal-install` structured event streaming.
+  * An RFC proposal for structured event streaming in `cabal-install` ([docs/cabal-upstream-proposal.md](docs/cabal-upstream-proposal.md)).
 
 ---
 
@@ -138,7 +145,7 @@ cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --vi
 ```
 
 ### 2. High-Level Showcase Modules
-Run [`./examples/demo/run-demo.sh`](file:///Users/air/Documents/seby/projects/Haskell/buildr/examples/demo/run-demo.sh) to target specific showcase workflows:
+Run [`./examples/demo/run-demo.sh`](examples/demo/run-demo.sh) to target specific showcase workflows:
 ```bash
 # Single-Package live build and trace replay
 ./examples/demo/run-demo.sh --single
@@ -223,7 +230,7 @@ The test suite runs these on every `cabal test`. Figures below are one run on th
 | **B1** Diagnostic pipeline latency | `applyEvent` + `formatDiagnostic` + `renderZenView`, fully forced, in-process. Excludes GHC, IPC and the terminal. | p95 < 50 ms | p95 ≈ 0.01 ms |
 | **B2** IPC event cost | One wrapper→server round trip per event over a real Unix socket (connect, send, decode, callback), 1,000 events | mean < 1 ms | mean ≈ 0.06 ms |
 | **B4** Transparency | Real `ghc` invocations with and without buildr's flags | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
-| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × 15 fps cap) | derived < 3 % | worst view (graph) p50 ≈ 0.49 ms ≈ 0.7 % derived |
+| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × the 20 fps cap) | derived < 3 % | worst view (graph) p50 ≈ 0.49 ms ≈ 1 % derived |
 
 ### Build overhead (real cabal builds, `scripts/bench-overhead.sh`)
 
@@ -318,10 +325,15 @@ cabal test
 
 ## Specifications & Documentation
 
-* **[Vision Document](file:///Users/air/Documents/seby/projects/Haskell/buildr/buildr-vision-v1.0.docx)**: Architectural foundation and requirements (§1–§25).
-* **[Haskell Engineering Standard](file:///Users/air/Documents/seby/projects/Haskell/buildr/haskell-engineering-standard.md)**: Coding standards, totality rules, and design constitution.
-* **[Cabal Upstream Proposal RFC](file:///Users/air/Documents/seby/projects/Haskell/buildr/docs/cabal-upstream-proposal.md)**: Official proposal for native machine-readable event streaming in `cabal-install`.
-* **[Roadmap & Verification Status](file:///Users/air/Documents/seby/projects/Haskell/buildr/pending.md)**: Complete task resolution matrix and benchmark verification logs.
+* **[Vision Document](buildr-vision-v1.0.docx)**: Architectural foundation and requirements (§1–§25).
+* **[Haskell Engineering Standard](haskell-engineering-standard.md)**: Coding standards, totality rules, and design constitution.
+* **[Cabal Upstream Proposal RFC](docs/cabal-upstream-proposal.md)**: Official proposal for native machine-readable event streaming in `cabal-install`.
+* **[Remaining work](pending.md)**: the single list of open items, each with an owner (finished work is in [CHANGELOG.md](CHANGELOG.md)).
+* **[Event Protocol v1](docs/event-protocol-v1.md)**: canonical wire format; every example in it is a test.
+* **[Visual Grammar v1](docs/visual-grammar-v1.md)**: states, glyphs, bar geometry, live-frame rules.
+* **[Comparison](docs/comparison.md)**: the same failing build through buildr, Rich and Cargo's format.
+* **[Terminal backend decision](docs/terminal-backend-decision.md)**: why the renderer is not Brick/Vty.
+* **[Architecture graph](ai/graph.md)** and **[AI agent rules](AI-README.md)**.
 
 ---
 

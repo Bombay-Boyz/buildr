@@ -14,7 +14,7 @@ This demo illustrates the capabilities defined in the [Vision Document](file:///
 2. **Project-Level Configuration (§18)**:
    - Configured via [`buildr.toml`](file:///Users/air/Documents/seby/projects/Haskell/buildr/examples/demo-project/buildr.toml) demonstrating theme (`rasika`), default view (`graph`), error style (`tadka`), and `keep-going = true`.
 3. **All 5 Pure View Renderers (§12, Visual Grammar v1)**:
-   - **Graph Frontier View (§12.1)**: Active and pending compilation waves, 20-cell progress bars, and monotonic timing.
+   - **Graph Frontier View (§12.1)**: Active and pending compilation waves, slim progress bars (6–16 cells by terminal width), and monotonic timing.
    - **Zen View (§12.2)**: Single-line ultra-compact mode for narrow terminals (< 10 rows) and watch loops.
    - **Mosaic View (§12.3)**: Dense multi-column grid displaying all project modules simultaneously.
    - **Plain CI View (§12.4, §19)**: Emits standard GitHub Actions `::group::`, `::error::`, and `::warning::` annotations.
