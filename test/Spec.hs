@@ -29,7 +29,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
@@ -1272,6 +1272,10 @@ prop_asciiGlyphSetPurity = forAll (elements allVisualStates) $ \vState ->
       ]
 
 -- | Comprehensive verification of non-Haskell Event Protocol v1 producer integration (§23 Phase 3).
+firstJustM :: Monad m => (a -> m (Maybe b)) -> [a] -> m (Maybe b)
+firstJustM _ [] = pure Nothing
+firstJustM f (x : xs) = f x >>= maybe (firstJustM f xs) (pure . Just)
+
 runNonHaskellProducerTests :: IO Bool
 runNonHaskellProducerTests = do
   putStrLn "Running non-Haskell compiler producer integration test (buildr-clang, §23 Phase 3)..."
@@ -1284,17 +1288,25 @@ runNonHaskellProducerTests = do
       putStrLn "  Non-Haskell producer test skipped: source files not found"
       pure False
     else do
-      (code, out, _err) <- readProcessWithExitCode "python3" [producerScript, sourceFile] ""
-      let exitOk = code == ExitSuccess
+      -- A real compiler, if any is installed. Without one the producer must
+      -- report a failure (it used to "simulate" a successful compile).
+      mCc <- firstJustM findExecutable ["clang", "gcc", "cc"]
+      baseEnv <- getEnvironment
+      let ccEnv = maybe "clang-not-installed" id mCc
+          cp = (proc "python3" [producerScript, sourceFile]) { env = Just (("CC", ccEnv) : filter ((/= "CC") . fst) baseEnv) }
+      (code, out, _err) <- readCreateProcessWithExitCode cp ""
+      let expectSuccess = isJust mCc
+          exitOk = (code == ExitSuccess) == expectSuccess
           rawLines = filter (not . BSC8.null) (BSC8.lines (BSC8.pack out))
           decodedEvents = mapMaybe decodeEventLine rawLines
           decodingOk = not (null decodedEvents) && length decodedEvents == length rawLines
           
           -- Fold the foreign events through the pure model state machine
           foldedModel = foldEvents initialModel decodedEvents
-          outcomeOk = bmOutcome foldedModel == Just BuildSuccess
+          outcomeOk = bmOutcome foldedModel == Just (if expectSuccess then BuildSuccess else BuildFailed)
           counts = countModulesByStatus foldedModel
-          countsOk = Map.findWithDefault 0 "done" counts >= 1
+          countsOk = if expectSuccess then Map.findWithDefault 0 "done" counts >= 1
+                                      else Map.findWithDefault 0 "done" counts == 0
           
           -- Verify standard views render without error from non-Haskell event model
           graphFrame = renderView ViewGraph foldedModel

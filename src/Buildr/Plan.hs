@@ -17,6 +17,9 @@ module Buildr.Plan
     -- * File Loader
   , defaultPlanPath
   , loadPlanJson
+    -- * Where local components' sources are
+  , loadLocalPackageDirs
+  , parseHsSourceDirs
     -- * Interface Diff & Rebuild Reason Parsing (§14, §18)
   , RebuildDiff (..)
   , parseHiDiffs
@@ -29,6 +32,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), withObject, eitherDe
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
 import Data.Maybe (fromMaybe)
+import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -42,6 +46,7 @@ data RawInstallUnit = RawInstallUnit
   , rawUnitComp      :: !(Maybe Text)
   , rawUnitStyle     :: !(Maybe Text)
   , rawUnitDepends   :: ![Text]
+  , rawUnitPkgDir    :: !(Maybe FilePath)   -- ^ @pkg-src.path@ for local packages
   } deriving (Eq, Show, Generic)
 
 instance FromJSON RawInstallUnit where
@@ -52,6 +57,10 @@ instance FromJSON RawInstallUnit where
     <*> o .:? "component-name"
     <*> o .:? "style"
     <*> parseDepends o
+    <*> (do src <- o .:? "pkg-src"
+            case src of
+              Just so -> withObject "pkg-src" (\x -> x .:? "path") so
+              Nothing -> pure Nothing)
     where
       -- Cabal emits "depends" at top level for per-component units, but for
       -- whole-package configured units it nests them under
@@ -117,6 +126,48 @@ loadPlanJson path = do
       case eitherDecodeStrict content of
         Left err -> pure (Left (PlanJsonParseFailure path (T.pack err)))
         Right (RawPlan rawUnits) -> pure (Right (map translateUnit rawUnits))
+
+-- | Unit id → package directory, for local units (from @pkg-src.path@).
+-- Used to find module sources in multi-package projects, where they are not
+-- under the project root.
+loadLocalPackageDirs :: FilePath -> IO (Map.Map Text FilePath)
+loadLocalPackageDirs path = do
+  exists <- doesFileExist path
+  if not exists then pure Map.empty else do
+    content <- BS.readFile path
+    pure $ case eitherDecodeStrict content of
+      Right (RawPlan raws) -> Map.fromList [ (rawUnitId r', d) | r' <- raws, Just d <- [rawUnitPkgDir r'] ]
+      Left _               -> Map.empty
+
+-- | The @hs-source-dirs@ of one component in a .cabal file's text.
+-- Component is plan.json's @component-name@: @lib@, @exe:NAME@,
+-- @test:NAME@, @bench:NAME@, @flib:NAME@ (sub-libraries: @lib:NAME@).
+-- 'Nothing' if the stanza is not found; @["."]@ if it has no hs-source-dirs
+-- (cabal's default). Fields inside @if@ blocks and common stanzas pulled in
+-- with @import:@ are not followed; callers fall back to guessing then.
+parseHsSourceDirs :: Text -> Text -> Maybe [FilePath]
+parseHsSourceDirs component cabal =
+  let ls = T.lines cabal
+      isTop l = not (T.null l) && not (" " `T.isPrefixOf` l) && not ("\t" `T.isPrefixOf` l) && not ("--" `T.isPrefixOf` l)
+      header = case T.breakOn ":" component of
+        ("lib", "")    -> \ws -> map T.toLower ws == ["library"]
+        ("lib", n)     -> \ws -> map T.toLower (take 1 ws) == ["library"] && drop 1 ws == [T.drop 1 n]
+        ("exe", n)     -> \ws -> map T.toLower (take 1 ws) == ["executable"] && drop 1 ws == [T.drop 1 n]
+        ("test", n)    -> \ws -> map T.toLower (take 1 ws) == ["test-suite"] && drop 1 ws == [T.drop 1 n]
+        ("bench", n)   -> \ws -> map T.toLower (take 1 ws) == ["benchmark"] && drop 1 ws == [T.drop 1 n]
+        ("flib", n)    -> \ws -> map T.toLower (take 1 ws) == ["foreign-library"] && drop 1 ws == [T.drop 1 n]
+        _              -> const False
+      stanza = case dropWhile (\l -> not (isTop l && header (T.words l))) ls of
+        []      -> Nothing
+        (_ : b) -> Just (takeWhile (not . isTop) b)
+      fieldVals b = concat
+        [ T.words (T.replace "," " " (T.drop 1 (T.dropWhile (/= ':') l)))
+        | l <- b, "hs-source-dirs:" `T.isPrefixOf` T.toLower (T.stripStart l) ]
+  in case stanza of
+       Nothing -> Nothing
+       Just b  -> Just (case fieldVals b of
+                          [] -> ["."]
+                          ds -> map (T.unpack . T.dropAround (== '"')) ds)
 
 -- | Represents an interface-level rebuild difference parsed from GHC's @-ddump-hi-diffs@ (§14, §18).
 data RebuildDiff = RebuildDiff

@@ -29,6 +29,10 @@ Everything still open from the technical audit report, the earlier pending files
 
 - [ ] **Pure width functions live in an adapter.** `Buildr.View` (pure) imports `Buildr.Terminal` (an IO adapter) only for `charCellWidth`, `truncateToCols` and dimensions. Moving those into a pure module removes the only exception to the dependency rule in `ai/graph.md`. *Owner: buildr.*
 
+### Display polish
+
+- [ ] **ASCII-only terminals.** Under a non-UTF-8 locale buildr no longer crashes, but characters the locale cannot encode are transliterated (the friendly error box prints `?` for its borders, `·` separators may become `?`). Views should pick ASCII equivalents when the glyph set is `GlyphAscii7`, as the state glyphs already do. *Owner: buildr.*
+
 ### Release
 
 - [ ] **Version and date in CHANGELOG** when you cut a release (the hardening work is under "Unreleased"). *Owner: you.*

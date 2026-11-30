@@ -39,6 +39,8 @@ import Buildr.Core
   , flushDumpJoin
   , DumpJoin
   , sendIpcClient
+  , configureLocaleSafeIO
+  , tolerantInput
   )
 import Control.Concurrent.Async (async, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
@@ -85,6 +87,7 @@ extractUnitId = \case
 -- | Wraps GHC invocation transparently, sending IPC events if BUILDR_SOCKET is set.
 main :: IO ()
 main = do
+  configureLocaleSafeIO
   args <- getArgs
   if isQueryInvocation args
     then runGhc args
@@ -140,6 +143,7 @@ runGhcObserved client style unitId userArgs extraFlags = do
     , std_out = CreatePipe
     , std_err = CreatePipe
     }
+  mapM_ tolerantInput [hOut, hErr]
   progress <- newMVar (Progress [] Set.empty Map.empty)
   outWorker <- async (readStdout hOut progress Nothing)
   errWorker <- async (readStderr hErr Nothing)

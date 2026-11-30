@@ -29,6 +29,7 @@ module Buildr.Model
   , isModuleBlocked
   , isModuleNotReached
   , checkModelInvariants
+  , transitiveDependents
   ) where
 
 import Buildr.Event
@@ -100,6 +101,8 @@ data BuildModel = BuildModel
   , bmLastPhase    :: !(Map (UnitId, ModuleName) Text)
     -- ^ last phase GHC reported finished per module (timings arrive at phase end)
   , bmLocalUnits   :: !(Set UnitId)
+  , bmUnitDeps     :: !(Map UnitId [UnitId])
+    -- ^ each unit's direct dependencies, from the plan
     -- ^ units the plan marks local (the user's packages), as opposed to dependencies
     -- ^ latest event timestamp seen: "now" for elapsed times, kept pure
   , bmUnresolved   :: !(Map UnitId Int)
@@ -132,6 +135,7 @@ initialModel = BuildModel
   , bmClockNs      = 0
   , bmLastPhase    = Map.empty
   , bmLocalUnits   = Set.empty
+  , bmUnitDeps     = Map.empty
   , bmUnresolved   = Map.empty
   }
 
@@ -182,7 +186,9 @@ applyEvent model0 ev =
        PayloadModulePhase uid modName phase _ _ ->
          after { bmLastPhase = Map.insert (resolvedUid uid after, modName) phase (bmLastPhase after) }
        PayloadPlanReady units ->
-         after { bmLocalUnits = Set.fromList [ puId p | p <- units, puStyle p == StyleLocal ] }
+         after { bmLocalUnits = Set.fromList [ puId p | p <- units, puStyle p == StyleLocal ]
+               , bmUnitDeps = Map.fromList [ (puId p, puDependencies p) | p <- units ] }
+       PayloadUnitFailed uid _ _ -> stopDependents (resolvedUid uid after) after
        PayloadModuleFinished uid modName
          | not (wasDone uid modName model) ->
              after { bmRecentDone = take 3 ((resolvedUid uid after, modName)
@@ -315,6 +321,29 @@ applyPayload model ev = case eventPayload ev of
 
   _ -> model
 
+-- | Cross-package blocking: when a unit fails, cabal will not build any unit
+-- that depends on it (directly or transitively) in this run. Those that have
+-- not started become 'UnitStopped' and their pending modules 'ModNotReached'.
+-- Units already running or finished are left alone.
+stopDependents :: UnitId -> BuildModel -> BuildModel
+stopDependents failed m =
+  let dependents = transitiveDependents (bmUnitDeps m) failed
+      stopUnit u = case uiStatus u of
+        UnitPlanned -> u { uiStatus = UnitStopped
+                         , uiModules = Map.map (\mi -> if miStatus mi == ModPending then mi { miStatus = ModNotReached } else mi) (uiModules u) }
+        _           -> u
+  in m { bmUnits = Map.mapWithKey (\k u -> if Set.member k dependents then stopUnit u else u) (bmUnits m) }
+
+-- | Units that depend on @u@, directly or not (cycle-safe).
+transitiveDependents :: Map UnitId [UnitId] -> UnitId -> Set UnitId
+transitiveDependents deps u = go Set.empty [u]
+  where
+    rdeps = Map.fromListWith (<>) [ (d, [k]) | (k, ds) <- Map.toList deps, d <- ds ]
+    go seen [] = seen
+    go seen (x : xs) =
+      let new = [ y | y <- Map.findWithDefault [] x rdeps, not (Set.member y seen) ]
+      in go (foldr Set.insert seen new) (new <> xs)
+
 -- | When a unit fails, no module in it is still compiling. A module that was
 -- compiling becomes 'ModFailed' with its number of error diagnostics if it
 -- has any; otherwise GHC stopped it before it finished, so it is
@@ -329,7 +358,8 @@ settleCompiling diags u = u { uiModules = Map.map settle (uiModules u) }
       _ -> m
     errorsFor name =
       let stem = T.unpack (T.replace "." "/" (unModuleName name))
-          matches f = any (`isSuffixOfPath` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"]
+          raw = T.unpack (unModuleName name)   -- non-Haskell producers name modules by file
+          matches f = any (`isSuffixOfPath` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot", raw]
       in length [ () | d <- diags, diagSeverity d == SeverityError, matches (spanFile (diagSpan d)) ]
     isSuffixOfPath suf f = f == suf || ('/' : suf) `isSuffixOfStr` f
     isSuffixOfStr a b = reverse a == take (length a) (reverse b)

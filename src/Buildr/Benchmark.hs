@@ -36,6 +36,7 @@ module Buildr.Benchmark
   , throttleMinIntervalMs
   ) where
 
+import Buildr.Utf8 (writeUtf8File)
 import Buildr.Event
   ( DiagnosticPayload (..)
   , DiagnosticSeverity (..)
@@ -69,7 +70,6 @@ import Data.Int (Int64)
 import Data.List (sort)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Generics (Generic)
 import System.Directory
@@ -244,7 +244,7 @@ benchmarkB4Transparency = do
         , "value = 100"
         ]
 
-  TIO.writeFile srcFile sourceContent
+  writeUtf8File srcFile sourceContent
   createDirectoryIfMissing True d1
   createDirectoryIfMissing True d2
   createDirectoryIfMissing True dAlt

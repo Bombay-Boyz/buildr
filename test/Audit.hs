@@ -789,6 +789,40 @@ runNoLocationTest = do
       forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-location " <> n <> " failed:\n" <> T.unpack classic <> T.unpack ci))
       pure (all snd ok)
 
+-- Multi-package projects: component sources from the .cabal file, and a
+-- failing package stops the packages that depend on it.
+runMultiPackageTests :: IO Bool
+runMultiPackageTests = do
+  let cabal = T.unlines
+        [ "cabal-version: 3.0", "name: p", "", "common warnings", "    ghc-options: -Wall", ""
+        , "library", "    import: warnings", "    hs-source-dirs:   src, gen", "    exposed-modules: A"
+        , "", "library internal", "    hs-source-dirs: internal"
+        , "", "executable p-cli", "    main-is: Main.hs", "    hs-source-dirs: app"
+        , "", "test-suite spec", "    hs-source-dirs: \"test\"", "", "benchmark bench", "    main-is: B.hs" ]
+      parseOk = [ parseHsSourceDirs "lib" cabal == Just ["src", "gen"]
+                , parseHsSourceDirs "lib:internal" cabal == Just ["internal"]
+                , parseHsSourceDirs "exe:p-cli" cabal == Just ["app"]
+                , parseHsSourceDirs "test:spec" cabal == Just ["test"]
+                , parseHsSourceDirs "bench:bench" cabal == Just ["."]       -- cabal's default
+                , parseHsSourceDirs "exe:missing" cabal == Nothing ]
+      pu' uid deps = PlanUnit uid (PackageName (unUnitId uid)) "1" "lib" StyleLocal deps Nothing
+      graph uid mods = ev 2 (PayloadGraphKnown uid [ ModuleNode mn "" False | mn <- mods ] [])
+      evs = [ ev 1 (PayloadPlanReady [ pu' "core" [], pu' "mid" ["core"], pu' "top" ["mid"], pu' "other" [] ])
+            , graph "core" ["Core.A"], graph "mid" ["Mid.A", "Mid.B"], graph "top" ["Top.A"], graph "other" ["O.A"]
+            , ev 3 (PayloadUnitStarted "other")
+            , ev 4 (PayloadModuleStarted "core" "Core.A" 1 1 "" "" Nothing)
+            , ev 5 (PayloadUnitFailed "core" 1 Nothing) ]
+      m = foldEvents initialModel evs
+      st u = uiStatus <$> Map.lookup u (bmUnits m)
+      mst u n = miStatus <$> (Map.lookup u (bmUnits m) >>= Map.lookup n . uiModules)
+      cascadeOk = [ st "mid" == Just UnitStopped, st "top" == Just UnitStopped
+                  , mst "mid" "Mid.B" == Just ModNotReached, mst "top" "Top.A" == Just ModNotReached
+                  , st "other" /= Just UnitStopped                    -- unrelated and already running
+                  , checkModelInvariants m ]
+  unless (and parseOk) (putStrLn ("  parseHsSourceDirs: " <> show parseOk))
+  unless (and cascadeOk) (putStrLn ("  cross-package stop: " <> show cascadeOk))
+  pure (and parseOk && and cascadeOk)
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -815,6 +849,7 @@ runAuditTests = do
   rdg <- runDigestTests
   rcc <- runConcurrentClientsTest
   rnl <- runNoLocationTest
+  rmp <- runMultiPackageTests
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -823,6 +858,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

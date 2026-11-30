@@ -82,6 +82,7 @@ library
         Buildr.Signal
         Buildr.Terminal
         Buildr.Theme
+        Buildr.Utf8
         Buildr.View
     hs-source-dirs:   src
     build-depends:

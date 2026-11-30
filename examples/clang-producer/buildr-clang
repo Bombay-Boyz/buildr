@@ -1,183 +1,109 @@
 #!/usr/bin/env python3
 """
-buildr-clang: Non-Haskell Prototype Compiler Producer for buildr Event Protocol v1.
-Demonstrates language-agnostic Event Protocol v1 emission per Vision Document §23 (Phase 3).
+buildr-clang: a non-Haskell producer of buildr Event Protocol v1
+(docs/event-protocol-v1.md), showing the protocol is not tied to GHC.
+
+It compiles C/C++ files with a real compiler ($CC, default clang) and reports
+only what it observes: the compiler's own version, each file's real start and
+finish times, and diagnostics with the file, line, column and -W flag the
+compiler printed. It reports no allocation figures (C compilers give none) and
+never reports a file as compiled unless the compiler succeeded.
 
 Usage:
-    buildr-clang -c source.c -o source.o
-    buildr-clang --build-all file1.c file2.c ...
+    buildr-clang main.c [more.c ...] [-O2 ...]   # events to stdout, or to $BUILDR_SOCKET
+    CC=gcc buildr-clang main.c                    # any compiler with clang/gcc-style messages
 """
 
-import sys
-import os
-import json
-import time
-import socket
-import subprocess
+import json, os, re, shutil, socket, subprocess, sys, time
+
+DIAG = re.compile(r'^(?P<file>[^:\s][^:]*):(?P<line>\d+):(?P<col>\d+): (?P<sev>fatal error|error|warning): (?P<msg>.*?)(?: \[(?P<flag>-W[^\]]+)\])?$')
 
 def now_ns():
     return time.monotonic_ns()
 
-def send_event(sock_path, event_dict):
-    """Sends JSON Lines event to BUILDR_SOCKET if configured, or prints to stdout."""
-    line = json.dumps(event_dict, separators=(',', ':')) + '\n'
-    if sock_path and os.path.exists(sock_path):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.connect(sock_path)
-                s.sendall(line.encode('utf-8'))
-                return
-        except Exception:
-            pass
-    sys.stdout.write(line)
-    sys.stdout.flush()
-
-class BuildrClangProducer:
-    def __init__(self, unit_id="c-app", sock_path=None):
+class Producer:
+    def __init__(self, unit_id="c-app"):
         self.unit_id = unit_id
-        self.sock_path = sock_path or os.environ.get("BUILDR_SOCKET")
+        self.sock_path = os.environ.get("BUILDR_SOCKET")
         self.seq = 0
         self.t0 = now_ns()
 
     def emit(self, kind, payload, src="clang", value_kind="observed"):
         self.seq += 1
-        event = {
-            "v": 1,
-            "seq": self.seq,
-            "t": now_ns() - self.t0,
-            "src": src,
-            "valueKind": value_kind,
-            "kind": kind
-        }
+        event = {"v": 1, "seq": self.seq, "t": now_ns() - self.t0, "src": src,
+                 "valueKind": value_kind, "kind": kind}
         event.update(payload)
-        send_event(self.sock_path, event)
+        line = json.dumps(event, separators=(',', ':')) + '\n'
+        if self.sock_path and os.path.exists(self.sock_path):
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(self.sock_path); s.sendall(line.encode('utf-8')); return
+            except OSError:
+                pass
+        sys.stdout.write(line); sys.stdout.flush()
 
-    def start_build(self, sources):
-        self.emit("BuildStarted", {
-            "buildrVersion": "0.1.0",
-            "cabalVersion": "clang-17.0",
-            "ghcVersion": "clang-native",
-            "profile": "-O2",
-            "userFlags": sys.argv[1:]
-        }, src="buildr")
+    def diagnostic(self, severity, message, file="", line=0, col=0, flag=None):
+        # file "" / line 0 = no location (spec §3.8), never an invented position
+        self.emit("Diagnostic", {"unit": self.unit_id, "diagnostic": {
+            "severity": severity, "code": None,
+            "span": {"file": file, "startLine": line, "startCol": col, "endLine": line, "endCol": col},
+            "message": [message], "hints": [], "flag": flag}}, value_kind="reported")
 
-        units = [{
-            "puId": self.unit_id,
-            "puPackage": "c-project",
-            "puVersion": "1.0.0",
-            "puComponent": "exe",
-            "puStyle": "local",
-            "puDependencies": [],
-            "puRebuildReason": None
-        }]
-        self.emit("PlanReady", {"units": units}, src="plan", value_kind="reported")
-        self.emit("UnitStarted", {"unit": self.unit_id})
-
-    def compile_source(self, src_file, idx, total, out_file=None):
-        out_file = out_file or (os.path.splitext(src_file)[0] + ".o")
-        mod_name = os.path.basename(src_file)
-
-        self.emit("ModuleStarted", {
-            "unit": self.unit_id,
-            "module": mod_name,
-            "k": idx,
-            "n": total,
-            "source": src_file,
-            "obj": out_file,
-            "reason": None
-        })
-
-        # Simulate or execute clang passes
-        t_phase_start = time.perf_counter()
-        
-        # Real compilation if clang is available, else syntax verification
-        clang_cmd = ["clang", "-c", src_file, "-o", out_file]
-        exit_code = 0
-        try:
-            res = subprocess.run(clang_cmd, capture_output=True, text=True)
-            exit_code = res.returncode
-            if res.stderr:
-                for line in res.stderr.splitlines():
-                    if ": error:" in line or ": warning:" in line:
-                        is_err = ": error:" in line
-                        self.emit("Diagnostic", {
-                            "unit": self.unit_id,
-                            "diagnostic": {
-                                "severity": "Error" if is_err else "Warning",
-                                "code": None,
-                                "span": {
-                                    "file": src_file,
-                                    "startLine": 1,
-                                    "startCol": 1,
-                                    "endLine": 1,
-                                    "endCol": 10
-                                },
-                                "message": [line],
-                                "hints": [],
-                                "flag": "-Wall"
-                            }
-                        })
-        except FileNotFoundError:
-            # Clang not installed on PATH; simulate clean compilation for prototype demo
-            time.sleep(0.01)
-
-        phase_ms = int((time.perf_counter() - t_phase_start) * 1000)
-        self.emit("ModulePhase", {
-            "unit": self.unit_id,
-            "module": mod_name,
-            "phase": "CodeGen",
-            "ms": max(1, phase_ms),
-            "alloc": 1024000
-        }, value_kind="reported")
-
-        if exit_code == 0:
-            self.emit("ModuleFinished", {
-                "unit": self.unit_id,
-                "module": mod_name
-            }, value_kind="reported")
-        else:
-            self.emit("UnitFailed", {
-                "unit": self.unit_id,
-                "exitCode": exit_code,
-                "logPath": None
-            })
-
-        return exit_code == 0
-
-    def finish_build(self, success, total_mods):
-        outcome = "success" if success else "failed"
-        counts = {
-            "countDone": total_mods if success else total_mods - 1,
-            "countFailed": 0 if success else 1,
-            "countBlocked": 0,
-            "countNotReached": 0,
-            "countSkipped": 0
-        }
-        self.emit("UnitCompleted", {"unit": self.unit_id, "exitCode": 0 if success else 1})
-        self.emit("BuildDone", {
-            "outcome": outcome,
-            "counts": counts,
-            "wallNs": now_ns() - self.t0
-        })
+def compiler_version(cc):
+    try:
+        out = subprocess.run([cc, "--version"], capture_output=True, text=True).stdout
+        return out.splitlines()[0].strip() if out else cc
+    except OSError:
+        return cc + " (not found)"
 
 def main():
     args = sys.argv[1:]
-    sources = [a for a in args if a.endswith('.c') or a.endswith('.cpp')]
+    sources = [a for a in args if a.endswith(('.c', '.cc', '.cpp'))]
+    flags = [a for a in args if a not in sources]
     if not sources:
-        sources = ["main.c", "engine.c", "render.c"]
+        sys.stderr.write("usage: buildr-clang FILE.c [FILE.c ...] [compiler flags]\n"); return 2
+    cc = os.environ.get("CC", "clang")
+    p = Producer()
+    profile = next((f for f in reversed(flags) if f.startswith("-O")), "")
+    p.emit("BuildStarted", {"buildrVersion": "buildr-clang prototype", "cabalVersion": "none",
+                            "ghcVersion": compiler_version(cc), "profile": profile, "userFlags": flags}, src="buildr")
+    p.emit("PlanReady", {"units": [{"puId": p.unit_id, "puPackage": "c-project", "puVersion": "0",
+                                    "puComponent": "exe", "puStyle": "local", "puDependencies": [],
+                                    "puRebuildReason": None}]}, src="plan", value_kind="reported")
+    p.emit("UnitStarted", {"unit": p.unit_id})
 
-    producer = BuildrClangProducer()
-    producer.start_build(sources)
-
-    all_ok = True
-    total = len(sources)
+    done = failed = 0
     for idx, src in enumerate(sources, 1):
-        ok = producer.compile_source(src, idx, total)
-        if not ok:
-            all_ok = False
+        obj = os.path.splitext(src)[0] + ".o"
+        p.emit("ModuleStarted", {"unit": p.unit_id, "module": os.path.basename(src), "k": idx,
+                                 "n": len(sources), "sourcePath": src, "obj": obj, "reason": None})
+        if shutil.which(cc) is None:
+            p.diagnostic("Error", f"compiler '{cc}' not found on PATH (set CC)")
+            code = 127
+        else:
+            res = subprocess.run([cc, "-c", src, "-o", obj] + flags, capture_output=True, text=True)
+            code = res.returncode
+            for line in res.stderr.splitlines():
+                m = DIAG.match(line)
+                if m:
+                    p.diagnostic("Error" if "error" in m["sev"] else "Warning", m["msg"],
+                                 m["file"], int(m["line"]), int(m["col"]), m["flag"])
+        if code == 0:
+            done += 1
+            p.emit("ModuleFinished", {"unit": p.unit_id, "module": os.path.basename(src)}, value_kind="reported")
+        else:
+            failed += 1
+            p.emit("UnitFailed", {"unit": p.unit_id, "exitCode": code, "logPath": None})
             break
 
-    producer.finish_build(all_ok, total)
+    ok = failed == 0
+    if ok:
+        p.emit("UnitCompleted", {"unit": p.unit_id, "exitCode": 0})
+    p.emit("BuildDone", {"outcome": "BuildSuccess" if ok else "BuildFailed",
+                         "counts": {"bcDone": done, "bcFailed": failed, "bcBlocked": 0,
+                                    "bcNotReached": len(sources) - done - failed, "bcSkipped": 0},
+                         "wallNs": now_ns() - p.t0}, src="buildr", value_kind="derived")
+    return 0 if ok else 1
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

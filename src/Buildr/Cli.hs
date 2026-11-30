@@ -54,6 +54,7 @@ module Buildr.Cli
   , formatCliVersion
   ) where
 
+import Buildr.Utf8 (readUtf8File, writeUtf8File)
 import Buildr.Cli.Args
     ( CliInvocation(..),
       Command(..),
@@ -147,7 +148,7 @@ import Control.Monad ( when )
 import qualified Data.Map.Strict as Map ( toList )
 import qualified Data.Text as T ( pack, unpack )
 import qualified Data.Text.IO as TIO
-    ( hPutStrLn, putStr, putStrLn, readFile )
+    ( hPutStrLn, putStr, putStrLn )
 
 -- | Direct execution entry point for standalone @buildr@ binary.
 runBuildrCli :: [String] -> IO ()
@@ -408,7 +409,7 @@ runTheme = \case
     isFile <- doesFileExist name
     if isFile
       then do
-        content <- TIO.readFile name
+        content <- readUtf8File name
         case parseThemeToml content of
           Left err -> putStrLn ("Failed to parse theme TOML file '" <> name <> "': " <> T.unpack err)
           Right t  -> TIO.putStr (previewTheme t)
@@ -421,7 +422,7 @@ runTheme = \case
     isFile <- doesFileExist name
     if isFile
       then do
-        content <- TIO.readFile name
+        content <- readUtf8File name
         case parseThemeToml content of
           Left err -> putStrLn ("Failed to parse theme TOML file '" <> name <> "': " <> T.unpack err)
           Right t -> do
@@ -453,11 +454,11 @@ runTheme = \case
         exists <- doesFileExist projectConfPath
         if exists
           then do
-            content <- readFile projectConfPath
+            content <- T.unpack <$> readUtf8File projectConfPath
             let newLines = filter (not . isPrefixOf "theme =") (lines content)
                 updatedContent = unlines (newLines ++ ["theme = \"" <> name <> "\""])
-            writeFile projectConfPath updatedContent
-          else writeFile projectConfPath ("# buildr project configuration\ntheme = \"" <> name <> "\"\n")
+            writeUtf8File projectConfPath (T.pack updatedContent)
+          else writeUtf8File projectConfPath (T.pack ("# buildr project configuration\ntheme = \"" <> name <> "\"\n"))
         putStrLn ("Active theme set to: " <> name <> " (persisted to " <> projectConfPath <> ")")
       Nothing -> putStrLn ("Unknown theme: " <> name <> ". Available themes: rasika, solarized-dark, monokai, high-contrast, linear-accessible")
   (other:_) ->

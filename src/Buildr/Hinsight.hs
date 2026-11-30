@@ -25,6 +25,7 @@ module Buildr.Hinsight
   , requestExplanation
   ) where
 
+import Buildr.Utf8 (readUtf8File, writeUtf8File)
 import Buildr.Event (DiagnosticPayload (..), SourceSpan (..))
 import Control.Exception (SomeException, try)
 import Data.Aeson (FromJSON (..), ToJSON (..))
@@ -32,7 +33,6 @@ import Data.Char (isDigit, isSpace)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import GHC.Generics (Generic)
 import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
@@ -221,7 +221,7 @@ applyHoleFitToFile path sp fit = do
   if not exists
     then pure (Left ("Source file not found: " <> T.pack path))
     else do
-      contentRes <- try (TIO.readFile path) :: IO (Either SomeException Text)
+      contentRes <- try (readUtf8File path) :: IO (Either SomeException Text)
       case contentRes of
         Left err -> pure (Left ("Failed to read file: " <> T.pack (show err)))
         Right content -> do
@@ -240,7 +240,7 @@ applyHoleFitToFile path sp fit = do
                       newLine = linePrefix <> hfExpr fit <> lineSuffix
                       newContent = T.unlines (before <> [newLine] <> after)
                   in do
-                    writeRes <- try (TIO.writeFile path newContent) :: IO (Either SomeException ())
+                    writeRes <- try (writeUtf8File path newContent) :: IO (Either SomeException ())
                     case writeRes of
                       Left wErr -> pure (Left ("Failed to write file: " <> T.pack (show wErr)))
                       Right ()  -> pure (Right ())

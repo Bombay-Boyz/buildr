@@ -18,25 +18,22 @@ RED="\033[31m"
 RESET="\033[0m"
 
 # Locate buildr binary
-BUILDR_BIN=""
-if command -v buildr &>/dev/null; then
-    BUILDR_BIN="buildr"
-elif [[ -f "$REPO_ROOT/dist-newstyle/build/aarch64-osx/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr" ]]; then
-    BUILDR_BIN="$REPO_ROOT/dist-newstyle/build/aarch64-osx/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr"
-elif [[ -f "$REPO_ROOT/dist-newstyle/build/x86_64-linux/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr" ]]; then
-    BUILDR_BIN="$REPO_ROOT/dist-newstyle/build/x86_64-linux/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr"
-else
-    BUILDR_BIN="$(find "$REPO_ROOT/dist-newstyle" -name "buildr" -type f -perm +111 2>/dev/null | head -n 1 || true)"
-fi
+# buildr, buildr-ghc and cabal-buildr: installed ones first, otherwise the ones
+# built in this checkout (`cabal list-bin` works for any GHC and platform).
+find_bin() {
+    if command -v "$1" &>/dev/null; then command -v "$1"
+    else (cd "$REPO_ROOT" && cabal list-bin "exe:$1" 2>/dev/null) || true
+    fi
+}
+BUILDR_BIN="$(find_bin buildr)"
 
-if [[ -z "$BUILDR_BIN" ]]; then
-    echo -e "${RED}Error: 'buildr' binary not found. Please compile buildr with 'cabal build exe:buildr'.${RESET}"
+if [[ -z "$BUILDR_BIN" || ! -x "$BUILDR_BIN" ]]; then
+    echo -e "${RED}Error: 'buildr' binary not found. Please compile buildr with 'cabal build all' in the repository root.${RESET}"
     exit 1
 fi
 
-# Enrich PATH with buildr-ghc and cabal-buildr
-GHC_WRAPPER_DIR="$(dirname "$(find "$REPO_ROOT/dist-newstyle" -name "buildr-ghc" -type f -perm +111 2>/dev/null | head -n 1 || true)")"
-CABAL_BUILDR_DIR="$(dirname "$(find "$REPO_ROOT/dist-newstyle" -name "cabal-buildr" -type f -perm +111 2>/dev/null | head -n 1 || true)")"
+GHC_WRAPPER_DIR="$(dirname "$(find_bin buildr-ghc)")"
+CABAL_BUILDR_DIR="$(dirname "$(find_bin cabal-buildr)")"
 BUILDR_DIR="$(dirname "$BUILDR_BIN")"
 
 export PATH="$GHC_WRAPPER_DIR:$CABAL_BUILDR_DIR:$BUILDR_DIR:$PATH"
@@ -110,8 +107,8 @@ demo_multi() {
 
 demo_failure() {
     banner "Option C: Multi-Package Cascading Failure & Diagnostics"
-    echo "Simulating failure in foundational package 'core-types':"
-    echo "Demonstrates downstream blocked cascades (5 packages blocked), error source spans, and rebuild recommendations:"
+    echo "Recorded build where foundational package 'core-types' fails (Core.Id does not export EntityId):"
+    echo "the 5 packages that depend on it are not built (9 modules); error location and rebuild recommendation:"
     "$BUILDR_BIN" replay "$SCRIPT_DIR/multi/events/multi-failure.jsonl" --view=graph
     echo ""
 }

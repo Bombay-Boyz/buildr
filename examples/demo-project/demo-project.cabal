@@ -40,7 +40,9 @@ library
 executable demo-project
     import:           warnings
     main-is:          Main.hs
-    hs-source-dirs:   src
+    -- app/, not src/: with src/ GHC recompiled every library module into the
+    -- executable (GHC-32850 "modules not listed in other-modules")
+    hs-source-dirs:   app
     default-language: Haskell2010
     build-depends:
         base >= 4.14 && < 5.0,

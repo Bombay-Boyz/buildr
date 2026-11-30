@@ -22,6 +22,8 @@ module Buildr.Terminal
   , visibleWidth
   , charCellWidth
   , paintFrame
+  , configureLocaleSafeIO
+  , tolerantInput
     -- * Terminal Capabilities
   , TerminalCaps (..)
   , defaultCaps
@@ -41,6 +43,9 @@ module Buildr.Terminal
   , formatDiagnosticWithCaps
   ) where
 
+import Control.Exception (IOException, try)
+import Data.Char (toUpper)
+import System.IO (Handle, TextEncoding, hSetEncoding, localeEncoding, mkTextEncoding, stderr, stdout)
 import Buildr.Event
   ( DiagnosticPayload (..)
   , DiagnosticSeverity (..)
@@ -230,6 +235,31 @@ truncateToCols cols txt
     spanOsc ('\ESC':'\\':cs) = (['\ESC', '\\'], cs)
     spanOsc ('\a':cs) = (['\a'], cs)
     spanOsc (c:cs) = let (s, r) = spanOsc cs in (c : s, r)
+
+-- | Never crash on a character the locale cannot encode. Under a non-UTF-8
+-- locale (e.g. @LANG=C@, common on CI runners) GHC's default handles throw
+-- "cannot encode character" on the first @·@, @…@ or box-drawing glyph. This
+-- switches stdout and stderr to the locale's encoding with transliteration
+-- (unencodable characters become ASCII approximations or @?@). UTF-8 locales
+-- are left untouched. Called first thing by every executable.
+configureLocaleSafeIO :: IO ()
+configureLocaleSafeIO = do
+  let name = takeWhile (/= '/') (show localeEncoding)
+  if map toUpper (filter (/= '-') name) `elem` ["UTF8", "UTF16", "UTF32"]
+    then pure ()
+    else do
+      r <- try (mkTextEncoding (name <> "//TRANSLIT")) :: IO (Either IOException TextEncoding)
+      case r of
+        Right enc -> mapM_ (`hSetEncoding` enc) [stdout, stderr]
+        Left _    -> pure ()
+
+-- | For handles buildr reads from other programs (GHC, cabal): bytes the
+-- locale cannot decode are carried through instead of aborting the read.
+tolerantInput :: Handle -> IO ()
+tolerantInput h = do
+  let name = takeWhile (/= '/') (show localeEncoding)
+  r <- try (mkTextEncoding (name <> "//ROUNDTRIP")) :: IO (Either IOException TextEncoding)
+  either (const (pure ())) (hSetEncoding h) r
 
 -- | Builds the byte stream that replaces the previously painted live frame
 -- with @frame@ in place (audit R-01).

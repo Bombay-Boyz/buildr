@@ -21,6 +21,7 @@ module Buildr.Cli.Build
   , runWatch
   ) where
 
+import Buildr.Utf8 (readUtf8File)
 import Buildr.Cli.Args
     ( buildrVersionString, parseJobSlots, BuildOpts(BuildOpts) )
 import Buildr.Cli.Toolchain
@@ -80,6 +81,13 @@ import Buildr.History
       HistoryKey(HistoryKey, hkProjectPath, hkGhcVersion, hkCabalVersion,
                  hkOptLevel, hkUnitId, hkModule) )
 import Buildr.Ipc
+    ( createPrivateSessionDir,
+      ipcServerStats,
+      sessionEndpoint,
+      startIpcServer,
+      stopIpcServer,
+      IpcServerHandle,
+      IpcStats(isAccepted, isMalformed, isOversized) )
 import Buildr.Model
     ( applyEvent,
       attachStoreLog,
@@ -91,7 +99,11 @@ import Buildr.Model
       ModuleStatus(ModDone),
       UnitInfo(uiModules, uiStatus, uiId),
       UnitStatus(UnitFailed) )
-import Buildr.Plan ( defaultPlanPath, loadPlanJson )
+import Buildr.Plan
+    ( defaultPlanPath,
+      loadPlanJson,
+      loadLocalPackageDirs,
+      parseHsSourceDirs )
 import Buildr.Signal
     ( formatCancellationSummary,
       forwardAbortSignals,
@@ -99,10 +111,6 @@ import Buildr.Signal
       withTerminalRestored,
       withWindowResizeHandler )
 import Buildr.Terminal
-    ( detectTerminalCaps,
-      formatOsc9Progress,
-      getTerminalDimensions,
-      TaskbarState(TaskbarClear) )
 import Buildr.Theme ( getThemeByName, rasikaTheme )
 import Buildr.View ( renderSummaryBlockWithCaps )
 import Control.Concurrent
@@ -157,7 +165,7 @@ import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
     ( drop, isPrefixOf, lines, pack, unpack )
 import qualified Data.Text.IO as TIO
-    ( hGetLine, putStr, putStrLn, readFile )
+    ( hGetLine, putStr, putStrLn )
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO ()
@@ -346,6 +354,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
 
                     bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
                       (_, Just hOut, mErr, ph) -> do
+                        mapM_ tolerantInput (hOut : maybe [] pure mErr)
                         errWorker <- async (mapM_ (forwardStderr console) mErr)
                         loader <- startPlanLoader
                         cabalWorker <- async (readCabalStdout gated hOut viewMode)
@@ -556,7 +565,7 @@ attachFailedStoreLogs model = do
     exists <- doesFileExist path
     if exists
       then do
-        eTxt <- try (TIO.readFile path) :: IO (Either SomeException Text)
+        eTxt <- try (readUtf8File path) :: IO (Either SomeException Text)
         case eTxt of
           Right txt ->
             let allLines = T.lines txt
@@ -570,28 +579,38 @@ attachFailedStoreLogs model = do
 discoverLocalUnitGraphs :: [PlanUnit] -> IO [Event]
 discoverLocalUnitGraphs units = do
   let localUnits = filter (\u -> puStyle u == StyleLocal) units
-  fmap concat (mapM discoverForUnit localUnits)
+  pkgDirs <- loadLocalPackageDirs defaultPlanPath
+  fmap concat (mapM (discoverForUnit pkgDirs) localUnits)
   where
-    discoverForUnit u = do
-      let candidateDirs = case puComponent u of
-            "lib"              -> ["src", "lib"]
-            "exe:buildr"       -> ["app"]
-            "exe:cabal-buildr" -> ["app"]
-            "exe:buildr-ghc"   -> ["wrapper"]
-            "test:buildr-test" -> ["test"]
+    -- Where the component's sources are: the package directory from
+    -- plan.json (multi-package projects keep packages in subdirectories),
+    -- joined with the component's hs-source-dirs from its .cabal file. If
+    -- that cannot be read, fall back to conventional directory names.
+    discoverForUnit pkgDirs u = do
+      let pkgDir = Map.findWithDefault "." (unUnitId (puId u)) pkgDirs
+      cabalFiles <- (filter ((== ".cabal") . takeExtension) <$> listDirectory pkgDir)
+                      `catch` \(_ :: IOException) -> pure []
+      fromCabal <- case cabalFiles of
+        [cf] -> do
+          txt <- readUtf8File (pkgDir </> cf) `catch` \(_ :: IOException) -> pure ""
+          pure (parseHsSourceDirs (puComponent u) txt)
+        _ -> pure Nothing
+      let guessed = case puComponent u of
+            "lib" -> ["src", "lib", "."]
             comp
-              | "exe:" `T.isPrefixOf` comp  -> [T.unpack (T.drop 4 comp), "app"]
-              | "test:" `T.isPrefixOf` comp -> [T.unpack (T.drop 5 comp), "test"]
+              | "exe:" `T.isPrefixOf` comp  -> [T.unpack (T.drop 4 comp), "app", "exe", "src"]
+              | "test:" `T.isPrefixOf` comp -> [T.unpack (T.drop 5 comp), "test", "tests"]
               | otherwise                   -> ["src"]
-      dirsExist <- filterM doesDirectoryExist candidateDirs
-      case dirsExist of
-        (d:_) -> do
-          (mods, edges) <- discoverUnitGraph d
-          tNs <- getMonotonicTimeNSec
-          if null mods
-            then pure []
-            else pure [mkEvent 2 (fromIntegral tNs) SrcGraph ValueReported (PayloadGraphKnown (puId u) mods edges)]
-        [] -> pure []
+          candidates = map (pkgDir </>) (fromMaybe guessed fromCabal)
+      dirsExist <- filterM doesDirectoryExist candidates
+      let scanDirs = if isJust fromCabal then dirsExist else take 1 dirsExist
+      graphs <- mapM discoverUnitGraph scanDirs
+      let mods = concatMap fst graphs
+          edges = concatMap snd graphs
+      tNs <- getMonotonicTimeNSec
+      if null mods
+        then pure []
+        else pure [mkEvent 2 (fromIntegral tNs) SrcGraph ValueReported (PayloadGraphKnown (puId u) mods edges)]
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
 readCabalStdout :: (Event -> IO ()) -> Handle -> ViewMode -> IO ()

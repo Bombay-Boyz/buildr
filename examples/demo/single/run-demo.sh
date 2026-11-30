@@ -6,7 +6,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"   # examples/demo/single -> repo root
 
 # Color codes for terminal presentation
 BOLD="\033[1m"
@@ -22,27 +22,22 @@ echo -e "${BOLD}${CYAN}=========================================================
 echo ""
 
 # Find buildr binary (from PATH or dist-newstyle)
-BUILDR_BIN=""
-if command -v buildr &>/dev/null; then
-    BUILDR_BIN="buildr"
-elif [[ -f "$REPO_ROOT/dist-newstyle/build/aarch64-osx/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr" ]]; then
-    BUILDR_BIN="$REPO_ROOT/dist-newstyle/build/aarch64-osx/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr"
-elif [[ -f "$REPO_ROOT/dist-newstyle/build/x86_64-linux/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr" ]]; then
-    BUILDR_BIN="$REPO_ROOT/dist-newstyle/build/x86_64-linux/ghc-9.10.3/buildr-0.1.0.0/x/buildr/build/buildr/buildr"
-else
-    # Search dist-newstyle
-    BUILDR_BIN="$(find "$REPO_ROOT/dist-newstyle" -name "buildr" -type f -perm +111 2>/dev/null | head -n 1 || true)"
-fi
+# buildr, buildr-ghc and cabal-buildr: installed ones first, otherwise the ones
+# built in this checkout (`cabal list-bin` works for any GHC and platform).
+find_bin() {
+    if command -v "$1" &>/dev/null; then command -v "$1"
+    else (cd "$REPO_ROOT" && cabal list-bin "exe:$1" 2>/dev/null) || true
+    fi
+}
+BUILDR_BIN="$(find_bin buildr)"
 
-if [[ -z "$BUILDR_BIN" ]]; then
-    echo -e "${YELLOW}Notice: 'buildr' binary not found in PATH or dist-newstyle.${RESET}"
-    echo -e "To compile buildr from source: cabal build exe:buildr"
+if [[ -z "$BUILDR_BIN" || ! -x "$BUILDR_BIN" ]]; then
+    echo -e "${RED}Error: 'buildr' binary not found. Please compile buildr with 'cabal build all' in the repository root.${RESET}"
     exit 1
 fi
 
-# Export dist-newstyle binary paths to PATH for seamless discovery
-GHC_WRAPPER_DIR="$(dirname "$(find "$REPO_ROOT/dist-newstyle" -name "buildr-ghc" -type f -perm +111 2>/dev/null | head -n 1 || true)")"
-CABAL_BUILDR_DIR="$(dirname "$(find "$REPO_ROOT/dist-newstyle" -name "cabal-buildr" -type f -perm +111 2>/dev/null | head -n 1 || true)")"
+GHC_WRAPPER_DIR="$(dirname "$(find_bin buildr-ghc)")"
+CABAL_BUILDR_DIR="$(dirname "$(find_bin cabal-buildr)")"
 BUILDR_DIR="$(dirname "$BUILDR_BIN")"
 
 export PATH="$GHC_WRAPPER_DIR:$CABAL_BUILDR_DIR:$BUILDR_DIR:$PATH"
@@ -103,7 +98,7 @@ echo ""
 
 # 9. Failure Handling & Actionable Rebuilds
 step "9. Diagnostics, Blocked Cascades, & Rebuild Guidance (§13, §16)"
-echo "Simulating a compilation failure with downstream blocked modules and actionable guidance:"
+echo "Recorded build with a type error in Demo.Types: downstream blocked modules and actionable guidance:"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/failure-build.jsonl" --view=graph
 echo ""
 

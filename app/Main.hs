@@ -8,7 +8,8 @@
 module Main (main) where
 
 import Buildr.Cli (runBuildrCli)
+import Buildr.Terminal (configureLocaleSafeIO)
 import System.Environment (getArgs)
 
 main :: IO ()
-main = getArgs >>= runBuildrCli
+main = configureLocaleSafeIO >> getArgs >>= runBuildrCli

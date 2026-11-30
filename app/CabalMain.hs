@@ -14,7 +14,8 @@
 module Main (main) where
 
 import Buildr.Cli (runCabalBuildrCli)
+import Buildr.Terminal (configureLocaleSafeIO)
 import System.Environment (getArgs)
 
 main :: IO ()
-main = getArgs >>= runCabalBuildrCli
+main = configureLocaleSafeIO >> getArgs >>= runCabalBuildrCli

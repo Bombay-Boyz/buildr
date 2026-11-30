@@ -13,14 +13,16 @@ examples/demo/
 ├── single/                   # Option A: Single-Package Project
 │   ├── buildr.toml           # Project-level configuration
 │   ├── demo-project.cabal    # 4-tier module hierarchy (7 modules, 2 components)
-│   ├── events/               # Event Protocol v1 recorded traces
-│   └── src/                  # Library & executable sources
+│   ├── events/               # Real recorded traces (scripts/record-demo-traces.sh)
+│   ├── src/                  # Library sources
+│   └── app/                  # Executable entry point
 └── multi/                    # Option B: Multi-Package Monorepo Workspace
     ├── cabal.project         # Multi-package project workspace (6 packages)
     ├── buildr.toml           # Workspace configuration overrides
     ├── events/
-    │   ├── multi-clean.jsonl # 6 packages, 12 modules, dynamic slots, full DAG
-    │   └── multi-failure.jsonl # Foundational failure cascading to 5 blocked packages
+    │   ├── multi-clean.jsonl # Real build: 6 packages, 12 modules
+    │   └── multi-failure.jsonl # Real build where core-types fails (Core.Id does not export
+    │                           #   EntityId): its 5 dependent packages (9 modules) are not built
     └── packages/
         ├── core-types/       # Level 0: Foundation types, entities, clocks
         ├── crypto-util/      # Level 1: Hashing & tokens (depends on core-types)

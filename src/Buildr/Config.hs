@@ -27,6 +27,7 @@ module Buildr.Config
   , resolveEffectiveConfig
   ) where
 
+import Buildr.Utf8 (readUtf8File)
 import Buildr.Error (ConfigError (..))
 import Buildr.Event (ErrorStyle (..))
 import Buildr.View (ViewMode (..))
@@ -35,7 +36,6 @@ import Control.Exception (IOException, catch)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import System.Directory
   ( canonicalizePath
   , doesFileExist
@@ -200,7 +200,7 @@ parseTomlConfig input = foldl parseLine (Right (emptyBuildConfig, True)) (T.line
 -- | Loads and parses a TOML configuration file from disk.
 loadConfigFile :: FilePath -> IO (Either ConfigError BuildConfig)
 loadConfigFile path = do
-  mContent <- (Just <$> TIO.readFile path) `catch` handleIoError
+  mContent <- (Just <$> readUtf8File path) `catch` handleIoError
   case mContent of
     Nothing -> pure (Left (ConfigFileReadError path "Failed to read file"))
     Just content -> case parseTomlConfig content of

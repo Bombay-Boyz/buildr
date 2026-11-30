@@ -709,11 +709,23 @@ diagnosticDigest model =
               in go (foldr Set.insert seen new) (new <> ts)
         in Set.size (go Set.empty [mn])
       byFile = Map.toList (Map.fromListWith (flip (<>)) [ (file d, [d]) | d <- errs ])
+      -- other packages left unbuilt because the unit owning this file failed
+      unitOf f = [ miUnit mi | mi <- mods
+                 , let stem = T.replace "." "/" (unModuleName (miName mi))
+                 , any (`T.isSuffixOf` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"] ]
+      downstream f =
+        let us = Set.unions [ transitiveDependents (bmUnitDeps model) uid | uid <- unitOf f ]
+            hit = [ u | u <- Map.elems (bmUnits model), Set.member (uiId u) us, uiStatus u == UnitStopped ]
+        in (length hit, sum [ length [ () | mi <- Map.elems (uiModules u), miStatus mi == ModNotReached ] | u <- hit ])
+      plural n one many = T.pack (show n) <> " " <> (if n == 1 then one else many)
       fileLine (f, ds) =
         let blocks = sum (map blockedBy (moduleOf f))
+            (nPk, nMods) = downstream f
+            parts = [ plural blocks "module" "modules" <> (if nPk > 0 then " here" else "") | blocks > 0 ]
+                 <> [ plural nMods "module" "modules" <> " in " <> plural nPk (if blocks > 0 then "other package" else "package") (if blocks > 0 then "other packages" else "packages") | nPk > 0 ]
         in "  " <> f <> "  " <> T.pack (show (length ds)) <> (if length ds == 1 then " error" else " errors")
            <> " (" <> codes ds <> ")"
-           <> (if blocks > 0 then " → blocks " <> T.pack (show blocks) <> (if blocks == 1 then " module" else " modules") else "")
+           <> (if null parts then "" else " → blocks " <> T.intercalate " and " parts)
       sp d = spanLocation (diagSpan d)
       warnByCode = [ "  " <> c <> flagOf c <> "  ×" <> T.pack (show n) | (c, n) <- tally (map code warns) ]
       flagOf c = case [ f | d <- warns, code d == c, Just f <- [diagFlag d] ] of

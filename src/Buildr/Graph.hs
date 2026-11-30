@@ -20,6 +20,7 @@ module Buildr.Graph
   , discoverUnitGraph
   ) where
 
+import Buildr.Utf8 (readUtf8File)
 import Buildr.Event (GraphEdge (..), ModuleName (..), ModuleNode (..))
 import Control.Exception (SomeException, try)
 import Data.List (isSuffixOf, sort)
@@ -30,7 +31,6 @@ import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 
@@ -172,7 +172,7 @@ discoverUnitGraph sourceDir = do
   pure (nodes, edges)
   where
     readNodeAndImports filePath = do
-      contentRes <- try (TIO.readFile filePath) :: IO (Either SomeException Text)
+      contentRes <- try (readUtf8File filePath) :: IO (Either SomeException Text)
       case contentRes of
         Left _ -> pure Nothing
         Right content -> do
