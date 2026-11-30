@@ -81,7 +81,7 @@ genGraphEdge = GraphEdge <$> elements [Nothing, Just "Core.A", Just "Core.B"] <*
 -- | Generator for EventPayload variants.
 genPayload :: Gen EventPayload
 genPayload = oneof
-  [ PayloadBuildStarted <$> pure "0.1.0" <*> pure "3.16.1.0" <*> pure "9.10.3"
+  [ PayloadBuildStarted <$> pure "0.1.0" <*> pure "3.16.1.0" <*> pure "9.10.3" <*> pure "-O1" <*> pure ["-j4"]
   , pure (PayloadPlanReady [PlanUnit "unit-1" "pkg-a" "1.0" "lib" StyleLocal [] Nothing])
   , PayloadGraphKnown <$> pure "unit-1" <*> listOf genModuleNode <*> listOf genGraphEdge
   , pure (PayloadUnitStarted "unit-1")

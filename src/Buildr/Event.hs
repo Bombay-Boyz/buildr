@@ -180,8 +180,15 @@ data ModuleNode = ModuleNode
   , mnIsBoot     :: !Bool
   } deriving (Eq, Show, Generic)
 
-instance ToJSON ModuleNode
-instance FromJSON ModuleNode
+-- | Wire names per docs/event-protocol-v1.md §3.3; the old generic names
+-- (@mnName@, …) are still accepted.
+instance ToJSON ModuleNode where
+  toJSON n = object [ "name" .= mnName n, "sourcePath" .= mnSourcePath n, "isBoot" .= mnIsBoot n ]
+instance FromJSON ModuleNode where
+  parseJSON = withObject "ModuleNode" $ \o -> ModuleNode
+    <$> (o .: "name" <|> o .: "mnName")
+    <*> (o .: "sourcePath" <|> o .: "mnSourcePath")
+    <*> (fromMaybe False <$> (o .:? "isBoot" >>= maybe (o .:? "mnIsBoot") (pure . Just)))
 
 -- | A directed edge in the module dependency graph.
 data GraphEdge = GraphEdge
@@ -190,8 +197,13 @@ data GraphEdge = GraphEdge
   , geIsSourceImport :: !Bool
   } deriving (Eq, Show, Generic)
 
-instance ToJSON GraphEdge
-instance FromJSON GraphEdge
+instance ToJSON GraphEdge where
+  toJSON e = object [ "source" .= geSource e, "target" .= geTarget e, "isSourceImport" .= geIsSourceImport e ]
+instance FromJSON GraphEdge where
+  parseJSON = withObject "GraphEdge" $ \o -> GraphEdge
+    <$> (o .:? "source" >>= maybe (o .:? "geSource") (pure . Just))
+    <*> (o .: "target" <|> o .: "geTarget")
+    <*> (fromMaybe False <$> (o .:? "isSourceImport" >>= maybe (o .:? "geIsSourceImport") (pure . Just)))
 
 -- | Source code span for diagnostics.
 data SourceSpan = SourceSpan
@@ -202,7 +214,9 @@ data SourceSpan = SourceSpan
   , spanEndCol    :: !Int
   } deriving (Eq, Show, Generic)
 
-instance ToJSON SourceSpan
+instance ToJSON SourceSpan where
+  toJSON sp = object [ "file" .= spanFile sp, "startLine" .= spanStartLine sp, "startCol" .= spanStartCol sp
+                     , "endLine" .= spanEndLine sp, "endCol" .= spanEndCol sp ]
 
 -- | Accepts the encoder's field names (@spanFile@, @spanStartLine@, …) and
 -- the names in docs/event-protocol-v1.md §3.8 (@file@, @startLine@, …).
@@ -219,9 +233,9 @@ data DiagnosticSeverity = SeverityError | SeverityWarning | SeverityInfo derivin
 
 instance ToJSON DiagnosticSeverity where
   toJSON = \case
-    SeverityError   -> "error"
-    SeverityWarning -> "warning"
-    SeverityInfo    -> "info"
+    SeverityError   -> "Error"     -- spec §3.8; decoding is case-insensitive
+    SeverityWarning -> "Warning"
+    SeverityInfo    -> "Info"
 
 instance FromJSON DiagnosticSeverity where
   parseJSON = Aeson.withText "DiagnosticSeverity" $ \t -> case T.toLower t of
@@ -240,7 +254,9 @@ data DiagnosticPayload = DiagnosticPayload
   , diagFlag     :: !(Maybe Text)
   } deriving (Eq, Show, Generic)
 
-instance ToJSON DiagnosticPayload
+instance ToJSON DiagnosticPayload where
+  toJSON d = object [ "severity" .= diagSeverity d, "code" .= diagCode d, "span" .= diagSpan d
+                    , "message" .= diagMessage d, "hints" .= diagHints d, "flag" .= diagFlag d ]
 -- | Accepts the encoder's names (@diagSeverity@, @diagSpan@, …) and the
 -- spec's (§3.8: @severity@, @code@, @span@, @message@, @hints@, @flag@).
 instance FromJSON DiagnosticPayload where
@@ -257,9 +273,9 @@ data BuildOutcome = BuildSuccess | BuildFailed | BuildCancelled deriving (Eq, Sh
 
 instance ToJSON BuildOutcome where
   toJSON = \case
-    BuildSuccess   -> "success"
-    BuildFailed    -> "failed"
-    BuildCancelled -> "cancelled"
+    BuildSuccess   -> "BuildSuccess"     -- spec §3.9
+    BuildFailed    -> "BuildFailed"
+    BuildCancelled -> "BuildCancelled"
 
 instance FromJSON BuildOutcome where
   parseJSON = Aeson.withText "BuildOutcome" $ \case
@@ -282,11 +298,11 @@ data BuildCounts = BuildCounts
 
 instance ToJSON BuildCounts where
   toJSON bc = object
-    [ "countDone"       .= countDone bc
-    , "countFailed"     .= countFailed bc
-    , "countBlocked"    .= countBlocked bc
-    , "countNotReached" .= countNotReached bc
-    , "countSkipped"    .= countSkipped bc
+    [ "bcDone"       .= countDone bc        -- spec §3.9
+    , "bcFailed"     .= countFailed bc
+    , "bcBlocked"    .= countBlocked bc
+    , "bcNotReached" .= countNotReached bc
+    , "bcSkipped"    .= countSkipped bc
     ]
 
 instance FromJSON BuildCounts where
@@ -300,7 +316,8 @@ instance FromJSON BuildCounts where
 
 -- | The closed set of event payload schemas supported in Protocol v1.
 data EventPayload
-  = PayloadBuildStarted !Text !Text !Text
+  = PayloadBuildStarted !Text !Text !Text !Text ![Text]
+    -- ^ buildr, cabal, ghc versions; optimisation profile; user's cabal flags (§3.1)
   | PayloadPlanReady ![PlanUnit]
   | PayloadGraphKnown !UnitId ![ModuleNode] ![GraphEdge]
   | PayloadUnitStarted !UnitId
@@ -320,23 +337,26 @@ data EventPayload
 
 instance ToJSON EventPayload where
   toJSON = \case
-    PayloadBuildStarted b c g -> object
-      [ "kind" .= ("BuildStarted" :: Text), "buildr" .= b, "cabal" .= c, "ghc" .= g ]
+    PayloadBuildStarted b c g prof flags -> object
+      [ "kind" .= ("BuildStarted" :: Text), "buildrVersion" .= b, "cabalVersion" .= c, "ghcVersion" .= g
+      , "profile" .= prof, "userFlags" .= flags ]
     PayloadPlanReady units -> object
       [ "kind" .= ("PlanReady" :: Text), "units" .= units ]
     PayloadGraphKnown u mods edges -> object
-      [ "kind" .= ("GraphKnown" :: Text), "unit" .= u, "modules" .= mods, "edges" .= edges ]
+      [ "kind" .= ("GraphKnown" :: Text), "unit" .= u, "modules" .= mods, "edges" .= edges
+      , "origin" .= ("source-scan" :: Text) ]   -- imports read from source files, not from GHC
     PayloadUnitStarted u -> object
       [ "kind" .= ("UnitStarted" :: Text), "unit" .= u ]
     PayloadUnitCompleted u code -> object
       [ "kind" .= ("UnitCompleted" :: Text), "unit" .= u, "exitCode" .= code ]
     PayloadUnitFailed u code logPath -> object
-      [ "kind" .= ("UnitFailed" :: Text), "unit" .= u, "exitCode" .= code, "log" .= logPath ]
+      [ "kind" .= ("UnitFailed" :: Text), "unit" .= u, "exitCode" .= code, "logPath" .= logPath ]
     PayloadUnitStopped u -> object
       [ "kind" .= ("UnitStopped" :: Text), "unit" .= u ]
     PayloadModuleStarted u m k n src obj reas -> object
       [ "kind" .= ("ModuleStarted" :: Text), "unit" .= u, "module" .= m, "k" .= k, "n" .= n
-      , "src" .= src, "obj" .= obj, "reason" .= reas ]
+      , "sourcePath" .= src, "obj" .= obj, "reason" .= reas ]
+        -- was "src", which collides with the envelope's "src" and was always lost
     PayloadModulePhase u m phase ms alloc -> object
       [ "kind" .= ("ModulePhase" :: Text), "unit" .= u, "module" .= m, "phase" .= phase
       , "ms" .= ms, "alloc" .= alloc ]
@@ -345,7 +365,7 @@ instance ToJSON EventPayload where
     PayloadModuleSkipped u m reas -> object
       [ "kind" .= ("ModuleSkipped" :: Text), "unit" .= u, "module" .= m, "reason" .= reas ]
     PayloadDiagnostic mu diag -> object
-      [ "kind" .= ("Diagnostic" :: Text), "unit" .= mu, "diag" .= diag ]
+      [ "kind" .= ("Diagnostic" :: Text), "unit" .= mu, "diagnostic" .= diag ]
     PayloadOpaque mu strm lines' cls -> object
       [ "kind" .= ("Opaque" :: Text), "unit" .= mu, "stream" .= strm, "lines" .= lines', "class" .= cls ]
     PayloadSlotsChanged busy total -> object
@@ -353,7 +373,7 @@ instance ToJSON EventPayload where
     PayloadLinking u tgt -> object
       [ "kind" .= ("Linking" :: Text), "unit" .= u, "target" .= tgt ]
     PayloadBuildDone outcome counts timeNs -> object
-      [ "kind" .= ("BuildDone" :: Text), "outcome" .= outcome, "counts" .= counts, "wallTimeNs" .= timeNs ]
+      [ "kind" .= ("BuildDone" :: Text), "outcome" .= outcome, "counts" .= counts, "wallNs" .= timeNs ]
 
 instance FromJSON EventPayload where
   parseJSON = withObject "EventPayload" $ \o -> do
@@ -362,14 +382,17 @@ instance FromJSON EventPayload where
       "BuildStarted"   -> PayloadBuildStarted <$> (o .: "buildr" <|> o .: "buildrVersion")
                                               <*> (o .: "cabal" <|> o .: "cabalVersion")
                                               <*> (o .: "ghc" <|> o .: "ghcVersion")
+                                              <*> (fromMaybe "" <$> o .:? "profile")
+                                              <*> (fromMaybe [] <$> o .:? "userFlags")
       "PlanReady"      -> PayloadPlanReady <$> o .: "units"
       "GraphKnown"     -> PayloadGraphKnown <$> o .: "unit" <*> o .: "modules" <*> o .: "edges"
       "UnitStarted"    -> PayloadUnitStarted <$> o .: "unit"
       "UnitCompleted"  -> PayloadUnitCompleted <$> o .: "unit" <*> o .: "exitCode"
-      "UnitFailed"     -> PayloadUnitFailed <$> o .: "unit" <*> o .: "exitCode" <*> o .:? "log"
+      "UnitFailed"     -> PayloadUnitFailed <$> o .: "unit" <*> o .: "exitCode" <*> (o .:? "logPath" >>= maybe (o .:? "log") (pure . Just))
       "UnitStopped"    -> PayloadUnitStopped <$> o .: "unit"
       "ModuleStarted"  -> PayloadModuleStarted <$> o .: "unit" <*> o .: "module" <*> o .: "k" <*> o .: "n"
-                            <*> (o .: "source" <|> o .: "sourcePath" <|> o .: "srcPath" <|> o .: "src")
+                            <*> (o .: "sourcePath" <|> o .: "source" <|> o .: "srcPath" <|> pure "")
+                            -- old traces: their "src" is the envelope source, not a file
                             <*> o .: "obj" <*> o .:? "reason"
       "ModulePhase"    -> PayloadModulePhase <$> o .: "unit" <*> o .: "module" <*> o .: "phase"
                             <*> o .: "ms" <*> o .: "alloc"
@@ -379,7 +402,7 @@ instance FromJSON EventPayload where
       "Opaque"         -> PayloadOpaque <$> o .:? "unit" <*> o .: "stream" <*> o .: "lines" <*> o .: "class"
       "SlotsChanged"   -> PayloadSlotsChanged <$> (o .: "busy" <|> o .: "busySlots") <*> (o .: "total" <|> o .: "totalSlots")
       "Linking"        -> PayloadLinking <$> o .: "unit" <*> o .: "target"
-      "BuildDone"      -> PayloadBuildDone <$> o .: "outcome" <*> o .: "counts" <*> (o .: "wallTimeNs" <|> o .: "wallNs")
+      "BuildDone"      -> PayloadBuildDone <$> o .: "outcome" <*> o .: "counts" <*> (o .: "wallNs" <|> o .: "wallTimeNs")
       other            -> fail ("Unrecognised event kind: " <> T.unpack other)
 
 -- | The canonical Event Protocol v1 envelope.

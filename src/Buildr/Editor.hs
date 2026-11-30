@@ -276,7 +276,7 @@ eventToEditorMessages ev = case eventPayload ev of
         params = LspPublishDiagnosticsParams uri [lspDiag]
     in [EditorPublishDiagnostics params]
 
-  PayloadBuildStarted bVer cVer gVer ->
+  PayloadBuildStarted bVer cVer gVer _ _ ->
     let title = "Haskell Build (" <> gVer <> ", Cabal " <> cVer <> ", buildr " <> bVer <> ")"
         prog = LspProgressBegin title True (Just 0)
     in [EditorProgress "buildr-build" prog]

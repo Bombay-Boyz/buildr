@@ -36,7 +36,7 @@ Every event line MUST be a single-line JSON object containing the following top-
 | Field | Type | Description |
 |---|---|---|
 | `v` | Integer | Protocol major version. Always `1` for this specification. |
-| `seq` | Integer | Monotonically increasing sequence number starting at 1. |
+| `seq` | Integer | Monotonically increasing sequence number starting at 1, assigned by the orchestrator in the order it writes the stream. (Producers such as `buildr-ghc` number events per IPC connection; that numbering is transport-level and is replaced when the event is written.) |
 | `t` | Integer | Monotonic timestamp in nanoseconds since build invocation. |
 | `src` | String | Source subsystem: `"cabal"`, `"ghc"`, `"plan"`, `"graph"`, `"history"`, `"buildr"`, or compiler name (e.g. `"clang"`). |
 | `valueKind` | String | Epistemic classification: `"observed"`, `"reported"`, `"derived"`, or `"estimate"`. |
@@ -128,11 +128,13 @@ Emitted when a compiler begins compiling an individual source module.
   "module": "Buildr.Model",
   "k": 1,
   "n": 12,
-  "src": "src/Buildr/Model.hs",
+  "sourcePath": "src/Buildr/Model.hs",
   "obj": "dist/Buildr/Model.o",
   "reason": null
 }
 ```
+
+`sourcePath` was named `src` in earlier drafts. That name collides with the envelope's `src` field, so the source path was lost; consumers should read `sourcePath`.
 
 ### 3.6 `ModulePhase`
 Emitted as compiler passes complete (e.g. Typecheck, Desugar, CoreOpt, CodeGen).
@@ -158,6 +160,8 @@ Emitted as compiler passes complete (e.g. Typecheck, Desugar, CoreOpt, CodeGen).
   "module": "Buildr.Model"
 }
 ```
+
+`ModuleSkipped` carries `unit`, `module` and `reason` (text reported by GHC).
 
 ### 3.8 `Diagnostic`
 Structured compiler warning or error.
@@ -202,6 +206,31 @@ Final event terminating the build stream.
   "wallNs": 5200000000
 }
 ```
+
+---
+
+### 3.10 `SlotsChanged`
+Concurrency slots in use and available (`-j`, `-jsem`), derived by the orchestrator.
+
+```json
+{ "v": 1, "seq": 3, "t": 2000000, "src": "buildr", "valueKind": "derived", "kind": "SlotsChanged", "busy": 2, "total": 8 }
+```
+
+### 3.11 `Linking`
+A unit's link step started.
+
+```json
+{ "v": 1, "seq": 40, "t": 4100000000, "src": "ghc", "valueKind": "observed", "kind": "Linking", "unit": "app-0.1.0.0-inplace-app", "target": "app" }
+```
+
+### 3.12 `Opaque`
+Output a producer could not classify, kept verbatim so no information is lost.
+
+```json
+{ "v": 1, "seq": 41, "t": 4200000000, "src": "cabal", "valueKind": "observed", "kind": "Opaque", "unit": null, "stream": "stderr", "lines": ["..."], "class": "unknown" }
+```
+
+`GraphKnown.origin` is `"source-scan"` when the module graph was read from import declarations in the source files.
 
 ---
 

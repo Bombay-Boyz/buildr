@@ -21,7 +21,8 @@ module Buildr.Cli.Build
   , runWatch
   ) where
 
-import Buildr.Cli.Args ( BuildOpts(BuildOpts), parseJobSlots )
+import Buildr.Cli.Args
+    ( buildrVersionString, parseJobSlots, BuildOpts(BuildOpts) )
 import Buildr.Cli.Toolchain
     ( HistoryCtx(hcOptLevel, hcProject, hcGhcVersion, hcCabalVersion),
       resolveCompanionBinary,
@@ -45,24 +46,6 @@ import Buildr.Compare
       summarizeBuild )
 import Buildr.Error ( describeError, BuildrError(BuildrIpcError) )
 import Buildr.Event
-    ( encodeEventLine,
-      mkEvent,
-      parseCabalLifecycleLine,
-      BuildCounts(BuildCounts),
-      BuildOutcome(BuildFailed, BuildSuccess),
-      DiagnosticPayload(diagSpan, diagMessage, diagHints),
-      ErrorStyle(ErrorClassic, ErrorFriendly),
-      Event(eventPayload),
-      EventPayload(PayloadDiagnostic, PayloadSlotsChanged,
-                   PayloadPlanReady, PayloadBuildDone, PayloadGraphKnown,
-                   PayloadModuleFinished),
-      EventSource(SrcCabal, SrcPlan, SrcBuildr, SrcGraph),
-      ModuleName(..),
-      PlanUnit(puStyle, puComponent, puId),
-      SourceSpan(spanFile),
-      UnitId(..),
-      UnitStyle(StyleLocal),
-      ValueKind(ValueObserved, ValueDerived, ValueReported) )
 import Buildr.Grammar ( ViewMode(..) )
 import Buildr.Graph ( discoverUnitGraph )
 import Buildr.Hinsight
@@ -154,7 +137,7 @@ import System.Process
                     create_group),
       StdStream(Inherit, CreatePipe) )
 import qualified Data.ByteString as BS ( appendFile, putStr )
-import qualified Data.ByteString.Char8 as BSC8 ( unpack )
+import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Text as T
@@ -195,8 +178,16 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           graphEvents <- if isJust upfront then discoverLocalUnitGraphs units else pure []
           let m1 = foldEvents m0 graphEvents
 
-          let logEvent ev = do
-                let enc = encodeEventLine ev   -- already newline-terminated
+          -- The single writer of the trace and JSON sink. Spec §2: `seq` is
+          -- monotonically increasing from 1 in the stream, so it is stamped
+          -- here, in write order (wrapper numbering is per-connection
+          -- transport detail, see Buildr.Ipc).
+          traceSeq <- newMVar (0 :: Int64)
+          let logEvent ev0 = modifyMVar_ traceSeq $ \n0 -> do
+                let n = n0 + 1
+                    -- spec §2: t is nanoseconds since build invocation
+                    ev = ev0 { eventSeq = n, eventTimestamp = max 0 (eventTimestamp ev0 - fromIntegral startNs) }
+                    enc = encodeEventLine ev   -- already newline-terminated
                 case recordFile of
                   Just path -> do
                     createDirectoryIfMissing True (takeDirectory path)
@@ -208,9 +199,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                     createDirectoryIfMissing True (takeDirectory path)
                     BS.appendFile path enc
                   Nothing   -> pure ()
+                pure n
 
-          when (isJust upfront) (logEvent planEvent)
-          mapM_ logEvent graphEvents
           modelVar <- newMVar m1
 
           -- Setup persistent history
@@ -225,6 +215,13 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
             Left ipcErr -> TIO.putStrLn (describeError (BuildrIpcError ipcErr)) >> exitFailure
             Right d     -> pure d
           hctx <- detectHistoryCtx cabalArgs
+          -- spec §3.1: every stream opens with BuildStarted (real versions)
+          startedNs <- getMonotonicTimeNSec
+          logEvent (mkEvent 0 (fromIntegral startedNs) SrcBuildr ValueObserved
+                      (PayloadBuildStarted (T.pack buildrVersionString) (hcCabalVersion hctx) (hcGhcVersion hctx)
+                         (hcOptLevel hctx) (map T.pack ([ "--keep-going" | keepGoing ] <> targets <> cabalArgs))))
+          when (isJust upfront) (logEvent planEvent)
+          mapM_ logEvent graphEvents
           -- The socket is per session; the ghc shim is per user and stable.
           -- Cabal records the -w path in its configuration, so a fresh path on
           -- every run made it reconfigure every local package every time.
@@ -251,7 +248,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
             Nothing -> pure ()
 
-          let handler = onIpcEvent hctx modelVar cacheVar recordFile jsonSink explainHoles
+          let handler = onIpcEvent hctx modelVar cacheVar logEvent explainHoles
           gate <- newPlanGate (isJust upfront)
           let gated = gatedEvent gate handler
               openWith us = openPlanGate gate handler $ do
@@ -605,8 +602,8 @@ lookupModule uid modName m =
                     _    -> Nothing
 
 -- | Event sink processing incoming wrapper messages over Unix domain socket.
-onIpcEvent :: HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> Maybe FilePath -> Maybe FilePath -> Bool -> Event -> IO ()
-onIpcEvent hctx modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev = do
+onIpcEvent :: HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
+onIpcEvent hctx modelVar cacheVar record explainHoles ev = do
   m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
   case eventPayload ev of
     PayloadModuleFinished uid modName ->
@@ -625,18 +622,7 @@ onIpcEvent hctx modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev = d
         mapM_ (\f -> TIO.putStrLn ("    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f)) fits
         hFlush stdout
     _ -> pure ()
-  let encoded = encodeEventLine ev
-  case maybeLogPath of
-    Just path -> do
-      createDirectoryIfMissing True (takeDirectory path)
-      BS.appendFile path encoded
-    Nothing   -> pure ()
-  case maybeJsonPath of
-    Just "-"  -> TIO.putStr (T.pack (BSC8.unpack encoded))
-    Just path -> do
-      createDirectoryIfMissing True (takeDirectory path)
-      BS.appendFile path encoded
-    Nothing   -> pure ()
+  record ev
 
 -- | Watch mode rebuilding targets continuously on change (§18).
 runWatch :: [String] -> IO ()

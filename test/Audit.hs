@@ -13,6 +13,12 @@ import Control.Exception (evaluate)
 import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
+import qualified Data.Text.Encoding as TE
+import qualified Data.Text.IO as TIO
+import Data.Maybe (mapMaybe)
 import Data.Int (Int64)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
@@ -649,6 +655,43 @@ runSmallDefectTests = do
   forM_ results $ \(n, b) -> unless b (putStrLn ("  " <> n <> " failed\n" <> T.unpack plain))
   pure (all snd results)
 
+-- | Every JSON example in docs/event-protocol-v1.md must decode, and buildr's
+-- re-encoding must use exactly the spec's field names (pending A1).
+runSpecExamplesTest :: IO Bool
+runSpecExamplesTest = do
+  doc <- TIO.readFile "docs/event-protocol-v1.md"
+  let blocks = [ b | (i, b) <- zip [0 :: Int ..] (T.splitOn "```" doc), odd i, "json\n" `T.isPrefixOf` b ]
+      candidates = [ T.strip l | b <- blocks, l <- jsonObjects (T.drop 5 b) ]
+      envelopeOnly c = case Aeson.decodeStrict (TE.encodeUtf8 c) :: Maybe Aeson.Value of
+        Just (Aeson.Object o) -> all (`elem` ["v", "seq", "t", "src", "valueKind", "kind"]) (map K.toText (KM.keys o))
+        _                     -> False
+      -- §2 shows the bare envelope, not a complete event
+      events = [ c | c <- candidates, "\"kind\"" `T.isInfixOf` c, "\"seq\"" `T.isInfixOf` c, not (envelopeOnly c) ]
+      check c = case (Aeson.decodeStrict (TE.encodeUtf8 c) :: Maybe Aeson.Value, decodeEventLine (TE.encodeUtf8 c)) of
+        (Just specV, Just ev') ->
+          let ours = Aeson.toJSON ev'
+              missing = keyPaths specV `Set.difference` keyPaths ours
+          in if Set.null missing then Nothing else Just (c, "buildr does not write: " <> show (Set.toList missing))
+        (_, Nothing) -> Just (c, "does not decode")
+        (Nothing, _) -> Just (c, "not valid JSON")
+      bad = mapMaybe check events
+  putStrLn ("  spec examples checked: " <> show (length events))
+  forM_ bad $ \(c, why) -> putStrLn ("  spec example " <> why <> "\n    " <> T.unpack (T.take 140 c))
+  pure (not (null events) && null bad)
+  where
+    -- a block holds either one pretty-printed object or one object per line
+    jsonObjects b = let ls = filter (not . T.null . T.strip) (T.lines b)
+                    in if all ("{" `T.isPrefixOf`) (map T.strip ls) then ls else [T.unwords ls]
+    keyPaths :: Aeson.Value -> Set.Set Text
+    keyPaths = go ""
+      where
+        go pre (Aeson.Object o) = Set.unions
+          [ Set.insert (pre <> K.toText k) (go (pre <> K.toText k <> ".") v) | (k, v) <- KM.toList o ]
+        go pre (Aeson.Array a) = case foldr (:) [] a of
+          (v : _) -> go pre v
+          []      -> Set.empty
+        go _ _ = Set.empty
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -670,6 +713,7 @@ runAuditTests = do
   rlv <- runLiveViewTests
   rpc <- runProtocolConformanceTests
   rsd <- runSmallDefectTests
+  rse <- runSpecExamplesTest
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -678,6 +722,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
