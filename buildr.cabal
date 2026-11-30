@@ -58,6 +58,11 @@ library
     exposed-modules:
         Buildr.Benchmark
         Buildr.Cli
+        Buildr.Cli.Args
+        Buildr.Cli.Build
+        Buildr.Cli.Toolchain
+        Buildr.Cli.Tui
+        Buildr.Cli.Watch
         Buildr.Config
         Buildr.Core
         Buildr.Editor

@@ -1,0 +1,112 @@
+-- |
+-- Module      : Buildr.Cli.Toolchain
+-- Description : Companion binaries and real toolchain identity.
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+--
+-- Locates buildr-ghc next to the running executable and asks ghc/cabal for
+-- their real versions; history keys never contain invented values.
+--
+-- Split out of "Buildr.Cli" by responsibility (audit R-10).
+module Buildr.Cli.Toolchain
+  ( resolveCompanionBinary
+  , HistoryCtx (..)
+  , detectHistoryCtx
+  , toolVersion
+  , optLevelFromArgs
+  ) where
+
+import Control.Exception ( IOException, try )
+import Data.Text ( Text )
+import System.Directory
+    ( canonicalizePath,
+      doesFileExist,
+      findExecutable,
+      getCurrentDirectory )
+import System.Environment ( getExecutablePath )
+import System.Exit ( ExitCode(ExitSuccess) )
+import System.FilePath ( (</>), takeDirectory )
+import System.Process ( readProcessWithExitCode )
+import qualified Data.ByteString.Char8 as BSC8 ()
+import qualified Data.Text as T ( pack )
+
+-- | Safely resolves the absolute canonical path to companion binaries (e.g. buildr-ghc, cabal-buildr).
+-- 1. Searches the directory containing the currently executing buildr binary.
+-- 2. Checks standard System PATH.
+-- 3. Recursively inspects parent dist-newstyle directories if in developer mode.
+resolveCompanionBinary :: String -> IO FilePath
+resolveCompanionBinary binaryName = do
+  currentExe <- getExecutablePath
+  exeDir <- canonicalizePath (takeDirectory currentExe)
+  let siblingPath = exeDir </> binaryName
+  siblingExists <- doesFileExist siblingPath
+  if siblingExists
+    then canonicalizePath siblingPath
+    else do
+      mPath <- findExecutable binaryName
+      case mPath of
+        Just p  -> canonicalizePath p
+        Nothing -> do
+          distCandidate <- findInDistNewstyle exeDir binaryName
+          case distCandidate of
+            Just p  -> canonicalizePath p
+            Nothing -> pure binaryName
+  where
+    findInDistNewstyle dir name = do
+      let parent = takeDirectory dir
+      if parent == dir
+        then pure Nothing
+        else do
+          let c1 = parent </> name </> name
+              c2 = parent </> name </> "build" </> name </> name
+              c3 = parent </> "x" </> name </> "build" </> name </> name
+          e1 <- doesFileExist c1
+          if e1
+            then pure (Just c1)
+            else do
+              e2 <- doesFileExist c2
+              if e2
+                then pure (Just c2)
+                else do
+                  e3 <- doesFileExist c3
+                  if e3
+                    then pure (Just c3)
+                    else findInDistNewstyle parent name
+
+-- | Real toolchain identity used to key timing history.
+data HistoryCtx = HistoryCtx
+  { hcProject      :: !FilePath
+  , hcGhcVersion   :: !Text
+  , hcCabalVersion :: !Text
+  , hcOptLevel     :: !Text   -- ^ from the user's own flags, else "cabal-default"
+  }
+
+-- | Asks the tools themselves; "unknown" if a tool cannot be queried.
+detectHistoryCtx :: [String] -> IO HistoryCtx
+detectHistoryCtx cabalArgs = do
+  pwd <- getCurrentDirectory
+  g <- toolVersion "ghc"
+  c <- toolVersion "cabal"
+  pure (HistoryCtx pwd g c (optLevelFromArgs cabalArgs))
+
+toolVersion :: String -> IO Text
+toolVersion tool = do
+  r <- try (readProcessWithExitCode tool ["--numeric-version"] "")
+  pure $ case r of
+    Right (ExitSuccess, out, _) | not (null (words out)) -> T.pack (head' (words out))
+    Right _ -> "unknown"
+    Left (_ :: IOException) -> "unknown"
+  where head' (w:_) = w
+        head' []    = "unknown"
+
+-- | The optimisation level the user asked for, if any; last flag wins.
+optLevelFromArgs :: [String] -> Text
+optLevelFromArgs = foldl' pick "cabal-default"
+  where
+    pick acc a
+      | a `elem` ["-O0", "--disable-optimization", "--disable-optimisation"] = "-O0"
+      | a `elem` ["-O", "-O1", "--enable-optimization", "--enable-optimisation"] = "-O1"
+      | a `elem` ["-O2", "--enable-optimization=2", "--enable-optimisation=2"] = "-O2"
+      | otherwise = acc
