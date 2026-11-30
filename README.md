@@ -177,13 +177,29 @@ The test suite runs these on every `cabal test`. Figures below are one run on th
 | **B4** Transparency | Real `ghc` invocations with and without buildr's flags | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
 | **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × 15 fps cap) | derived < 3 % | worst view (graph) p50 ≈ 0.49 ms ≈ 0.7 % derived |
 
-**Build overhead against plain `cabal build` is not measured by the test suite.** Measure it on a real project with:
+### Build overhead (real cabal builds, `scripts/bench-overhead.sh`)
+
+Measured 2026-11-30, GHC 9.10.1, cabal 3.12.1.0, Linux aarch64 (4 cores), 5 runs per cell, medians. Synthetic 40-module library with a dense import graph.
+
+| Scenario | plain `cabal build` | `buildr build` | Added |
+|---|---|---|---|
+| No-op (nothing changed) | 0.022 s | 0.050 s | +0.03 s |
+| One module edited | 0.31 s | 0.35 s | +0.04 s (12 %) |
+| Clean (`dist-newstyle` deleted) | 4.70 s | 5.86 s | +1.16 s (25 %) |
+
+Where the clean-build cost goes: about 0.9 s is the `cabal build --dry-run` buildr needs to know the plan before the build starts (skipped when `plan.json` is current), and about 6 % is GHC's own `-ddump-timings`, which is the source of every per-module phase time buildr shows. Switching between plain `cabal build` and `buildr build` makes cabal reconfigure once, because the compiler path differs. Re-run on your own project:
 
 ```bash
 scripts/bench-overhead.sh path/to/project 5
 ```
 
-which prints every raw sample, toolchain versions and the median overhead. No overhead percentage is published here until that has been run on representative projects.
+## Replay
+
+`buildr build --record trace.jsonl` writes the event stream; `buildr replay trace.jsonl` plays it back at its recorded timing in the live view. Keys: space pause, `n`/`p` step forward/back, `+`/`-` speed, `g`/`G` start/end, `q` quit. `--speed N`, `--paused` and `--final` (print only the end state; always used when output is not a terminal).
+
+## Comparison with the previous build
+
+After each build buildr prints what changed since the previous build of the same project: modules compiled versus up to date, new / resolved / unchanged warnings (matched by file, code and message, not line number), and wall-time and per-module changes. If the GHC version, cabal version or optimisation level differ it says the builds are not comparable, and why. Stored in `$XDG_CACHE_HOME/buildr/builds.json`.
 
 Run the complete invariant and benchmark suite:
 ```bash

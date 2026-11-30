@@ -12,6 +12,14 @@
 * R-09: exact, tiered unit resolution; ambiguous references are counted in `bmUnresolved`, never resolved by map order.
 * R-11: IPC frames bounded at 1 MiB without buffering; malformed / wrong-version frames counted and reported; socket moved to a private per-user, per-session directory.
 * Fix: `plan.json` parsing failed on cabal-install 3.12 units that nest `depends` under `components`.
+* Wrapper reported one fake module (`Unknown`) per GHC invocation and never parsed phase timings (they are on stdout, it read stderr). It now reads GHC's `[k of n] Compiling M` and per-module `-ddump-timings` lines, hides only its own dump (incl. multi-line Simplifier entries), and numbers events per connection; the server drops replayed/reordered frames (R-11).
+* History recorded every module as 100 ms / 1024 B with a hard-coded toolchain; it now records measured values and the real ghc/cabal versions.
+* Modules with compile errors are now `failed` (nothing set that state before); interrupted ones `not reached`. Live builds record a real `BuildDone`.
+* R-08: `UnitId` / `PackageName` / `ModuleName` newtypes (wire format unchanged). Found a store-log keyed by package name instead of unit id.
+* R-10: `Buildr.Cli` split into `Cli.Args`, `Cli.Toolchain`, `Cli.Tui`, `Cli.Watch`, `Cli.Build`, `Cli.Replay`.
+* Critical path was exponential (12 s on 40 modules, found by the overhead benchmark); now linear and uses only measured times (was a 1000 ms guess per unfinished module).
+* Stable per-user ghc shim path (cabal no longer reconfigures every run); dry-run skipped when `plan.json` is current.
+* New: time-aware `buildr replay` controls; previous-build comparison; CI for Linux and macOS (Windows non-blocking).
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

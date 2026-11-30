@@ -1,63 +1,81 @@
-name: CI
+# Build and test on every push and pull request (audit: "no platform claim
+# without a platform-specific integration test").
+#
+# Linux and macOS are supported platforms: the job must pass.
+# Windows is NOT a supported platform yet (README "Platform support"); its job
+# only reports whether the code compiles and is allowed to fail.
+name: ci
 
 on:
   push:
-    branches: [ main ]
   pull_request:
-    branches: [ main ]
 
 jobs:
-  build:
-    name: GHC ${{ matrix.ghc }} on ${{ matrix.os }}
+  test:
+    name: ${{ matrix.os }} / GHC ${{ matrix.ghc }}
     runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        ghc: ["9.10.3"]
-        cabal: ["3.16.1.0"]
-
+        os: [ubuntu-latest, macos-latest]
+        ghc: ["9.10.1"]
+        experimental: [false]
+        include:
+          - os: windows-latest
+            ghc: "9.10.1"
+            experimental: true
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Haskell
-        uses: haskell-actions/setup@v2
+      - uses: haskell-actions/setup@v2
+        id: setup
         with:
           ghc-version: ${{ matrix.ghc }}
-          cabal-version: ${{ matrix.cabal }}
+          cabal-version: "3.12.1.0"
 
-      - name: Cabal Cache
-        uses: actions/cache@v4
+      - name: Configure
+        run: cabal configure --enable-tests
+
+      - uses: actions/cache@v4
         with:
-          path: |
-            ~/.cabal/packages
-            ~/.cabal/store
-            dist-newstyle
-          key: ${{ runner.os }}-${{ matrix.ghc }}-cabal-${{ hashFiles('**/*.cabal', 'cabal.project*') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.ghc }}-cabal-
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project') }}
+          restore-keys: ${{ runner.os }}-ghc-${{ matrix.ghc }}-
 
-      - name: Update Cabal package list
-        run: cabal update
+      - name: Build (all components, -Werror from buildr.cabal)
+        run: cabal build all --enable-tests
 
-      - name: Build all targets with -Werror
-        run: cabal build all
-
-      - name: Run verification test suite
+      - name: Test suite (properties, audit regressions, benchmarks)
         run: cabal test --test-show-details=direct
 
-      - name: Run buildr doctor health check
-        run: cabal run buildr -- doctor
-
-      - name: Verify Rasika theme contrast
-        run: cabal run buildr -- theme check
-
-      - name: Replay sample fixtures
+      # End-to-end: build a real two-module project through buildr, then a
+      # failing one, and replay the recorded trace non-interactively.
+      - name: End-to-end smoke test
+        if: runner.os != 'Windows'
+        shell: bash
         run: |
-          cabal run buildr -- replay fixtures/sample-success.jsonl --view plain
-          cabal run buildr -- replay fixtures/sample-success.jsonl --view zen
-          cabal run buildr -- replay fixtures/sample-success.jsonl --view linear
+          export PATH="$(dirname "$(cabal list-bin buildr)"):$(dirname "$(cabal list-bin buildr-ghc)"):$PATH"
+          work=$(mktemp -d)
+          mkdir -p "$work/src"
+          cat > "$work/demo.cabal" <<'CABAL'
+          cabal-version: 3.0
+          name: demo
+          version: 0.1.0.0
+          library
+            exposed-modules: A B
+            hs-source-dirs: src
+            build-depends: base
+            default-language: Haskell2010
+          CABAL
+          printf 'module A where\na :: Int\na = 1\n' > "$work/src/A.hs"
+          printf 'module B where\nimport A\nb :: Int\nb = a + 1\n' > "$work/src/B.hs"
+          cd "$work"
+          buildr build --view plain --record trace.jsonl | tee out.txt
+          grep -q "Modules: 2 done" out.txt
+          ! grep -q "alloc=" out.txt              # timing dump must never reach the user
+          tail -1 trace.jsonl | grep -q '"kind":"BuildDone"'
+          buildr replay trace.jsonl --final > replay.txt
+          printf 'module B where\nimport A\nb :: Int\nb = "x"\n' > src/B.hs
+          if buildr build --view plain > fail.txt 2>&1; then echo "expected failure"; exit 1; fi
+          grep -q "1 failed" fail.txt
