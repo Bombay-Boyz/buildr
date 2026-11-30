@@ -197,7 +197,7 @@ runWideBoundaryTest = pure (truncateToCols 4 "漢漢漢" == "漢…" && truncate
 -- ---------------------------------------------------------------------------
 -- R-09 exact identity, R-08 lifecycle, R-07 strict fold
 
-pu :: Text -> Text -> PlanUnit
+pu :: UnitId -> PackageName -> PlanUnit
 pu uid pkg = PlanUnit uid pkg "1.0" "lib" StyleLocal [] Nothing
 
 ev :: Int64 -> EventPayload -> Event
@@ -261,7 +261,7 @@ runStrictFoldResidencyTest = do
   nRef <- newIORef (300000 :: Int)
   n <- readIORef nRef   -- runtime value: the event list is produced and consumed lazily, never retained whole
   let events = ev 0 (PayloadPlanReady [pu "u" "u"])
-             : [ ev (fromIntegral i) (PayloadModulePhase "u" ("M" <> T.pack (show (i `mod` 50))) "typecheck" (fromIntegral i) 1)
+             : [ ev (fromIntegral i) (PayloadModulePhase "u" (ModuleName ("M" <> T.pack (show (i `mod` 50)))) "typecheck" (fromIntegral i) 1)
                | i <- [1 .. n] ]
   m <- evaluate (foldEvents initialModel events)
   _ <- evaluate (Map.size (bmUnits m))
@@ -333,7 +333,7 @@ runFailedModuleTests = do
       plan = ev 0 (PayloadPlanReady [pu u "demo"])
       graph = ev 1 (PayloadGraphKnown u [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False, ModuleNode "C" "src/C.hs" False, ModuleNode "D" "src/D.hs" False]
                      [GraphEdge (Just "B") "A" False, GraphEdge (Just "C") "B" False])
-      started mn k = ev (10 + fromIntegral k) (PayloadModuleStarted u mn k 4 ("src/" <> T.unpack mn <> ".hs") "" Nothing)
+      started mn k = ev (10 + fromIntegral k) (PayloadModuleStarted u mn k 4 ("src/" <> T.unpack (unModuleName mn) <> ".hs") "" Nothing)
       diagB = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/B.hs" 4 5 4 11) ["Couldn't match"] [] Nothing
       warnD = DiagnosticPayload SeverityWarning Nothing (SourceSpan "src/D.hs" 1 1 1 2) ["unused"] [] Nothing
       evs = [ plan, graph, started "A" 1, ev 20 (PayloadModuleFinished u "A")

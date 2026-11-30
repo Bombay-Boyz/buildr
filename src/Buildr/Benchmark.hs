@@ -41,6 +41,9 @@ import Buildr.Event
   , DiagnosticSeverity (..)
   , EventPayload (..)
   , EventSource (..)
+  , ModuleName (..)
+  , PackageName (..)
+  , UnitId (..)
   , PlanUnit (..)
   , SourceSpan (..)
   , UnitStyle (..)
@@ -179,9 +182,9 @@ benchmarkB2BuildOverhead = do
       modCount = 500 :: Int
       events = concat
         [ [ mkEvent (fromIntegral i * 2) 0 SrcGhc ValueObserved
-              (PayloadModuleStarted "u1" ("Mod." <> T.pack (show i)) i modCount ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
+              (PayloadModuleStarted "u1" (ModuleName ("Mod." <> T.pack (show i))) i modCount ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
           , mkEvent (fromIntegral i * 2 + 1) 0 SrcGhc ValueReported
-              (PayloadModuleFinished "u1" ("Mod." <> T.pack (show i)))
+              (PayloadModuleFinished "u1" (ModuleName ("Mod." <> T.pack (show i))))
           ]
         | i <- [1 .. modCount]
         ]
@@ -296,15 +299,15 @@ benchmarkB8RedrawCost = do
   let unitCount = 20 :: Int
       modsPerUnit = 50 :: Int
       units =
-        [ PlanUnit ("u-" <> T.pack (show u)) ("pkg-" <> T.pack (show u)) "0.1.0" "lib" StyleLocal [] Nothing
+        [ PlanUnit (UnitId ("u-" <> T.pack (show u))) (PackageName ("pkg-" <> T.pack (show u))) "0.1.0" "lib" StyleLocal [] Nothing
         | u <- [1 .. unitCount]
         ]
       planEvent = mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady units)
       startEvents =
         [ mkEvent (fromIntegral (u * 1000 + m)) 0 SrcGhc ValueObserved
             (PayloadModuleStarted
-              ("u-" <> T.pack (show u))
-              ("Module." <> T.pack (show u) <> "." <> T.pack (show m))
+              (UnitId ("u-" <> T.pack (show u)))
+              (ModuleName ("Module." <> T.pack (show u) <> "." <> T.pack (show m)))
               m modsPerUnit
               ("src/Mod" <> show m <> ".hs")
               ("Mod" <> show m <> ".o")
@@ -325,7 +328,7 @@ benchmarkB8RedrawCost = do
     samples <- forM [1 .. frameIterations] $ \i -> do
       -- Vary the model per frame so GHC cannot share one result across iterations.
       let ev = mkEvent (fromIntegral (900000 + i)) 0 SrcGhc ValueReported
-                 (PayloadModuleFinished "u-1" ("Module.1." <> T.pack (show (1 + i `mod` modsPerUnit))))
+                 (PayloadModuleFinished "u-1" (ModuleName ("Module.1." <> T.pack (show (1 + i `mod` modsPerUnit)))))
       m <- evaluate (applyEvent model1000 ev)
       t0 <- getMonotonicTimeNSec
       _ <- forceText (render m)

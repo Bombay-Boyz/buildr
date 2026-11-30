@@ -66,6 +66,8 @@ import Buildr.Error
   )
 import Buildr.Event
   ( DiagnosticPayload (..)
+  , ModuleName (..)
+  , UnitId (..)
   , ErrorStyle (..)
   , Event (..)
   , EventPayload (..)
@@ -974,7 +976,7 @@ reportIpcStats h = do
 attachFailedStoreLogs :: BuildModel -> IO BuildModel
 attachFailedStoreLogs model = do
   let candidates =
-        [ (uiPackage u, path)
+        [ (uiId u, path)   -- unit id, the same key PayloadUnitFailed uses (was package name)
         | u <- Map.elems (bmUnits model)
         , case uiStatus u of
             UnitFailed _ (Just _) -> True
@@ -1075,7 +1077,7 @@ optLevelFromArgs = foldl' pick "cabal-default"
       | a `elem` ["-O2", "--enable-optimization=2", "--enable-optimisation=2"] = "-O2"
       | otherwise = acc
 
-lookupModule :: Text -> Text -> BuildModel -> Maybe ModuleStatus
+lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =
   let inUnit u = miStatus <$> Map.lookup modName (uiModules u)
   in case Map.lookup uid (bmUnits m) >>= inUnit of
@@ -1095,7 +1097,7 @@ onIpcEvent hctx modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev = d
       -- module is not in a Done state (no fabricated values).
       case lookupModule uid modName m' of
         Just (ModDone ms alloc) -> do
-          let key = HistoryKey (hcProject hctx) uid modName (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx)
+          let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx)
           modifyMVar_ cacheVar (\c -> pure (insertTiming key ms alloc c))
         _ -> pure ()
     PayloadDiagnostic _ diag | explainHoles -> do

@@ -42,6 +42,7 @@ import Buildr.Event
   , Event (..)
   , EventPayload (..)
   , SourceSpan (..)
+  , UnitId (..)
   )
 import Control.Applicative ((<|>))
 import qualified Data.Aeson as Aeson
@@ -281,7 +282,7 @@ eventToEditorMessages ev = case eventPayload ev of
     in [EditorProgress "buildr-build" prog]
 
   PayloadUnitCompleted uId code ->
-    let msg = "Completed unit: " <> uId <> " (exit " <> T.pack (show code) <> ")"
+    let msg = "Completed unit: " <> unUnitId uId <> " (exit " <> T.pack (show code) <> ")"
         prog = LspProgressReport Nothing (Just msg)
     in [EditorProgress "buildr-build" prog]
 

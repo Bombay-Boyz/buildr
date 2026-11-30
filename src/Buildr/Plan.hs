@@ -24,7 +24,7 @@ module Buildr.Plan
   ) where
 
 import Buildr.Error (PlanError (..))
-import Buildr.Event (PlanUnit (..), UnitStyle (..))
+import Buildr.Event (PackageName (..), PlanUnit (..), UnitId (..), UnitStyle (..))
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), withObject, eitherDecodeStrict)
 import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
@@ -97,12 +97,12 @@ translateUnit raw =
         Just comp -> comp
         Nothing   -> "lib"
   in PlanUnit
-       { puId            = rawUnitId raw
-       , puPackage       = rawUnitPkg raw
+       { puId            = UnitId (rawUnitId raw)
+       , puPackage       = PackageName (rawUnitPkg raw)
        , puVersion       = rawUnitVer raw
        , puComponent     = component
        , puStyle         = style
-       , puDependencies  = rawUnitDepends raw
+       , puDependencies  = map UnitId (rawUnitDepends raw)
        , puRebuildReason = Nothing
        }
 

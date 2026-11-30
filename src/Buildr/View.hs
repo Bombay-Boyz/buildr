@@ -70,7 +70,10 @@ import Buildr.Event
   ( BuildOutcome (..)
   , DiagnosticPayload (..)
   , DiagnosticSeverity (..)
+  , ModuleName (..)
+  , PackageName (..)
   , SourceSpan (..)
+  , UnitId (..)
   , formatDiagnostic
   )
 import Buildr.Grammar
@@ -305,10 +308,10 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
                     in paintRoleWithCaps caps theme RoleStateCompiling ("compiling (" <> pName <> ")")
                   ModSkipped reas -> paintRoleWithCaps caps theme RoleStateSkipped reas
                   ModFailed errs -> paintBoldWithCaps caps theme RoleStateFailed ("failed (" <> T.pack (show errs) <> " errors)")
-                  ModBlocked blk -> paintRoleWithCaps caps theme RoleStateBlocked ("blocked by " <> blk)
+                  ModBlocked blk -> paintRoleWithCaps caps theme RoleStateBlocked ("blocked by " <> unModuleName blk)
                   _ -> paintRoleWithCaps caps theme vRole (stateName vState)
                 cursor = if mSel == Just rIdx then paintBoldWithCaps caps theme RoleChromeAccent "▶ " else "  "
-                rowRaw = cursor <> "  " <> coloredGlyph <> " " <> paintRoleWithCaps caps theme RoleChromeText (miName m) <> " " <> modBar <> " " <> infoStr
+                rowRaw = cursor <> "  " <> coloredGlyph <> " " <> paintRoleWithCaps caps theme RoleChromeText (unModuleName (miName m)) <> " " <> modBar <> " " <> infoStr
                 rowText = truncateToCols cols rowRaw
             in (rowText : mAcc, rIdx + 1)
           (modRowsRev, nextIdx) = foldl renderMod ([], curIdx) (take 10 mods)
@@ -349,7 +352,7 @@ renderUnitSummaryWithWidthAndCaps caps theme barWidth cols u =
         UnitFailed c _    -> ("failed (" <> T.pack (show c) <> ")", RoleStateFailed)
         UnitStopped       -> ("stopped", RoleStateSkipped)
       coloredStatus = paintRoleWithCaps caps theme statusRole statusLabel
-      pkgName = paintBoldWithCaps caps theme RoleChromeTextStrong (uiPackage u)
+      pkgName = paintBoldWithCaps caps theme RoleChromeTextStrong (unPackageName (uiPackage u))
       raw = "  " <> pkgName <> " " <> bar <> " "
          <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods) <> " [" <> coloredStatus <> "]"
   in truncateToCols cols raw
@@ -479,9 +482,9 @@ renderPlainView model =
       renderUnitPlain u =
         let mods = Map.elems (uiModules u)
             modLines = map (\m -> "  " <> T.singleton (stateGlyph (statusToVisual (miStatus m)))
-                                    <> " " <> miName m <> " ("
+                                    <> " " <> unModuleName (miName m) <> " ("
                                     <> stateName (statusToVisual (miStatus m)) <> ")") mods
-        in "Unit " <> uiId u <> ":\n" <> T.unlines modLines
+        in "Unit " <> unUnitId (uiId u) <> ":\n" <> T.unlines modLines
       diags = bmDiagnostics model
       diagSection = if null diags
                       then ""
@@ -495,9 +498,9 @@ renderPlainViewCi model =
       renderUnitCi u =
         let mods = Map.elems (uiModules u)
             modLines = map (\m -> "  " <> T.singleton (stateGlyph (statusToVisual (miStatus m)))
-                                    <> " " <> miName m <> " ("
+                                    <> " " <> unModuleName (miName m) <> " ("
                                     <> stateName (statusToVisual (miStatus m)) <> ")") mods
-        in "::group::Unit " <> uiPackage u <> " (" <> uiId u <> ")\n"
+        in "::group::Unit " <> unPackageName (uiPackage u) <> " (" <> unUnitId (uiId u) <> ")\n"
              <> T.unlines modLines
              <> "::endgroup::\n"
       diags = bmDiagnostics model
@@ -547,7 +550,7 @@ computeHeaviestModule model =
             domPhase = if null phases
                          then "compile"
                          else fst (maximumBy (comparing (snd . snd)) phases)
-        in (miName m, totalAlloc, domPhase)
+        in (unModuleName (miName m), totalAlloc, domPhase)
   in if null doneMods
        then Nothing
        else Just (maximumBy (comparing (\(_, a, _) -> a)) (map extractAlloc doneMods))
@@ -556,7 +559,7 @@ computeHeaviestModule model =
 computeSlowestModule :: BuildModel -> Maybe (Text, Int64)
 computeSlowestModule model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
-      doneDurations = [ (miName m, d) | m <- allMods, ModDone d _ <- [miStatus m] ]
+      doneDurations = [ (unModuleName (miName m), d) | m <- allMods, ModDone d _ <- [miStatus m] ]
   in if null doneDurations
        then Nothing
        else Just (maximumBy (comparing snd) doneDurations)
@@ -592,11 +595,11 @@ computeWeightedCriticalPath model =
                           in (name : bestPath, w + bestWeight)
 
       roots = [ miName m | m <- allMods, null (miDependencies m) ]
-  in if null allMods
-       then ([], 0)
-       else if null roots
-              then (map miName (take 5 allMods), sum (map nodeWeight (take 5 allMods)))
-              else maximumBy (comparing snd) (map (\r -> longestWeightedFrom r []) roots)
+      (pathNames, pathWeight)
+        | null allMods = ([], 0)
+        | null roots   = (map miName (take 5 allMods), sum (map nodeWeight (take 5 allMods)))
+        | otherwise    = maximumBy (comparing snd) (map (\r -> longestWeightedFrom r []) roots)
+  in (map unModuleName pathNames, pathWeight)
 
 -- | Approximates the critical path (longest chain by module count and dependencies).
 computeCriticalPath :: BuildModel -> [Text]
@@ -682,13 +685,13 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
 
       nextStep = if failedCount > 0
                    then if not (null failedUnits)
-                          then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 failedUnits) <> " --keep-going' to rebuild failed targets."
+                          then "Next steps: Run 'buildr build " <> T.intercalate " " (map unUnitId (take 3 failedUnits)) <> " --keep-going' to rebuild failed targets."
                           else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
                    else "Build completed cleanly."
 
       storeLogSections =
         let formatStoreLog (pkg, (path, logLines)) =
-              let hdr = "--- Cabal Store Failure Log: " <> pkg <> " (" <> T.pack path <> ") [last " <> T.pack (show (length logLines)) <> " lines] ---"
+              let hdr = "--- Cabal Store Failure Log: " <> unUnitId pkg <> " (" <> T.pack path <> ") [last " <> T.pack (show (length logLines)) <> " lines] ---"
                   body = if null logLines
                            then "  See log file above for compilation failure details."
                            else T.unlines logLines

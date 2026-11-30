@@ -20,7 +20,7 @@ module Buildr.Graph
   , discoverUnitGraph
   ) where
 
-import Buildr.Event (GraphEdge (..), ModuleNode (..))
+import Buildr.Event (GraphEdge (..), ModuleName (..), ModuleNode (..))
 import Control.Exception (SomeException, try)
 import Data.List (isSuffixOf, sort)
 import Data.Map.Strict (Map)
@@ -75,13 +75,13 @@ parseImports content =
 --   * Total and deterministic.
 --   * If a module A depends on module B, B precedes A in the returned list.
 --   * Cycles (if any) are broken deterministically by sorting.
-kahnTopologicalSort :: [ModuleNode] -> [GraphEdge] -> [Text]
+kahnTopologicalSort :: [ModuleNode] -> [GraphEdge] -> [ModuleName]
 kahnTopologicalSort nodes edges =
   let allNames = sort (map mnName nodes)
       nodeSet = Set.fromList allNames
 
       -- Map: dependent module -> set of local dependencies it must wait on
-      depMap :: Map Text (Set Text)
+      depMap :: Map ModuleName (Set ModuleName)
       depMap =
         let initMap = Map.fromList [ (n, Set.empty) | n <- allNames ]
             insertEdge acc e = case geSource e of
@@ -92,7 +92,7 @@ kahnTopologicalSort nodes edges =
         in foldl insertEdge initMap edges
 
       -- Map: dependency module -> list of modules that depend on it
-      adjMap :: Map Text [Text]
+      adjMap :: Map ModuleName [ModuleName]
       adjMap =
         let initAdj = Map.fromList [ (n, []) | n <- allNames ]
             addAdj acc (depMod, deps) =
@@ -100,7 +100,7 @@ kahnTopologicalSort nodes edges =
         in foldl addAdj initAdj (Map.toList depMap)
 
       -- Initial in-degrees: count of dependencies each module waits on
-      inDegrees :: Map Text Int
+      inDegrees :: Map ModuleName Int
       inDegrees = Map.map Set.size depMap
 
       -- Nodes with zero in-degree (ready to compile immediately)
@@ -161,12 +161,12 @@ discoverUnitGraph sourceDir = do
       buildEdges (node, imps) =
         [ GraphEdge
             { geSource         = Just (mnName node)
-            , geTarget         = impName
+            , geTarget         = ModuleName impName
             , geIsSourceImport = isSrc
             }
         | (impName, isSrc) <- imps
-        , Set.member impName knownModuleNames
-        , impName /= mnName node
+        , Set.member (ModuleName impName) knownModuleNames
+        , ModuleName impName /= mnName node
         ]
       edges = concatMap buildEdges validNodesWithImports
   pure (nodes, edges)
@@ -181,7 +181,7 @@ discoverUnitGraph sourceDir = do
                 Nothing -> "Main"
               isBoot = ".hs-boot" `isSuffixOf` filePath
               node = ModuleNode
-                { mnName       = mName
+                { mnName       = ModuleName mName
                 , mnSourcePath = filePath
                 , mnIsBoot     = isBoot
                 }

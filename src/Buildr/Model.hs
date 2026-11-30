@@ -47,7 +47,7 @@ data ModuleStatus
   | ModDone !Int64 !Int64        -- ^ Duration in ms, allocation in bytes
   | ModSkipped !Text             -- ^ Reason reported by GHC
   | ModFailed !Int               -- ^ Error count
-  | ModBlocked !Text             -- ^ Blocker module name
+  | ModBlocked !ModuleName       -- ^ Blocker module name
   | ModNotReached
   deriving (Eq, Show)
 
@@ -62,20 +62,20 @@ data UnitStatus
 
 -- | State tracking record for an individual module.
 data ModuleInfo = ModuleInfo
-  { miName              :: !Text
-  , miUnit              :: !Text
+  { miName              :: !ModuleName
+  , miUnit              :: !UnitId
   , miStatus            :: !ModuleStatus
-  , miDependencies      :: !(Set Text)
+  , miDependencies      :: !(Set ModuleName)
   , miHasReportedFinish :: !Bool
   , miPhases            :: !(Map Text (Int64, Int64))
   } deriving (Eq, Show)
 
 -- | State tracking record for a Cabal unit.
 data UnitInfo = UnitInfo
-  { uiId           :: !Text
-  , uiPackage      :: !Text
+  { uiId           :: !UnitId
+  , uiPackage      :: !PackageName
   , uiStatus       :: !UnitStatus
-  , uiModules      :: !(Map Text ModuleInfo)
+  , uiModules      :: !(Map ModuleName ModuleInfo)
   } deriving (Eq, Show)
 
 -- | Build lifecycle. A single sum type replaces the former independent
@@ -88,13 +88,13 @@ data BuildLifecycle
 
 -- | The canonical pure build state model.
 data BuildModel = BuildModel
-  { bmUnits        :: !(Map Text UnitInfo)
+  { bmUnits        :: !(Map UnitId UnitInfo)
   , bmLifecycle    :: !BuildLifecycle
   , bmBusySlots    :: !Int
   , bmTotalSlots   :: !Int
   , bmDiagnostics  :: ![DiagnosticPayload]
-  , bmStoreLogs    :: !(Map Text (FilePath, [Text]))
-  , bmUnresolved   :: !(Map Text Int)
+  , bmStoreLogs    :: !(Map UnitId (FilePath, [Text]))
+  , bmUnresolved   :: !(Map UnitId Int)
     -- ^ Unit references that matched more than one unit and were therefore
     -- not applied, with occurrence counts (audit R-09: no silent first-match).
   } deriving (Eq, Show)
@@ -136,24 +136,24 @@ initialModel = BuildModel
 -- is ambiguous: nothing is updated and the reference is counted in
 -- 'bmUnresolved' so the ambiguity is observable rather than silently resolved
 -- to an arbitrary map-order winner. An unknown reference creates a new unit.
-updateUnitByPkgOrId :: Text -> (UnitInfo -> UnitInfo) -> BuildModel -> BuildModel
+updateUnitByPkgOrId :: UnitId -> (UnitInfo -> UnitInfo) -> BuildModel -> BuildModel
 updateUnitByPkgOrId target f model =
   case resolveUnitRef target (bmUnits model) of
     Resolved k u -> model { bmUnits = Map.insert k (f u) (bmUnits model) }
     Ambiguous    -> model { bmUnresolved = Map.insertWith (+) target 1 (bmUnresolved model) }
     Unknown      ->
-      let newUnit = UnitInfo target target UnitPlanned Map.empty
+      let newUnit = UnitInfo target (PackageName (unUnitId target)) UnitPlanned Map.empty
       in model { bmUnits = Map.insert target (f newUnit) (bmUnits model) }
 
-data UnitRef = Resolved !Text !UnitInfo | Ambiguous | Unknown
+data UnitRef = Resolved !UnitId !UnitInfo | Ambiguous | Unknown
 
-resolveUnitRef :: Text -> Map Text UnitInfo -> UnitRef
+resolveUnitRef :: UnitId -> Map UnitId UnitInfo -> UnitRef
 resolveUnitRef target units =
   case Map.lookup target units of
     Just u  -> Resolved target u
     Nothing -> firstTier
-      [ [ ku | ku@(_, u) <- Map.toList units, uiPackage u == target ]
-      , [ ku | ku@(k, _) <- Map.toList units, (target <> "-") `T.isPrefixOf` k ]
+      [ [ ku | ku@(_, u) <- Map.toList units, unPackageName (uiPackage u) == unUnitId target ]
+      , [ ku | ku@(k, _) <- Map.toList units, (unUnitId target <> "-") `T.isPrefixOf` unUnitId k ]
       ]
   where
     firstTier []            = Unknown
@@ -294,7 +294,7 @@ settleCompiling diags u = u { uiModules = Map.map settle (uiModules u) }
         in m { miStatus = if n > 0 then ModFailed n else ModNotReached }
       _ -> m
     errorsFor name =
-      let stem = T.unpack (T.replace "." "/" name)
+      let stem = T.unpack (T.replace "." "/" (unModuleName name))
           matches f = any (`isSuffixOfPath` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"]
       in length [ () | d <- diags, diagSeverity d == SeverityError, matches (spanFile (diagSpan d)) ]
     isSuffixOfPath suf f = f == suf || ('/' : suf) `isSuffixOfStr` f
@@ -313,7 +313,7 @@ recountBusySlots model =
   in model { bmBusySlots = compilingCount }
 
 -- | Propagates blocked and not-reached states for modules in a failed or stopped unit.
-deriveBlockedAndNotReached :: Text -> BuildModel -> BuildModel
+deriveBlockedAndNotReached :: UnitId -> BuildModel -> BuildModel
 deriveBlockedAndNotReached uid model =
   updateUnitByPkgOrId uid (\u ->
     let failedMods = Map.keysSet (Map.filter (\m -> case miStatus m of ModFailed _ -> True; _ -> False) (uiModules u))
@@ -337,7 +337,7 @@ foldEvents = foldl' applyEvent
 
 -- | Attaches captured Cabal store dependency failure log lines to the model (§16).
 -- Guarantees the log lines are capped at the last 20 lines.
-attachStoreLog :: Text -> FilePath -> [Text] -> BuildModel -> BuildModel
+attachStoreLog :: UnitId -> FilePath -> [Text] -> BuildModel -> BuildModel
 attachStoreLog uid path rawLines m =
   let capped = reverse (take 20 (reverse rawLines))
   in m { bmStoreLogs = Map.insert uid (path, capped) (bmStoreLogs m) }

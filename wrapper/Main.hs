@@ -25,6 +25,8 @@ import Buildr.Core
   , EventSource (..)
   , GhcStdoutLine (..)
   , IpcClient
+  , ModuleName (..)
+  , UnitId (..)
   , ValueKind (..)
   , closeIpcClient
   , formatDiagnostic
@@ -70,10 +72,10 @@ isQueryInvocation :: [String] -> Bool
 isQueryInvocation = any isQueryFlag
 
 -- | Extracts the unit identifier from GHC arguments (-this-unit-id).
-extractUnitId :: [String] -> Text
+extractUnitId :: [String] -> UnitId
 extractUnitId = \case
   [] -> "unknown-unit"
-  ("-this-unit-id" : uid : _) -> T.pack uid
+  ("-this-unit-id" : uid : _) -> UnitId (T.pack uid)
   (_ : rest) -> extractUnitId rest
 
 -- | Wraps GHC invocation transparently, sending IPC events if BUILDR_SOCKET is set.
@@ -110,22 +112,22 @@ runGhc args = do
 
 -- | Per-invocation module bookkeeping: started, and finished (reported).
 data Progress = Progress
-  { pgStarted  :: ![Text]           -- ^ in start order
-  , pgFinished :: !(Set.Set Text)
-  , pgByStem   :: !(Map.Map FilePath Text)
+  { pgStarted  :: ![ModuleName]     -- ^ in start order
+  , pgFinished :: !(Set.Set ModuleName)
+  , pgByStem   :: !(Map.Map FilePath ModuleName)
     -- ^ object-path stem -> module. GHC names some phases (WriteIface) by
     --   the interface /file/ (@…/A.hi@, @…/A.dyn_hi@) rather than the module.
   }
 
 -- | Resolves the bracketed name of a timing line to a module.
-resolveModule :: Progress -> Text -> Maybe Text
+resolveModule :: Progress -> Text -> Maybe ModuleName
 resolveModule p name
   | T.any (== '/') name || ".hi" `T.isSuffixOf` name || "_hi" `T.isSuffixOf` name =
       Map.lookup (dropExtension (T.unpack name)) (pgByStem p)
-  | otherwise = Just name
+  | otherwise = Just (ModuleName name)
 
 -- | Runs GHC with stdout and stderr piped, translating both into events.
-runGhcObserved :: IpcClient -> Text -> [String] -> [String] -> IO ExitCode
+runGhcObserved :: IpcClient -> UnitId -> [String] -> [String] -> IO ExitCode
 runGhcObserved client unitId userArgs extraFlags = do
   (_, Just hOut, Just hErr, ph) <- createProcess (proc "ghc" (userArgs <> extraFlags))
     { std_in  = Inherit

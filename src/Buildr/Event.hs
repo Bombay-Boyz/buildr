@@ -1,4 +1,6 @@
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DerivingStrategies #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
 -- |
 -- Module      : Buildr.Event
 -- Description : Event Protocol v1 specification, types, and JSON streaming codecs.
@@ -20,6 +22,10 @@ module Buildr.Event
   , EventPayload (..)
     -- * Domain Payload Structures
   , PlanUnit (..)
+    -- * Domain identifiers (audit R-08)
+  , UnitId (..)
+  , PackageName (..)
+  , ModuleName (..)
   , UnitStyle (..)
   , ModuleNode (..)
   , GraphEdge (..)
@@ -51,6 +57,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Foldable (toList)
 import Data.Int (Int64)
 import Data.Maybe (fromMaybe)
+import Data.String (IsString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -130,14 +137,33 @@ instance FromJSON UnitStyle where
     "store" -> pure StyleStore
     other   -> fail ("Unknown unit style: " <> T.unpack other)
 
+-- | A Cabal unit id, e.g. @demo-0.1.0.0-inplace@ (audit R-08).
+--
+-- The three identifier newtypes encode exactly like 'Text' on the wire, so
+-- the event protocol and recorded traces are unchanged; they exist so a
+-- package name can no longer be passed where a unit id or module is meant.
+newtype UnitId = UnitId { unUnitId :: Text }
+  deriving stock (Generic)
+  deriving newtype (Eq, Ord, Show, IsString, ToJSON, FromJSON, Aeson.ToJSONKey, Aeson.FromJSONKey, Semigroup)
+
+-- | A Cabal package name, e.g. @demo@.
+newtype PackageName = PackageName { unPackageName :: Text }
+  deriving stock (Generic)
+  deriving newtype (Eq, Ord, Show, IsString, ToJSON, FromJSON, Aeson.ToJSONKey, Aeson.FromJSONKey, Semigroup)
+
+-- | A Haskell module name, e.g. @Data.Map.Internal@.
+newtype ModuleName = ModuleName { unModuleName :: Text }
+  deriving stock (Generic)
+  deriving newtype (Eq, Ord, Show, IsString, ToJSON, FromJSON, Aeson.ToJSONKey, Aeson.FromJSONKey, Semigroup)
+
 -- | A unit planned by Cabal in plan.json.
 data PlanUnit = PlanUnit
-  { puId            :: !Text
-  , puPackage       :: !Text
+  { puId            :: !UnitId
+  , puPackage       :: !PackageName
   , puVersion       :: !Text
   , puComponent     :: !Text
   , puStyle         :: !UnitStyle
-  , puDependencies  :: ![Text]
+  , puDependencies  :: ![UnitId]
   , puRebuildReason :: !(Maybe Text)
   } deriving (Eq, Show, Generic)
 
@@ -146,7 +172,7 @@ instance FromJSON PlanUnit
 
 -- | A module within a unit's dependency graph.
 data ModuleNode = ModuleNode
-  { mnName       :: !Text
+  { mnName       :: !ModuleName
   , mnSourcePath :: !FilePath
   , mnIsBoot     :: !Bool
   } deriving (Eq, Show, Generic)
@@ -156,8 +182,8 @@ instance FromJSON ModuleNode
 
 -- | A directed edge in the module dependency graph.
 data GraphEdge = GraphEdge
-  { geSource         :: !(Maybe Text)
-  , geTarget         :: !Text
+  { geSource         :: !(Maybe ModuleName)
+  , geTarget         :: !ModuleName
   , geIsSourceImport :: !Bool
   } deriving (Eq, Show, Generic)
 
@@ -255,16 +281,16 @@ instance FromJSON BuildCounts where
 data EventPayload
   = PayloadBuildStarted !Text !Text !Text
   | PayloadPlanReady ![PlanUnit]
-  | PayloadGraphKnown !Text ![ModuleNode] ![GraphEdge]
-  | PayloadUnitStarted !Text
-  | PayloadUnitCompleted !Text !Int
-  | PayloadUnitFailed !Text !Int !(Maybe FilePath)
-  | PayloadUnitStopped !Text
-  | PayloadModuleStarted !Text !Text !Int !Int !FilePath !FilePath !(Maybe Text)
-  | PayloadModulePhase !Text !Text !Text !Int64 !Int64
-  | PayloadModuleFinished !Text !Text
-  | PayloadModuleSkipped !Text !Text !Text
-  | PayloadDiagnostic !(Maybe Text) !DiagnosticPayload
+  | PayloadGraphKnown !UnitId ![ModuleNode] ![GraphEdge]
+  | PayloadUnitStarted !UnitId
+  | PayloadUnitCompleted !UnitId !Int
+  | PayloadUnitFailed !UnitId !Int !(Maybe FilePath)
+  | PayloadUnitStopped !UnitId
+  | PayloadModuleStarted !UnitId !ModuleName !Int !Int !FilePath !FilePath !(Maybe Text)
+  | PayloadModulePhase !UnitId !ModuleName !Text !Int64 !Int64
+  | PayloadModuleFinished !UnitId !ModuleName
+  | PayloadModuleSkipped !UnitId !ModuleName !Text
+  | PayloadDiagnostic !(Maybe UnitId) !DiagnosticPayload
   | PayloadOpaque !(Maybe Text) !Text ![Text] !Text
   | PayloadSlotsChanged !Int !Int
   | PayloadLinking !Text !Text
@@ -420,7 +446,7 @@ parseTimingLine line =
 
 -- | Classification of one line of GHC @--make@ stdout as seen by the wrapper.
 data GhcStdoutLine
-  = GhcCompiling !Int !Int !Text !FilePath !FilePath !(Maybe Text)
+  = GhcCompiling !Int !Int !ModuleName !FilePath !FilePath !(Maybe Text)
     -- ^ @[k of n] Compiling M ( src, obj[, dyn_obj] ) [reason]@
   | GhcTiming !(Maybe Text) !Text !Int64 !Int64
     -- ^ @-ddump-timings@ result: module (when GHC names one), phase, ms, alloc bytes
@@ -467,9 +493,9 @@ parseGhcStdoutLine raw
                    in if T.null r0 then Nothing else Just (T.dropAround (`elem` ['[', ']']) r0)
       if T.null modName || T.any (== ' ') modName then Nothing else
         case parts of
-          (src : obj : _) -> Just (GhcCompiling k n modName (T.unpack src) (T.unpack obj) reason)
-          [src]           -> Just (GhcCompiling k n modName (T.unpack src) "" reason)
-          []              -> Just (GhcCompiling k n modName "" "" reason)
+          (src : obj : _) -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) (T.unpack obj) reason)
+          [src]           -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) "" reason)
+          []              -> Just (GhcCompiling k n (ModuleName modName) "" "" reason)
 
 -- | Purely parses Cabal stdout lifecycle lines to detect unit progress (§22 G5).
 parseCabalLifecycleLine :: Text -> Maybe EventPayload
@@ -501,7 +527,9 @@ parseCabalLifecycleLine rawLine =
          Just (PayloadUnitFailed (cleanPkg pkg) 1 (extractLogPath rest))
        _ -> Nothing
   where
-    cleanPkg p = T.dropWhileEnd (== '.') (T.takeWhile (/= '(') p)
+    -- Cabal prints a package-version (`demo-0.1.0.0`), a unit reference the
+    -- model resolves to a unit id (see 'Buildr.Model.updateUnitByPkgOrId').
+    cleanPkg p = UnitId (T.dropWhileEnd (== '.') (T.takeWhile (/= '(') p))
     extractLogPath tokens =
       case dropWhile (/= "See") tokens of
         ("See" : path : _) ->
