@@ -29,7 +29,8 @@ import Buildr.Core
   , UnitId (..)
   , ValueKind (..)
   , closeIpcClient
-  , formatDiagnostic
+  , ErrorStyle (..)
+  , formatDiagnosticWithStyle
   , mkEvent
   , openIpcClient
   , parseGhcDiagnosticJson
@@ -102,8 +103,10 @@ main = do
             -- buildr is not listening: behave exactly like plain ghc.
             Left _ -> runGhc args
             Right client -> do
+              styleEnv <- lookupEnv "BUILDR_ERROR_STYLE"
+              let style = if styleEnv == Just "friendly" then ErrorFriendly else ErrorClassic
               code <- bracket (pure client) closeIpcClient $ \c ->
-                runGhcObserved c (extractUnitId args) args extraFlags
+                runGhcObserved c style (extractUnitId args) args extraFlags
               exitWith code
 
 -- | Executes real GHC directly.
@@ -130,8 +133,8 @@ resolveModule p name
   | otherwise = Just (ModuleName name)
 
 -- | Runs GHC with stdout and stderr piped, translating both into events.
-runGhcObserved :: IpcClient -> UnitId -> [String] -> [String] -> IO ExitCode
-runGhcObserved client unitId userArgs extraFlags = do
+runGhcObserved :: IpcClient -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
+runGhcObserved client style unitId userArgs extraFlags = do
   (_, Just hOut, Just hErr, ph) <- createProcess (proc "ghc" (userArgs <> extraFlags))
     { std_in  = Inherit
     , std_out = CreatePipe
@@ -220,7 +223,7 @@ runGhcObserved client unitId userArgs extraFlags = do
         case parseGhcDiagnosticJson line of
           Just diag -> do
             emit ValueReported (PayloadDiagnostic (Just unitId) diag)
-            TIO.hPutStr stderr (formatDiagnostic diag)
+            TIO.hPutStr stderr (formatDiagnosticWithStyle style diag)
           Nothing
             | ownDump && isDumpNoise line -> pure ()
             | otherwise -> TIO.hPutStrLn stderr line

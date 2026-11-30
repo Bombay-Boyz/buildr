@@ -43,8 +43,7 @@ import Buildr.Compare
       renderComparison,
       savePreviousSummary,
       summarizeBuild )
-import Buildr.Error
-    ( describeError, BuildrError(BuildrIpcError, BuildrPlanError) )
+import Buildr.Error ( describeError, BuildrError(BuildrIpcError) )
 import Buildr.Event
     ( encodeEventLine,
       mkEvent,
@@ -52,7 +51,7 @@ import Buildr.Event
       BuildCounts(BuildCounts),
       BuildOutcome(BuildFailed, BuildSuccess),
       DiagnosticPayload(diagSpan, diagMessage, diagHints),
-      ErrorStyle(ErrorClassic),
+      ErrorStyle(..),
       Event(eventPayload),
       EventPayload(PayloadDiagnostic, PayloadSlotsChanged,
                    PayloadPlanReady, PayloadBuildDone, PayloadGraphKnown,
@@ -108,22 +107,17 @@ import Buildr.Terminal
 import Buildr.Theme ( getThemeByName, rasikaTheme )
 import Buildr.View ( renderSummaryBlockWithCaps )
 import Control.Concurrent
-    ( killThread,
-      MVar,
-      threadDelay,
-      forkIO,
-      getNumCapabilities,
-      modifyMVar,
-      modifyMVar_,
-      newMVar,
-      readMVar )
-import Control.Concurrent.Async ( async, wait )
+    ( killThread, threadDelay, forkIO, getNumCapabilities )
+import Control.Concurrent.Async ( async, cancel, wait )
+import Control.Concurrent.MVar
+    ( MVar, modifyMVar, modifyMVar_, newMVar, readMVar )
 import Control.Exception
     ( SomeException, IOException, bracket, handle, try, catch )
-import Control.Monad ( when, filterM, foldM, unless )
+import Control.Monad ( when, forM_, filterM, foldM, unless )
 import Data.Int ( Int64 )
-import Data.Maybe ( fromMaybe )
+import Data.Maybe ( fromMaybe, isJust )
 import Data.Text ( Text )
+import Data.Time ( UTCTime )
 import GHC.Clock ( getMonotonicTimeNSec )
 import System.Directory
     ( canonicalizePath,
@@ -153,7 +147,6 @@ import System.IO
 import System.Process
     ( createProcess,
       proc,
-      readProcessWithExitCode,
       waitForProcess,
       CreateProcess(use_process_jobs, env, std_in, std_out, std_err,
                     create_group),
@@ -175,29 +168,17 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
         Just tName -> fromMaybe rasikaTheme (getThemeByName (T.pack tName))
         Nothing    -> rasikaTheme
 
-  -- 1. Discover build plan with cabal build --dry-run, unless plan.json is
-  --    provably current (no extra cabal flags, and newer than every .cabal /
-  --    cabal.project* file here). Saves ~0.3-0.9 s per run.
+  -- 1. The build plan. If plan.json is provably current (no extra cabal
+  --    flags, newer than every .cabal / cabal.project* file) it is read now.
+  --    Otherwise there is no separate `cabal build --dry-run` any more: cabal
+  --    build itself writes plan.json before compiling (measured: 1.0 s vs
+  --    first module at 1.3 s on a clean tree), and events are held until it
+  --    appears (see 'PlanGate'). This removed ~0.9 s from clean builds.
   fresh <- if null cabalArgs then planIsFresh defaultPlanPath else pure False
-  (dryCode, dryErr) <-
-    if fresh
-      then pure (ExitSuccess, "")
-      else do
-        putStrLn "Discovering Cabal build plan..."
-        let dryRunArgs = ["build", "--dry-run"] <> targets <> cabalArgs
-        (c, _, e) <- readProcessWithExitCode "cabal" dryRunArgs ""
-        pure (c, e)
-  if dryCode /= ExitSuccess
-    then do
-      TIO.putStrLn ("Failed to discover plan: " <> T.pack dryErr)
-      exitFailure
-    else do
-      planResult <- loadPlanJson defaultPlanPath
-      case planResult of
-        Left err -> do
-          TIO.putStrLn (describeError (BuildrPlanError err))
-          exitFailure
-        Right units -> do
+  planBefore <- planModTime defaultPlanPath
+  upfront <- if fresh then either (const Nothing) Just <$> loadPlanJson defaultPlanPath else pure Nothing
+  let units = fromMaybe [] upfront
+  do
           capsCount <- getNumCapabilities
           planNs <- getMonotonicTimeNSec
           -- Real timestamps on the same monotonic clock as every later event,
@@ -206,10 +187,10 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               detectedSlots = fromMaybe (max 1 capsCount) (parseJobSlots (cabalArgs <> targets))
               slotsEvent = mkEvent 1 planT SrcBuildr ValueDerived (PayloadSlotsChanged 0 detectedSlots)
               planEvent = mkEvent 1 planT SrcPlan ValueReported (PayloadPlanReady units)
-              m0 = foldEvents initialModel [planEvent, slotsEvent]
+              m0 = foldEvents initialModel ([ planEvent | isJust upfront ] <> [slotsEvent])
 
           -- Discover upfront module dependency graph for local units (§8.2, §10, §14)
-          graphEvents <- discoverLocalUnitGraphs units
+          graphEvents <- if isJust upfront then discoverLocalUnitGraphs units else pure []
           let m1 = foldEvents m0 graphEvents
 
           let logEvent ev = do
@@ -226,7 +207,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                     BS.appendFile path enc
                   Nothing   -> pure ()
 
-          logEvent planEvent
+          when (isJust upfront) (logEvent planEvent)
           mapM_ logEvent graphEvents
           modelVar <- newMVar m1
 
@@ -268,7 +249,23 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
             Nothing -> pure ()
 
-          bracket (startIpcServer sockPath (onIpcEvent hctx modelVar cacheVar recordFile jsonSink explainHoles)) cleanupServer $ \case
+          let handler = onIpcEvent hctx modelVar cacheVar recordFile jsonSink explainHoles
+          gate <- newPlanGate (isJust upfront)
+          let gated = gatedEvent gate handler
+              openWith us = openPlanGate gate handler $ do
+                planNow <- getMonotonicTimeNSec
+                let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
+                ges <- discoverLocalUnitGraphs us
+                forM_ (pe : ges) $ \e -> modifyMVar_ modelVar (pure . (`applyEvent` e)) >> logEvent e
+              startPlanLoader = if isJust upfront then pure Nothing
+                                else Just <$> async (deferredPlanLoader planBefore openWith)
+              finalizePlan mLoader = do
+                mapM_ cancel mLoader
+                stillClosed <- planGateClosed gate
+                when stillClosed $ do
+                  r <- loadPlanJson defaultPlanPath
+                  openWith (either (const []) id r)
+          bracket (startIpcServer sockPath gated) cleanupServer $ \case
             Left ipcErr -> do
               TIO.putStrLn (describeError (BuildrIpcError ipcErr))
               exitFailure
@@ -302,7 +299,11 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
 
                     -- 4. Invoke cabal build passing wrapper and BUILDR_SOCKET
                     curEnv <- getEnvironment
-                    let buildrEnv = ("BUILDR_SOCKET", sockPath) : curEnv
+                    -- --errors reaches the wrapper, which formats GHC's diagnostics
+                    -- (previously parsed but never used)
+                    let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
+                        buildrEnv = ("BUILDR_SOCKET", sockPath) : ("BUILDR_ERROR_STYLE", styleName)
+                                    : filter ((/= "BUILDR_ERROR_STYLE") . fst) curEnv
                         cabalArgsAll = [ "build", "-w", ghcLink ]
                                     <> [ "--keep-going" | keepGoing ]
                                     <> targets
@@ -329,12 +330,14 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                     bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
                       (_, Just hOut, mErr, ph) -> do
                         errWorker <- async (mapM_ (forwardStderr console) mErr)
-                        cabalWorker <- async (readCabalStdout hctx hOut modelVar cacheVar recordFile jsonSink explainHoles viewMode errStyle)
+                        loader <- startPlanLoader
+                        cabalWorker <- async (readCabalStdout gated hOut viewMode)
                         let onAbort = renderCancellation ph
                         code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
                           onAbort
                           exitWith (ExitFailure 130)
                         wait cabalWorker
+                        finalizePlan loader
                         endNs <- getMonotonicTimeNSec
 
                         stopIpcServer serverHandle
@@ -355,10 +358,12 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         exitWith code
                       (_, Nothing, mErr, ph) -> do
                         errWorker <- async (mapM_ (forwardStderr console) mErr)
+                        loader <- startPlanLoader
                         let onAbort = renderCancellation ph
                         code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
                           onAbort
                           exitWith (ExitFailure 130)
+                        finalizePlan loader
                         endNs <- getMonotonicTimeNSec
 
                         stopIpcServer serverHandle
@@ -447,6 +452,56 @@ forwardStderr console h = do
     consolePrintAbove console line
     forwardStderr console h
 
+-- | Holds events until the build plan is known, so no event is ever matched
+-- against units that do not exist yet. @Nothing@ = open; @Just q@ = closed
+-- with held events (newest first).
+newtype PlanGate = PlanGate (MVar (Maybe [Event]))
+
+newPlanGate :: Bool -> IO PlanGate
+newPlanGate open = PlanGate <$> newMVar (if open then Nothing else Just [])
+
+planGateClosed :: PlanGate -> IO Bool
+planGateClosed (PlanGate v) = isJust <$> readMVar v
+
+-- | Delivers an event now if the gate is open, otherwise holds it.
+gatedEvent :: PlanGate -> (Event -> IO ()) -> Event -> IO ()
+gatedEvent (PlanGate v) handler ev = modifyMVar_ v $ \case
+  Nothing -> handler ev >> pure Nothing
+  Just q  -> pure (Just (ev : q))
+
+-- | Runs @applyPlan@, then delivers every held event in arrival order, then
+-- opens the gate. Idempotent: a second call does nothing.
+openPlanGate :: PlanGate -> (Event -> IO ()) -> IO () -> IO ()
+openPlanGate (PlanGate v) handler applyPlan = modifyMVar_ v $ \case
+  Nothing -> pure Nothing
+  Just q  -> applyPlan >> mapM_ handler (reverse q) >> pure Nothing
+
+-- | Waits for the running @cabal build@ to write a new plan.json (newer than
+-- @before@) that parses, then opens the gate with it. If no new plan appears
+-- within 1.5 s the existing one is used: cabal does not rewrite an unchanged
+-- plan. Cancelled by the caller when cabal exits.
+deferredPlanLoader :: Maybe UTCTime -> ([PlanUnit] -> IO ()) -> IO ()
+deferredPlanLoader before open = go (0 :: Int)
+  where
+    go n = do
+      t <- planModTime defaultPlanPath
+      let newer = case (t, before) of
+            (Just a, Just b) -> a > b
+            (Just _, Nothing) -> True
+            _ -> False
+      if newer || (n >= 50 && isJust t)
+        then do
+          r <- loadPlanJson defaultPlanPath
+          case r of
+            Right us -> open us
+            Left _   -> threadDelay 30000 >> go (n + 1)   -- still being written
+        else threadDelay 30000 >> go (n + 1)
+
+planModTime :: FilePath -> IO (Maybe UTCTime)
+planModTime p = do
+  e <- doesFileExist p
+  if e then either (\(_ :: IOException) -> Nothing) Just <$> try (getModificationTime p) else pure Nothing
+
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()
 reportIpcStats h = do
@@ -510,8 +565,8 @@ discoverLocalUnitGraphs units = do
         [] -> pure []
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
-readCabalStdout :: HistoryCtx -> Handle -> MVar BuildModel -> MVar HistoryCache -> Maybe FilePath -> Maybe FilePath -> Bool -> ViewMode -> ErrorStyle -> IO ()
-readCabalStdout hctx hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles viewMode errStyle = do
+readCabalStdout :: (Event -> IO ()) -> Handle -> ViewMode -> IO ()
+readCabalStdout handler hOut viewMode = do
   eof <- hIsEOF hOut
   unless eof $ do
     line <- TIO.hGetLine hOut
@@ -522,9 +577,9 @@ readCabalStdout hctx hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHo
       Just payload -> do
         nowNs <- getMonotonicTimeNSec
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
-        onIpcEvent hctx modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev
+        handler ev
       Nothing -> pure ()
-    readCabalStdout hctx hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles viewMode errStyle
+    readCabalStdout handler hOut viewMode
 
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =

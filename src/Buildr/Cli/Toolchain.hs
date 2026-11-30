@@ -18,6 +18,7 @@ module Buildr.Cli.Toolchain
   , optLevelFromArgs
   ) where
 
+import Control.Concurrent.Async ( concurrently )
 import Control.Exception ( IOException, try )
 import Data.Text ( Text )
 import System.Directory
@@ -87,8 +88,8 @@ data HistoryCtx = HistoryCtx
 detectHistoryCtx :: [String] -> IO HistoryCtx
 detectHistoryCtx cabalArgs = do
   pwd <- getCurrentDirectory
-  g <- toolVersion "ghc"
-  c <- toolVersion "cabal"
+  -- both tools are asked at once; this sits on the critical path of every build
+  (g, c) <- concurrently (toolVersion "ghc") (toolVersion "cabal")
   pure (HistoryCtx pwd g c (optLevelFromArgs cabalArgs))
 
 toolVersion :: String -> IO Text
