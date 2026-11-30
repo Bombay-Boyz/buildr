@@ -73,6 +73,7 @@ import Buildr.Cli.Args
       formatCliVersion,
       safeFirstLine )
 import Buildr.Cli.Build ( runBuild, runWatch )
+import Buildr.Cli.Replay ( runTimedReplay )
 import Buildr.Cli.Toolchain ( resolveCompanionBinary )
 import Buildr.Cli.Tui
     ( KeyEvent(..), TuiState(..), defaultTuiState, handleTuiKey )
@@ -87,7 +88,6 @@ import Buildr.Config
       resolveEffectiveConfig )
 import Buildr.Error ( describeConfigError )
 import Buildr.Event ( decodeEventLine )
-import Buildr.Grammar ( ViewMode(..) )
 import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
 import Buildr.History
     ( computeMedianAbsoluteError,
@@ -131,7 +131,7 @@ import System.Environment ( getEnvironment )
 import System.Exit
     ( ExitCode(..), exitFailure, exitSuccess, exitWith )
 import System.FilePath ( (</>) )
-import System.IO ( stderr )
+import System.IO ( hIsTerminalDevice, stderr, stdin, stdout )
 import System.Process
     ( CreateProcess(..),
       StdStream(..),
@@ -194,7 +194,7 @@ executeCabalQuery qtype args = do
 runCommand :: Command -> IO ()
 runCommand = \case
   CmdDoctor -> runDoctor
-  CmdReplay (ReplayOpts filePath viewMode mTheme) -> runReplay filePath viewMode mTheme
+  CmdReplay opts -> runReplay opts
   CmdBuild cliOpts -> do
     let cliConfig = BuildConfig
           { cfgViewMode     = cboViewMode cliOpts
@@ -298,8 +298,8 @@ runDoctor = do
       in fromMaybe 0 (readMaybe digits :: Maybe Int)
 
 -- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
-runReplay :: FilePath -> ViewMode -> Maybe String -> IO ()
-runReplay filePath viewMode cliTheme = do
+runReplay :: ReplayOpts -> IO ()
+runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
       events = mapMaybe decodeEventLine rawLines
@@ -324,8 +324,13 @@ runReplay filePath viewMode cliTheme = do
 
       dims <- getTerminalDimensions
       caps <- detectTerminalCaps
-      let finalModel = foldEvents initialModel events
-      TIO.putStr (renderViewWithDimsAndCaps caps theme dims (effectiveViewMode viewMode dims) Nothing finalModel)
+      outTty <- hIsTerminalDevice stdout
+      inTty <- hIsTerminalDevice stdin
+      if finalOnly || not outTty || not inTty
+        then do
+          let finalModel = foldEvents initialModel events
+          TIO.putStr (renderViewWithDimsAndCaps caps theme dims (effectiveViewMode viewMode dims) Nothing finalModel)
+        else runTimedReplay caps theme viewMode speed startPaused events
       exitSuccess
 
 -- | Why mode showing rebuild reasons and interface diffs (§14, §18).

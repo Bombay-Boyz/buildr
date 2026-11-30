@@ -94,7 +94,15 @@ defaultCliBuildOpts = CliBuildOpts
 
 newtype WatchOpts = WatchOpts [String] deriving (Eq, Show)
 data WhyOpts = WhyOpts !String !(Maybe String) deriving (Eq, Show)
-data ReplayOpts = ReplayOpts !FilePath !ViewMode !(Maybe String) deriving (Eq, Show)
+-- | @replay FILE [--view V] [--theme T] [--speed N] [--paused] [--final]@.
+data ReplayOpts = ReplayOpts
+  { roFile   :: !FilePath
+  , roView   :: !ViewMode
+  , roTheme  :: !(Maybe String)
+  , roSpeed  :: !Double   -- ^ trace seconds per wall second (default 1)
+  , roPaused :: !Bool     -- ^ start paused, for stepping
+  , roFinal  :: !Bool     -- ^ print only the final state (the pre-2026-11 behaviour)
+  } deriving (Eq, Show)
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving (Eq, Show)
 newtype ThemeOpts = ThemeOpts [String] deriving (Eq, Show)
 
@@ -206,7 +214,10 @@ partitionCliArgs isPlugin args = case args of
       (file:remA) ->
         let mode = extractViewMode remA ViewGraph
             mTheme = extractThemeOpt remA Nothing
-        in InvokeCommand (CmdReplay (ReplayOpts file mode mTheme))
+            speed = case dropWhile (/= "--speed") remA of
+              (_ : v : _) | Just x <- readMaybe v -> x
+              _                                   -> 1
+        in InvokeCommand (CmdReplay (ReplayOpts file mode mTheme speed ("--paused" `elem` remA) ("--final" `elem` remA)))
       [] -> InvokeFailure "Error: 'replay' command requires a FILE.jsonl path."
 
     extractThemeOpt [] acc = acc
@@ -314,7 +325,7 @@ formatCliHelp isPlugin maybeTopic = case maybeTopic of
                <> "Compile Haskell targets with real-time reactive visualization.\n"
   Just "watch"  -> "Usage: " <> cmdPrefix <> " watch [TARGETS]\n\nRebuild targets automatically on source change (zen view by default).\n"
   Just "why"    -> "Usage: " <> cmdPrefix <> " why MODULE [--unit U]\n\nInspect interface diffs and understand why GHC recompiled a module.\n"
-  Just "replay" -> "Usage: " <> cmdPrefix <> " replay FILE.jsonl [--view VIEW]\n\nReplay a recorded Event Protocol v1 build trace.\n"
+  Just "replay" -> "Usage: " <> cmdPrefix <> " replay FILE.jsonl [--view VIEW] [--speed N] [--paused] [--final]\n\nReplay a recorded Event Protocol v1 build trace at its original timing.\nKeys: space pause, n/p step forward/back, +/- speed, g/G start/end, q quit.\n--final prints only the end state (always used when stdout is not a terminal).\n"
   Just "stats"  -> "Usage: " <> cmdPrefix <> " stats [--project DIR]\n\nDisplay estimation accuracy, timings, and slowest/heaviest modules.\n"
   Just "theme"  -> "Usage: " <> cmdPrefix <> " theme [list|preview|check|use]\n\nInspect, preview, and test terminal themes.\n"
   Just "doctor" -> "Usage: " <> cmdPrefix <> " doctor\n\nCheck GHC, Cabal, terminal capabilities, and hinsight integration.\n"

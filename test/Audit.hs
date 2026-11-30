@@ -351,6 +351,55 @@ runFailedModuleTests = do
   pure (all snd ok)
 
 -- ---------------------------------------------------------------------------
+-- Replay controls (report §12.3)
+
+genTrace :: Gen [Event]
+genTrace = do
+  ps <- listOf genPayload
+  ts <- vectorOf (length ps) (choose (0, 5000000000))   -- timestamps may be out of order
+  let plan = ev 0 (PayloadPlanReady [pu "a-1.0-inplace" "a", pu "b-1.0-inplace" "b"])
+  pure (plan : [ mkEvent i t SrcGhc ValueObserved p | (i, t, p) <- zip3 [1 ..] ts ps ])
+
+prop_replayStepMatchesFold :: Property
+prop_replayStepMatchesFold = forAll genTrace $ \evs -> forAll (choose (0, length evs + 3)) $ \k ->
+  let st = iterate (applyReplayCmd CmdStep) (newReplay 1 False evs) !! k
+      k' = min k (length evs)
+  in rsApplied st == k' && rsModel st == foldEvents initialModel (take k' evs) && rsPaused st == (k > 0)
+
+prop_replayStepBackInverts :: Property
+prop_replayStepBackInverts = forAll genTrace $ \evs -> forAll (choose (1, max 1 (length evs))) $ \k ->
+  let st = iterate (applyReplayCmd CmdStep) (newReplay 1 False evs) !! k
+      back = applyReplayCmd CmdStepBack st
+  in rsModel back == foldEvents initialModel (take (rsApplied st - 1) evs)
+
+prop_replayTimingMonotonic :: Property
+prop_replayTimingMonotonic = forAll genTrace $ \evs -> forAll (listOf (choose (0, 2000000000))) $ \ticks ->
+  let st0 = newReplay 1 False evs
+      sts = scanl (flip advanceReplay) st0 ticks
+      applied = map rsApplied sts
+      final = advanceReplay maxBound (foldl (flip advanceReplay) st0 ticks)
+      dueOk = and (zipWith (<=) (rsDue st0) (drop 1 (rsDue st0)))
+  in and (zipWith (<=) applied (drop 1 applied))
+     && replayAtEnd final && rsModel final == foldEvents initialModel evs && dueOk
+
+prop_replayPausedHolds :: Property
+prop_replayPausedHolds = forAll genTrace $ \evs -> forAll (choose (0, 10000000000)) $ \dt ->
+  let st = newReplay 4 True evs in advanceReplay dt st == st
+
+runReplayUnitTests :: IO Bool
+runReplayUnitTests = do
+  -- speed doubles/halves within bounds; keys map as documented
+  let st = newReplay 1 False []
+      ok = [ rsSpeed (applyReplayCmd CmdFaster st) == 2
+           , rsSpeed (iterate (applyReplayCmd CmdSlower) st !! 10) == 0.125
+           , rsSpeed (iterate (applyReplayCmd CmdFaster) st !! 20) == 256
+           , map replayKey " npgGq+-" == map Just [CmdTogglePause, CmdStep, CmdStepBack, CmdToStart, CmdToEnd, CmdQuit, CmdFaster, CmdSlower]
+           , replayKey 'z' == Nothing
+           , replayAtEnd st ]
+  unless (and ok) (putStrLn ("  replay unit checks: " <> show ok))
+  pure (and ok)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -366,6 +415,11 @@ runAuditTests = do
   r11 <- runIpcFramingTests
   rw  <- runGhcStdoutTests
   rf  <- runFailedModuleTests
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf]
+  rr  <- runReplayUnitTests
+  qr1 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepMatchesFold)
+  qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
+  qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
+  qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

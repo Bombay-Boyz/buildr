@@ -171,9 +171,13 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           exitFailure
         Right units -> do
           capsCount <- getNumCapabilities
-          let detectedSlots = fromMaybe (max 1 capsCount) (parseJobSlots (cabalArgs <> targets))
-              slotsEvent = mkEvent 1 0 SrcBuildr ValueDerived (PayloadSlotsChanged 0 detectedSlots)
-              planEvent = mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady units)
+          planNs <- getMonotonicTimeNSec
+          -- Real timestamps on the same monotonic clock as every later event,
+          -- so a recorded trace replays with true timing (was t=0).
+          let planT = fromIntegral planNs :: Int64
+              detectedSlots = fromMaybe (max 1 capsCount) (parseJobSlots (cabalArgs <> targets))
+              slotsEvent = mkEvent 1 planT SrcBuildr ValueDerived (PayloadSlotsChanged 0 detectedSlots)
+              planEvent = mkEvent 1 planT SrcPlan ValueReported (PayloadPlanReady units)
               m0 = foldEvents initialModel [planEvent, slotsEvent]
 
           -- Discover upfront module dependency graph for local units (§8.2, §10, §14)
@@ -181,7 +185,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           let m1 = foldEvents m0 graphEvents
 
           let logEvent ev = do
-                let enc = encodeEventLine ev <> "\n"
+                let enc = encodeEventLine ev   -- already newline-terminated
                 case recordFile of
                   Just path -> do
                     createDirectoryIfMissing True (takeDirectory path)
@@ -387,9 +391,10 @@ discoverLocalUnitGraphs units = do
       case dirsExist of
         (d:_) -> do
           (mods, edges) <- discoverUnitGraph d
+          tNs <- getMonotonicTimeNSec
           if null mods
             then pure []
-            else pure [mkEvent 2 0 SrcGraph ValueReported (PayloadGraphKnown (puId u) mods edges)]
+            else pure [mkEvent 2 (fromIntegral tNs) SrcGraph ValueReported (PayloadGraphKnown (puId u) mods edges)]
         [] -> pure []
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.

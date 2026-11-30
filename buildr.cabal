@@ -60,6 +60,7 @@ library
         Buildr.Cli
         Buildr.Cli.Args
         Buildr.Cli.Build
+        Buildr.Cli.Replay
         Buildr.Cli.Toolchain
         Buildr.Cli.Tui
         Buildr.Cli.Watch
@@ -75,6 +76,7 @@ library
         Buildr.Ipc
         Buildr.Model
         Buildr.Plan
+        Buildr.Replay
         Buildr.Signal
         Buildr.Terminal
         Buildr.Theme

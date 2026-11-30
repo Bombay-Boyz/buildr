@@ -74,8 +74,10 @@ getTerminalDimensions :: IO TerminalDimensions
 getTerminalDimensions = do
   mWin <- (TS.size :: IO (Maybe (Window Int)))
   case mWin of
-    Just (Window h w) -> pure (TerminalDimensions h w)
-    Nothing           -> pure defaultDimensions
+    -- A fresh pty (and some CI runners) report 0x0; treat that as unknown
+    -- rather than laying out for zero columns.
+    Just (Window h w) | h > 0 && w > 0 -> pure (TerminalDimensions h w)
+    _                                  -> pure defaultDimensions
 
 -- | Collapses rendering into the Zen view if terminal height drops below 10 rows (§19).
 effectiveViewMode :: ViewMode -> TerminalDimensions -> ViewMode

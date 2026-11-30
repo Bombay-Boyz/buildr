@@ -20,6 +20,7 @@ module Buildr.Core
   , module Buildr.Ipc
   , module Buildr.Model
   , module Buildr.Plan
+  , module Buildr.Replay
   , module Buildr.Signal
   , module Buildr.Terminal
   , module Buildr.Theme
@@ -41,6 +42,7 @@ import Buildr.History
 import Buildr.Ipc
 import Buildr.Model
 import Buildr.Plan
+import Buildr.Replay
 import Buildr.Signal
 import Buildr.Terminal
 import Buildr.Theme
