@@ -933,6 +933,129 @@ runNoOpTests = do
   pure (all snd ok && parseOk)
 
 -- ---------------------------------------------------------------------------
+-- Item 8 / vision B5: every number buildr displays traces to the events.
+
+-- | A random but well-formed build: plan, module graph, starts, phases with
+-- random times and allocations, finishes or failures, diagnostics, BuildDone.
+-- Timestamps advance by random non-round amounts so that a coincidental
+-- match with an invented number is unlikely.
+genEventStream :: Gen [Event]
+genEventStream = do
+  nUnits <- choose (1, 3)
+  let unitIds = [ UnitId ("u" <> T.pack (show k)) | k <- [1 .. nUnits] ]
+  modsPer <- vectorOf nUnits (choose (1, 5 :: Int))
+  let modsOf = [ (u, [ ModuleName ("M" <> T.pack (show j)) | j <- [1 .. n] ]) | (u, n) <- zip unitIds modsPer ]
+  steps <- infiniteListOf (choose (1000003, 400000000 :: Int64))
+  let ts = scanl1 (+) (1000000000 : steps)
+  body <- fmap concat $ forM modsOf $ \(u, ms) -> fmap concat $ forM (zip [1 :: Int ..] ms) $ \(k, mn) -> do
+    nPh <- choose (0, 3)
+    phs <- vectorOf nPh ((,,) <$> elements ["Parser", "Renamer/typechecker", "CodeGen"] <*> choose (2, 900) <*> choose (1000, 200000000))
+    outcome <- frequency [(6, pure (0 :: Int)), (1, pure 1), (1, pure 2)]
+    diag <- frequency [(3, pure Nothing), (1, Just <$> ((,,) <$> elements [SeverityError, SeverityWarning] <*> choose (1, 300) <*> choose (1, 80)))]
+    pure ( [PayloadModuleStarted u mn k (length ms) ("src/" <> T.unpack (unModuleName mn) <> ".hs") "" Nothing]
+        <> [ PayloadModulePhase u mn ph pms al | (ph, pms, al) <- phs ]
+        <> [ PayloadDiagnostic (Just u) (DiagnosticPayload sev (Just 30000) (SourceSpan ("src/" <> T.unpack (unModuleName mn) <> ".hs") ln col ln col) ["msg"] [] Nothing) | Just (sev, ln, col) <- [diag] ]
+        <> (case outcome of
+              0 -> [PayloadModuleFinished u mn]
+              1 -> [PayloadUnitFailed u 1 Nothing]
+              _ -> []) )
+  busy <- choose (0, 4)
+  totalSlots <- choose (1, 8)
+  let plan = PayloadPlanReady [ PlanUnit u (PackageName ("p" <> unUnitId u)) "1" "lib" StyleLocal [] Nothing | u <- unitIds ]
+      graphs = [ PayloadGraphKnown u [ ModuleNode mn "" False | mn <- ms ] [ GraphEdge (Just b) a False | (a, b) <- zip ms (drop 1 ms) ] | (u, ms) <- modsOf ]
+      payloads = [plan, PayloadSlotsChanged busy totalSlots] <> graphs <> map (\(_, x) -> x) [ (0 :: Int, b) | b <- body ]
+  pure [ mkEvent i t SrcGhc ValueReported p | (i, t, p) <- zip3 [1 ..] ts payloads ]
+
+data NumTok = TokMs Int64 | TokSec Text | TokSize Text | TokPlain Integer deriving (Eq, Show)
+
+-- | Numbers in rendered text, classified by unit. Digits inside identifiers
+-- (Mod12, GHC-83865, u1, x1.0) are skipped: they come from the event text.
+numberTokens :: Text -> [NumTok]
+numberTokens = go ' ' . T.unpack
+  where
+    go _ [] = []
+    go prev s@(c : cs)
+      | isDigitC c && not (isAlphaC prev || prev == '-' || prev == '_' || prev == '.' || prev == '/') =
+          let (intPart, r1) = span isDigitC s
+              (frac, r2) = case r1 of
+                ('.' : d : rest) | isDigitC d -> let (f, r) = span isDigitC (d : rest) in ('.' : f, r)
+                _ -> ("", r1)
+              numTxt = intPart <> frac
+              lastC = last numTxt
+          in case r2 of
+               ('m' : 's' : r) | not (startsAlpha r) -> TokMs (read intPart) : go 's' r
+               ('s' : r) | not (startsAlpha r) -> TokSec (T.pack numTxt) : go 's' r
+               (' ' : r) | Just (u, r') <- sizeUnit r -> TokSize (T.pack (intPart <> " " <> u)) : go 'B' r'
+               _ | null frac -> TokPlain (read intPart) : go lastC r2
+                 | otherwise -> go lastC r2
+      | otherwise = go c cs
+    sizeUnit r = case r of
+      ('K' : 'B' : r') | not (startsAlpha r') -> Just ("KB", r')
+      ('M' : 'B' : r') | not (startsAlpha r') -> Just ("MB", r')
+      ('G' : 'B' : r') | not (startsAlpha r') -> Just ("GB", r')
+      ('B' : r') | not (startsAlpha r') -> Just ("B", r')
+      _ -> Nothing
+    startsAlpha r = case r of (x : _) -> isAlphaC x; [] -> False
+    isDigitC x = x >= '0' && x <= '9'
+    isAlphaC x = (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z')
+
+prop_everyDisplayedNumberTracesToEvents :: Property
+prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
+  forAll (elements [BuildSuccess, BuildFailed]) $ \outcome ->
+  let lastT = maximum (0 : map eventTimestamp evs0)
+      firstT = minimum (map eventTimestamp evs0)
+      wallNs = lastT - firstT
+      evs = evs0 <> [mkEvent 9999 (lastT + 1) SrcBuildr ValueDerived (PayloadBuildDone outcome (BuildCounts 0 0 0 0 0) wallNs)]
+      m = foldEvents initialModel evs
+      dims = TerminalDimensions 80 400
+      rendered = [ stripAnsi (renderViewWithDimsAndCaps defaultCaps rasikaTheme dims v Nothing m) | v <- [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
+              <> [ stripAnsi (renderSummaryBlockWithCaps defaultCaps rasikaTheme m wallNs) ]
+      toks = concatMap numberTokens rendered
+      -- what the events actually contain
+      phaseMs = [ ms | e <- evs, PayloadModulePhase _ _ _ ms _ <- [eventPayload e] ]
+      allocs  = [ a | e <- evs, PayloadModulePhase _ _ _ _ a <- [eventPayload e] ]
+      perModule f = [ sum xs | xs <- Map.elems (Map.fromListWith (<>) [ ((u, mn), [f p]) | e <- evs, p@(PayloadModulePhase u mn _ _ _) <- [eventPayload e] ]) ]
+      msOf (PayloadModulePhase _ _ _ ms _) = ms
+      msOf _ = 0
+      alOf (PayloadModulePhase _ _ _ _ a) = a
+      alOf _ = 0
+      stamps = map eventTimestamp evs
+      diffsMs = [ (a - b) `div` 1000000 | a <- stamps, b <- stamps, a >= b ]
+      -- independent critical path: brute force within each unit (modules are keyed by unit)
+      perUnitPath = [ bruteForcePath m { bmUnits = Map.singleton k u } | (k, u) <- Map.toList (bmUnits m) ]
+      timeCands = phaseMs <> perModule msOf <> diffsMs <> perUnitPath <> [wallNs `div` 1000000, 0]
+      sizeCands = allocs <> perModule alOf <> [0]
+      rawInts = [ read (T.unpack d) :: Integer | d <- digitRuns (T.pack (concatMap (BSC8.unpack . encodeEventLine) evs)) ]
+      nMods = sum [ Map.size (uiModules u) | u <- Map.elems (bmUnits m) ]
+      bound = toInteger (nMods + Map.size (bmUnits m) + length (bmDiagnostics m))
+      percents = [ (100 * a) `div` b | a <- [0 .. bound], b <- [1 .. bound], a <= b ]
+      secOf ms = formatDurationMs ms
+      okTok t = case t of
+        TokMs v   -> v `elem` timeCands
+        TokSec v  -> (v <> "s") `elem` map secOf timeCands
+        TokSize v -> v `elem` map formatBytes sizeCands
+        TokPlain v -> v `elem` rawInts || (v >= 0 && v <= bound) || v `elem` percents || v `elem` map toInteger timeCands
+      bad = filter (not . okTok) toks
+  in counterexample ("untraceable numbers: " <> show (take 8 bad)) (null bad)
+  where
+    digitRuns t = filter (not . T.null) (T.split (\c -> c < '0' || c > '9') t)
+
+-- | Fewest facts: modules that finish with no timing at all must not get an
+-- invented duration (the model used to say 1ms).
+runNullDataTest :: IO Bool
+runNullDataTest = do
+  let u = "u"
+      evs = [ ev 1 (PayloadPlanReady [pu u "p"])
+            , ev 2 (PayloadModuleFinished u "Never.Started")
+            , ev 3 (PayloadModuleStarted u "A" 1 1 "" "" Nothing)
+            , ev 3 (PayloadModuleFinished u "A") ]     -- same timestamp: elapsed 0
+      m = foldEvents initialModel evs
+      st n = miStatus <$> (Map.lookup u (bmUnits m) >>= Map.lookup n . uiModules)
+      ok = st "Never.Started" == Just (ModDone 0 0) && st "A" == Just (ModDone 0 0)
+  unless ok (putStrLn ("  null data: " <> show (st "Never.Started", st "A")))
+  pure ok
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -962,6 +1085,8 @@ runAuditTests = do
   rar <- runArchitectureTest
   rau <- runAsciiUnitTests
   rno <- runNoOpTests
+  rnd <- runNullDataTest
+  qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
@@ -972,6 +1097,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

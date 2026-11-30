@@ -275,7 +275,11 @@ applyPayload model ev = case eventPayload ev of
              let newM = ModuleInfo modName (uiId u) (ModCompiling (eventTimestamp ev)) Set.empty False (Map.singleton phase (ms, alloc))
              in u { uiModules = Map.insert modName newM mods }
            Just m  ->
-             let newPhases = Map.insert phase (ms, alloc) (miPhases m)
+             -- GHC reports some phases several times per module (the Simplifier
+             -- runs repeatedly): add them up. Overwriting kept only the last run
+             -- and under-reported module time and allocation (found by the B5
+             -- traceability property).
+             let newPhases = Map.insertWith (\(a1, b1) (a2, b2) -> (a1 + a2, b1 + b2)) phase (ms, alloc) (miPhases m)
              in u { uiModules = Map.insert modName (m { miPhases = newPhases }) mods }
       ) model
 
@@ -285,15 +289,18 @@ applyPayload model ev = case eventPayload ev of
         let mods = uiModules u
         in case Map.lookup modName mods of
              Nothing ->
-               let newM = ModuleInfo modName (uiId u) (ModDone 1 0) Set.empty True Map.empty
+               -- finished with no start and no timings: nothing was measured
+               let newM = ModuleInfo modName (uiId u) (ModDone 0 0) Set.empty True Map.empty
                in u { uiModules = Map.insert modName newM mods }
              Just m  ->
                let totalMs = sum (map fst (Map.elems (miPhases m)))
                    totalAlloc = sum (map snd (Map.elems (miPhases m)))
+                   -- no phase timings: the measured time between start and finish
+                   -- (never an invented minimum; it used to be at least 1 ms)
                    elapsedFallback = case miStatus m of
                                        ModCompiling started ->
-                                         max 1 ((eventTimestamp ev - started) `div` 1000000)
-                                       _ -> 1
+                                         max 0 ((eventTimestamp ev - started) `div` 1000000)
+                                       _ -> 0
                    finalMs = if totalMs > 0 then totalMs else elapsedFallback
                    newStatus = ModDone finalMs totalAlloc
                in u { uiModules = Map.insert modName (m { miStatus = newStatus, miHasReportedFinish = True }) mods }

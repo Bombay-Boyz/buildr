@@ -57,6 +57,8 @@ module Buildr.View
   , computeCriticalPath
   , computeWeightedCriticalPath
   , diagnosticDigest
+  , formatDurationMs
+  , formatBytes
   , isNoOpBuild
   , renderNoOpLine
     -- * Themed Styling Helpers
