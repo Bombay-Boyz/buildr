@@ -92,15 +92,16 @@ import Buildr.Grammar
   , stateName
   )
 import Buildr.Model
-import Buildr.Terminal
+-- pure modules only: the view never depends on the IO adapter Buildr.Terminal
+import Buildr.Caps
   ( TerminalCaps (..)
   , TerminalDimensions (..)
   , calculateDynamicBarWidth
   , defaultCaps
   , defaultDimensions
   , effectiveViewMode
-  , truncateToCols
   )
+import Buildr.Width (truncateToCols)
 import Buildr.Theme
   ( ColorDepth (..)
   , SemanticRole (..)

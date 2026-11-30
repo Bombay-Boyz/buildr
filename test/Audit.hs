@@ -10,7 +10,7 @@ module Audit
 
 import Buildr.Core
 import Control.Exception (evaluate)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
 import qualified Data.Aeson as Aeson
@@ -823,6 +823,27 @@ runMultiPackageTests = do
   unless (and cascadeOk) (putStrLn ("  cross-package stop: " <> show cascadeOk))
   pure (and parseOk && and cascadeOk)
 
+-- Dependency rule (ai/graph.md §4): pure modules import no IO adapter and
+-- have no IO in their signatures. Compare is pure except its persistence.
+runArchitectureTest :: IO Bool
+runArchitectureTest = do
+  let pureMods = ["Event", "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "View", "Editor", "Caps", "Width", "Compare"]
+      adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
+      ioAllowed = ["Compare"]
+  bad <- fmap concat $ forM pureMods $ \m -> do
+    src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
+    let ls = T.lines src
+        imports = [ T.words l | l <- ls, "import " `T.isPrefixOf` l ]
+        importedMod ws = case filter (/= "qualified") (drop 1 ws) of
+          (x : _) -> x
+          []      -> ""
+        badImports = [ importedMod ws | ws <- imports, importedMod ws `elem` adapters ]
+        ioSigs = [ l | l <- ls, "::" `T.isInfixOf` l, any (`T.isInfixOf` l) [" IO ", "-> IO", ":: IO"] ]
+    pure ([ m <> " imports " <> i | i <- badImports ]
+          <> [ m <> " has IO: " <> T.strip l | m `notElem` ioAllowed, l <- ioSigs ])
+  forM_ bad $ \b -> putStrLn ("  architecture: " <> T.unpack b)
+  pure (null bad)
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -850,6 +871,7 @@ runAuditTests = do
   rcc <- runConcurrentClientsTest
   rnl <- runNoLocationTest
   rmp <- runMultiPackageTests
+  rar <- runArchitectureTest
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -858,6 +880,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
