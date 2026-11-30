@@ -26,7 +26,9 @@ module Buildr.Plan
 import Buildr.Error (PlanError (..))
 import Buildr.Event (PlanUnit (..), UnitStyle (..))
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), withObject, eitherDecodeStrict)
+import qualified Data.Aeson.KeyMap as KeyMap
 import qualified Data.ByteString as BS
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -49,7 +51,22 @@ instance FromJSON RawInstallUnit where
     <*> o .: "pkg-version"
     <*> o .:? "component-name"
     <*> o .:? "style"
-    <*> o .: "depends"
+    <*> parseDepends o
+    where
+      -- Cabal emits "depends" at top level for per-component units, but for
+      -- whole-package configured units it nests them under
+      -- "components": { "<comp>": { "depends": [...] } }. Accept both; a unit
+      -- with neither (pre-existing/global packages) has no recorded deps.
+      parseDepends o = do
+        top <- o .:? "depends"
+        case top of
+          Just ds -> pure ds
+          Nothing -> do
+            comps <- o .:? "components"
+            case comps of
+              Nothing -> pure []
+              Just cm -> concat <$> traverse (\c -> withObject "Component" (\co -> fromMaybe [] <$> co .:? "depends") c)
+                                             (KeyMap.elems cm)
 
 -- | Top-level schema wrapper for plan.json.
 newtype RawPlan = RawPlan

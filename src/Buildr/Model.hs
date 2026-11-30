@@ -15,6 +15,9 @@ module Buildr.Model
   , ModuleInfo (..)
   , UnitInfo (..)
   , BuildModel (..)
+  , BuildLifecycle (..)
+  , bmOutcome
+  , bmCompleted
     -- * Model Lifecycle
   , initialModel
   , applyEvent
@@ -75,48 +78,88 @@ data UnitInfo = UnitInfo
   , uiModules      :: !(Map Text ModuleInfo)
   } deriving (Eq, Show)
 
+-- | Build lifecycle. A single sum type replaces the former independent
+-- @Bool@ + @Maybe BuildOutcome@ pair, so "completed without outcome" and
+-- "running with outcome" are unrepresentable (audit R-08).
+data BuildLifecycle
+  = BuildRunning
+  | BuildFinished !BuildOutcome
+  deriving (Eq, Show)
+
 -- | The canonical pure build state model.
 data BuildModel = BuildModel
   { bmUnits        :: !(Map Text UnitInfo)
-  , bmCompleted    :: !Bool
-  , bmOutcome      :: !(Maybe BuildOutcome)
+  , bmLifecycle    :: !BuildLifecycle
   , bmBusySlots    :: !Int
   , bmTotalSlots   :: !Int
   , bmDiagnostics  :: ![DiagnosticPayload]
   , bmStoreLogs    :: !(Map Text (FilePath, [Text]))
+  , bmUnresolved   :: !(Map Text Int)
+    -- ^ Unit references that matched more than one unit and were therefore
+    -- not applied, with occurrence counts (audit R-09: no silent first-match).
   } deriving (Eq, Show)
+
+-- | Final outcome, if the build has finished.
+bmOutcome :: BuildModel -> Maybe BuildOutcome
+bmOutcome m = case bmLifecycle m of
+  BuildRunning      -> Nothing
+  BuildFinished out -> Just out
+
+-- | True once a 'PayloadBuildDone' (or cancellation) has been applied.
+bmCompleted :: BuildModel -> Bool
+bmCompleted m = case bmLifecycle m of
+  BuildRunning    -> False
+  BuildFinished _ -> True
 
 -- | Initializes an empty pure build model.
 initialModel :: BuildModel
 initialModel = BuildModel
   { bmUnits        = Map.empty
-  , bmCompleted    = False
-  , bmOutcome      = Nothing
+  , bmLifecycle    = BuildRunning
   , bmBusySlots    = 0
   , bmTotalSlots   = 1
   , bmDiagnostics  = []
   , bmStoreLogs    = Map.empty
+  , bmUnresolved   = Map.empty
   }
 
--- | Updates a unit inside the model map safely by exact unit id or matching package name.
+-- | Resolves a unit reference and applies @f@ to it (audit R-09).
+--
+-- Resolution is exact and tiered; the first tier with any candidates decides:
+--
+--   1. the reference is a unit id key;
+--   2. the reference equals a unit's package name;
+--   3. the reference is a whole dash-separated prefix of a unit id
+--      (Cabal prints @pkg-1.0@ for unit @pkg-1.0-inplace@).
+--
+-- A tier with exactly one candidate is applied. A tier with several candidates
+-- is ambiguous: nothing is updated and the reference is counted in
+-- 'bmUnresolved' so the ambiguity is observable rather than silently resolved
+-- to an arbitrary map-order winner. An unknown reference creates a new unit.
 updateUnitByPkgOrId :: Text -> (UnitInfo -> UnitInfo) -> BuildModel -> BuildModel
 updateUnitByPkgOrId target f model =
-  let units = bmUnits model
-  in case Map.lookup target units of
-       Just u  -> model { bmUnits = Map.insert target (f u) units }
-       Nothing ->
-         let matchingKeys = [ k | (k, u) <- Map.toList units
-                                , uiPackage u == target
-                               || T.isPrefixOf target (uiPackage u)
-                               || T.isPrefixOf (uiPackage u) target
-                               || T.isPrefixOf target k ]
-         in case matchingKeys of
-              (k:_) -> case Map.lookup k units of
-                         Just u  -> model { bmUnits = Map.insert k (f u) units }
-                         Nothing -> model
-              []    ->
-                let newUnit = UnitInfo target target UnitPlanned Map.empty
-                in model { bmUnits = Map.insert target (f newUnit) units }
+  case resolveUnitRef target (bmUnits model) of
+    Resolved k u -> model { bmUnits = Map.insert k (f u) (bmUnits model) }
+    Ambiguous    -> model { bmUnresolved = Map.insertWith (+) target 1 (bmUnresolved model) }
+    Unknown      ->
+      let newUnit = UnitInfo target target UnitPlanned Map.empty
+      in model { bmUnits = Map.insert target (f newUnit) (bmUnits model) }
+
+data UnitRef = Resolved !Text !UnitInfo | Ambiguous | Unknown
+
+resolveUnitRef :: Text -> Map Text UnitInfo -> UnitRef
+resolveUnitRef target units =
+  case Map.lookup target units of
+    Just u  -> Resolved target u
+    Nothing -> firstTier
+      [ [ ku | ku@(_, u) <- Map.toList units, uiPackage u == target ]
+      , [ ku | ku@(k, _) <- Map.toList units, (target <> "-") `T.isPrefixOf` k ]
+      ]
+  where
+    firstTier []            = Unknown
+    firstTier ([] : rest)   = firstTier rest
+    firstTier ([(k, u)] : _) = Resolved k u
+    firstTier (_ : _)       = Ambiguous
 
 -- | Pure state fold: applies a single event to advance the model state.
 applyEvent :: BuildModel -> Event -> BuildModel
@@ -124,12 +167,12 @@ applyEvent model ev = case eventPayload ev of
   PayloadPlanReady units ->
     let addUnit acc pu =
           Map.insert (puId pu) (UnitInfo (puId pu) (puPackage pu) UnitPlanned Map.empty) acc
-    in model { bmUnits = foldl (\m u -> addUnit m u) (bmUnits model) units }
+    in model { bmUnits = foldl' (\m u -> addUnit m u) (bmUnits model) units }
 
   PayloadGraphKnown uid mods edges ->
     updateUnitByPkgOrId uid (\u ->
       let edgeMapFor mName =
-            foldl (\acc e ->
+            foldl' (\acc e ->
                      case geSource e of
                        Nothing -> if geTarget e /= mName then Set.insert (geTarget e) acc else acc
                        Just s  -> if s == mName then Set.insert (geTarget e) acc else acc
@@ -140,7 +183,7 @@ applyEvent model ev = case eventPayload ev of
                 Map.insert (mnName m) (existing { miDependencies = edgeMapFor (mnName m) }) acc
               Nothing ->
                 Map.insert (mnName m) (ModuleInfo (mnName m) uid ModPending (edgeMapFor (mnName m)) False Map.empty) acc
-      in u { uiModules = foldl addMod (uiModules u) mods }
+      in u { uiModules = foldl' addMod (uiModules u) mods }
       ) model
 
   PayloadUnitStarted uid ->
@@ -234,7 +277,7 @@ applyEvent model ev = case eventPayload ev of
     model { bmBusySlots = busy, bmTotalSlots = total }
 
   PayloadBuildDone outcome _counts _wallNs ->
-    model { bmCompleted = True, bmOutcome = Just outcome, bmBusySlots = 0 }
+    model { bmLifecycle = BuildFinished outcome, bmBusySlots = 0 }
 
   _ -> model
 
@@ -267,9 +310,11 @@ deriveBlockedAndNotReached uid model =
     in u { uiModules = Map.map updateStatus (uiModules u) }
     ) model
 
--- | Folds a list of events sequentially over the model using a strict fold.
+-- | Folds a list of events sequentially over the model using a strict
+-- left fold. Every 'BuildModel' field is strict, so forcing the accumulator to
+-- WHNF at each step leaves no thunk chain across the stream (audit R-07).
 foldEvents :: BuildModel -> [Event] -> BuildModel
-foldEvents = foldl applyEvent
+foldEvents = foldl' applyEvent
 
 -- | Attaches captured Cabal store dependency failure log lines to the model (§16).
 -- Guarantees the log lines are capped at the last 20 lines.
@@ -292,7 +337,7 @@ countModulesByStatus model =
                     ModBlocked _   -> "blocked"
                     ModNotReached  -> "not_reached"
         in Map.insertWith (+) key 1 acc
-  in foldl tally Map.empty allMods
+  in foldl' tally Map.empty allMods
 
 -- | Predicate checking if a module has finished successfully.
 isModuleDone :: ModuleInfo -> Bool

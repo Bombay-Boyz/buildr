@@ -883,6 +883,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                           , std_out      = CreatePipe
                           , std_err      = Inherit
                           , create_group = True
+                          , use_process_jobs = True  -- Win32 Job Object; no-op on POSIX (R-04)
                           }
 
                     let renderCancellation ph = do

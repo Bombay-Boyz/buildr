@@ -9,7 +9,11 @@
 --
 -- Manages POSIX signal interception, child process group propagation, terminal mode
 -- restoration, and partial cancellation summary rendering per §20.
--- Also provides Windows Job Object / process tree termination abstractions per §7 and §23.
+-- On Windows, process-tree termination relies on the child having been spawned
+-- with @use_process_jobs = True@ (see 'Buildr.Cli'): the @process@ library then
+-- places it in a Win32 Job Object and 'terminateProcess' terminates the whole
+-- job. Kill-on-close is not configured, and this path has no Windows CI
+-- coverage yet; see README "Platform support".
 module Buildr.Signal
   ( -- * Signal Forwarding & Process Tree Termination
     forwardSignalToProcessGroup
@@ -28,10 +32,14 @@ module Buildr.Signal
   ) where
 
 import Buildr.Event (BuildOutcome (..))
-import Buildr.Model (BuildModel (..))
+import Buildr.Model (BuildLifecycle (..), BuildModel (..))
 import Buildr.View (renderSummaryBlock)
 import Control.Concurrent (myThreadId, newMVar, modifyMVar)
+#if defined(mingw32_HOST_OS)
+import Control.Exception (IOException, SomeException, bracket, bracket_, catch, onException)
+#else
 import Control.Exception (IOException, bracket, bracket_, catch, throwTo)
+#endif
 import Control.Monad (unless, when)
 import Data.Int (Int64)
 import Data.Text (Text)
@@ -127,11 +135,13 @@ forwardAbortSignals ph = do
 withProcessGroupSignals :: ProcessHandle -> IO () -> IO a -> IO a
 withProcessGroupSignals ph onAbort action = do
 #if defined(mingw32_HOST_OS)
-  -- On Windows, catch asynchronous interrupt exceptions and terminate the process tree
-  action `catch` \ex -> do
-    terminateProcess ph `catch` (\(_ :: IOException) -> pure ())
-    onAbort `catch` (\(_ :: IOException) -> pure ())
-    throwTo (undefined) (ex :: IOException)
+  -- On Windows, any exception escaping the action (including the async
+  -- UserInterrupt raised by Ctrl+C) terminates the child's job and runs the
+  -- abort callback; 'onException' then rethrows the original exception in
+  -- this thread. (Previously: @throwTo undefined@, a reachable bottom — R-05.)
+  action `onException`
+    ( terminateProcess ph `catch` (\(_ :: SomeException) -> pure ())
+        >> onAbort `catch` (\(_ :: SomeException) -> pure ()) )
 #else
   mainTid <- myThreadId
   abortVar <- newMVar False
@@ -195,8 +205,7 @@ withTerminalRestored isTty =
 -- | Updates the pure model to record cancellation per §20.
 markModelCancelled :: BuildModel -> BuildModel
 markModelCancelled model = model
-  { bmCompleted = True
-  , bmOutcome   = Just BuildCancelled
+  { bmLifecycle = BuildFinished BuildCancelled
   }
 
 -- | Formats an honest partial summary block documenting completed modules and elapsed time.

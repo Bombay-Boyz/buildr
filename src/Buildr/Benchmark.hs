@@ -8,10 +8,18 @@
 -- Stability   : experimental
 --
 -- Implements the measurable benchmark criteria defined in §5 and §21 of the Vision Document:
---   * B1: Diagnostic latency (GHC emits -> on screen) < 50 ms (p95).
---   * B2: Build overhead against plain cabal build < 2% wall-clock across small, medium, and 500+ modules.
+--   * B1: In-process diagnostic pipeline latency (event -> model -> formatted
+--         diagnostic + Zen frame), p95 < 50 ms. This does NOT include GHC, IPC,
+--         or terminal emulator time; it bounds buildr's own share of B1.
+--   * B2: IPC event cost: mean wrapper->server round trip per event over a real
+--         Unix socket (< 1 ms budget). End-to-end overhead against a bare
+--         @cabal build@ is measured by @scripts/bench-overhead.sh@, never here.
 --   * B4: Transparency: Byte-identical artifacts and zero rebuilds when alternating buildr on or off.
---   * B8: Redraw cost: <= 15 fps and < 3% of one CPU core at 1,000 modules.
+--   * B8: Render cost per frame at 1,000 modules. The CPU-at-15-fps figure is
+--         derived (measured frame cost x 15), and is labelled as such.
+--
+-- Every timed region forces its result with 'evaluate' on the full rendered
+-- 'Text' length (strict Text, so this forces every character) — audit R-02.
 module Buildr.Benchmark
   ( -- * Benchmark Types
     BenchmarkOutcome (..)
@@ -41,7 +49,7 @@ import Buildr.Event
   , mkEvent
   )
 import Buildr.Ipc (sendIpcEvent, startIpcServer, stopIpcServer)
-import Buildr.Model (BuildModel (..), applyEvent, initialModel)
+import Buildr.Model (applyEvent, initialModel)
 import Buildr.Terminal (defaultDimensions)
 import Buildr.View
   ( renderGraphViewWithDims
@@ -50,8 +58,8 @@ import Buildr.View
   , renderZenView
   )
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (bracket, handle, SomeException)
-import Control.Monad (forM_, replicateM)
+import Control.Exception (bracket, evaluate, handle, SomeException)
+import Control.Monad (forM)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import Data.Int (Int64)
@@ -116,7 +124,11 @@ computeBuildOverheadPct overheadNs baselineNs
 estimateCpuUsageAt15Fps :: Double -> Double
 estimateCpuUsageAt15Fps frameMs = (15.0 * frameMs / 1000.0) * 100.0
 
--- | B1: Benchmark diagnostic latency from GHC emission to formatted presentation (< 50 ms p95).
+-- | Forces a strict 'Text' completely and returns its length.
+forceText :: Text -> IO Int
+forceText t = evaluate (T.length t)
+
+-- | B1: in-process diagnostic pipeline latency (p95 < 50 ms).
 benchmarkB1DiagnosticLatency :: IO BenchmarkOutcome
 benchmarkB1DiagnosticLatency = do
   let sampleCount = 200 :: Int
@@ -133,90 +145,66 @@ benchmarkB1DiagnosticLatency = do
         | i <- [1 .. sampleCount]
         ]
 
-  -- Measure arrival-to-rendered frame latency for each diagnostic
-  latencies <- forM_measure diagnostics initialModel []
-  case calculatePercentile 95.0 latencies of
-    Nothing -> pure (BenchmarkOutcome "B1" "Diagnostic Latency" "< 50 ms (p95)" "N/A" False "Failed to compute p95")
-    Just p95 ->
+  latencies <- measureAll diagnostics initialModel []
+  let crit = "B1"; nm = "Diagnostic pipeline latency (in-process)"; tgt = "< 50 ms (p95)"
+  case (calculatePercentile 50.0 latencies, calculatePercentile 95.0 latencies, calculatePercentile 99.0 latencies) of
+    (Just p50, Just p95, Just p99) ->
       let passed = p95 < 50.0
-          measuredStr = T.pack (show (roundTo 3 p95)) <> " ms"
-          details = "Evaluated " <> T.pack (show sampleCount) <> " diagnostics; p95 = " <> measuredStr
-      in pure (BenchmarkOutcome "B1" "Diagnostic Latency" "< 50 ms (p95)" measuredStr passed details)
+          measuredStr = showMs p95 <> " (p95)"
+          details = T.pack (show sampleCount) <> " samples; p50=" <> showMs p50 <> " p95=" <> showMs p95
+                 <> " p99=" <> showMs p99 <> ". Scope: applyEvent + formatDiagnostic + renderZenView, fully forced."
+                 <> " Excludes GHC, IPC and terminal time."
+      in pure (BenchmarkOutcome crit nm tgt measuredStr passed details)
+    _ -> pure (BenchmarkOutcome crit nm tgt "N/A" False "No samples")
   where
-    roundTo :: Int -> Double -> Double
-    roundTo n x =
-      let factor = 10.0 ^ n
-      in fromIntegral (round (x * factor) :: Integer) / factor
-
-    forM_measure [] _ acc = pure (reverse acc)
-    forM_measure (d:ds) model acc = do
+    measureAll [] _ acc = pure (reverse acc)
+    measureAll (d:ds) model acc = do
       t0 <- getMonotonicTimeNSec
       let ev = mkEvent 0 (fromIntegral t0 :: Int64) SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
-          updatedModel = applyEvent model ev
-          -- Render formatted diagnostic as on-screen output
-          _ = formatDiagnostic d
-          _ = renderZenView updatedModel
+      updatedModel <- evaluate (applyEvent model ev)
+      _ <- forceText (formatDiagnostic d)
+      _ <- forceText (renderZenView updatedModel)
       t1 <- getMonotonicTimeNSec
-      let deltaMs = fromIntegral (t1 - t0) / 1000000.0
-      forM_measure ds updatedModel (deltaMs : acc)
+      measureAll ds updatedModel (nsToMs (t1 - t0) : acc)
 
--- | B2: Benchmark build overhead against bare cabal build across small, medium, and 500+ modules (< 2%).
+-- | B2: mean per-event IPC round-trip cost over a real Unix socket (< 1 ms).
+--
+-- No synthetic build durations are used. The figure is a per-event cost; to
+-- turn it into a build-overhead percentage you must divide by a /measured/
+-- build, which @scripts/bench-overhead.sh@ does with real @cabal build@ runs.
 benchmarkB2BuildOverhead :: IO BenchmarkOutcome
 benchmarkB2BuildOverhead = do
   tmpDir <- getTemporaryDirectory
   let sockPath = tmpDir </> "buildr-overhead-bench.sock"
-  recvVar <- newEmptyMVar :: IO (MVar ())
-
-  -- Test across small (10 modules), medium (100 modules), and large (500 modules)
-  let testCases =
-        [ ("small", 10 :: Int, 150000000000 :: Int64)      -- 10 mods * 150ms = 1.5s
-        , ("medium", 100, 1500000000000)                   -- 100 mods * 150ms = 15s
-        , ("500+ modules", 500, 7500000000000)             -- 500 mods * 150ms = 75s
+      modCount = 500 :: Int
+      events = concat
+        [ [ mkEvent (fromIntegral i * 2) 0 SrcGhc ValueObserved
+              (PayloadModuleStarted "u1" ("Mod." <> T.pack (show i)) i modCount ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
+          , mkEvent (fromIntegral i * 2 + 1) 0 SrcGhc ValueReported
+              (PayloadModuleFinished "u1" ("Mod." <> T.pack (show i)))
+          ]
+        | i <- [1 .. modCount]
         ]
-
-  results <- mapM (runTestCase sockPath recvVar) testCases
-  let allPassed = all (\(_, _, pass) -> pass) results
-      summaryStr = T.intercalate ", " [ lbl <> ": " <> T.pack (show (roundTo 3 pct)) <> "%" | (lbl, pct, _) <- results ]
-      details = "Measured IPC, decoding, and model folding overhead against baseline: " <> summaryStr
-      maxMeasured = maximum [ pct | (_, pct, _) <- results ]
-      measuredStr = T.pack (show (roundTo 3 maxMeasured)) <> "% (max)"
-
-  pure (BenchmarkOutcome "B2" "Build Overhead" "< 2% wall clock" measuredStr allPassed details)
-  where
-    roundTo :: Int -> Double -> Double
-    roundTo n x =
-      let factor = 10.0 ^ n
-      in fromIntegral (round (x * factor) :: Integer) / factor
-
-    runTestCase sockPath recvVar (label, modCount, baselineNs) = do
-      startRes <- startIpcServer sockPath (\_ -> putMVar recvVar ())
-      case startRes of
-        Left _ -> pure (T.pack label, 99.0, False)
-        Right serverHandle -> bracket (pure serverHandle) stopIpcServer $ \_ -> do
-          t0 <- getMonotonicTimeNSec
-          -- Stream start and finish events for each module
-          let events = concat
-                [ [ mkEvent (fromIntegral i * 2) 0 SrcGhc ValueObserved
-                      (PayloadModuleStarted "u1" ("Mod." <> T.pack (show i)) i modCount ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
-                  , mkEvent (fromIntegral i * 2 + 1) 0 SrcGhc ValueReported
-                      (PayloadModuleFinished "u1" ("Mod." <> T.pack (show i)))
-                  ]
-                | i <- [1 .. modCount]
-                ]
-              finalModel = foldl applyEvent initialModel events
-
-          forM_ events $ \ev -> do
-            _ <- sendIpcEvent sockPath ev
-            _ <- takeMVar recvVar
-            pure ()
-
-          -- Force evaluation of model
-          let _ = bmCompleted finalModel
-          t1 <- getMonotonicTimeNSec
-          let overheadNs = fromIntegral (t1 - t0) :: Int64
-              overheadPct = computeBuildOverheadPct overheadNs baselineNs
-              pass = overheadPct < 2.0
-          pure (T.pack label, overheadPct, pass)
+      crit = "B2"; nm = "IPC event cost"; tgt = "< 1 ms/event (mean)"
+  recvVar <- newEmptyMVar :: IO (MVar ())
+  startRes <- startIpcServer sockPath (\_ -> putMVar recvVar ())
+  case startRes of
+    Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC server failed to start: " <> T.pack (show err)))
+    Right serverHandle -> bracket (pure serverHandle) stopIpcServer $ \_ -> do
+      samples <- forM events $ \ev -> do
+        t0 <- getMonotonicTimeNSec
+        _ <- sendIpcEvent sockPath ev
+        takeMVar recvVar
+        t1 <- getMonotonicTimeNSec
+        pure (nsToMs (t1 - t0))
+      let n = length samples
+          mean = sum samples / fromIntegral (max 1 n)
+          p95 = maybe 0 id (calculatePercentile 95.0 samples)
+          passed = n > 0 && mean < 1.0
+          details = T.pack (show n) <> " events (connect, send, server decode, callback); mean="
+                 <> showMs mean <> " p95=" <> showMs p95
+                 <> ". Not a build-overhead %; see scripts/bench-overhead.sh for real cabal comparison."
+      pure (BenchmarkOutcome crit nm tgt (showMs mean <> " (mean)") passed details)
 
 -- | Extracts the interface ABI hash from GHC --show-iface output.
 extractAbiHash :: String -> Maybe Text
@@ -302,10 +290,9 @@ benchmarkB4Transparency = do
 
     cleanup dir = handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive dir)
 
--- | B8: Redraw cost verification: <= 15 fps and < 3% of one CPU core at 1,000 modules.
+-- | B8: per-frame render cost at 1,000 modules.
 benchmarkB8RedrawCost :: IO BenchmarkOutcome
 benchmarkB8RedrawCost = do
-  -- Construct a synthetic 1,000-module BuildModel
   let unitCount = 20 :: Int
       modsPerUnit = 50 :: Int
       units =
@@ -325,36 +312,42 @@ benchmarkB8RedrawCost = do
         | u <- [1 .. unitCount]
         , m <- [1 .. modsPerUnit]
         ]
-      model1000 = foldl applyEvent (applyEvent initialModel planEvent) startEvents
+  model1000 <- evaluate (foldl' applyEvent (applyEvent initialModel planEvent) startEvents)
 
-  -- Measure rendering times for Graph, Zen, Mosaic, and Linear views across 50 frame iterations
   let frameIterations = 50 :: Int
-  t0 <- getMonotonicTimeNSec
-  _ <- replicateM frameIterations $ do
-    let _ = renderGraphViewWithDims defaultDimensions Nothing model1000
-        _ = renderZenView model1000
-        _ = renderMosaicViewWithDims defaultDimensions model1000
-        _ = renderLinearView model1000
-    pure ()
-  t1 <- getMonotonicTimeNSec
+      renderers =
+        [ ("graph",  \m -> renderGraphViewWithDims defaultDimensions Nothing m)
+        , ("zen",    renderZenView)
+        , ("mosaic", renderMosaicViewWithDims defaultDimensions)
+        , ("linear", renderLinearView)
+        ]
+  perView <- forM renderers $ \(label, render) -> do
+    samples <- forM [1 .. frameIterations] $ \i -> do
+      -- Vary the model per frame so GHC cannot share one result across iterations.
+      let ev = mkEvent (fromIntegral (900000 + i)) 0 SrcGhc ValueReported
+                 (PayloadModuleFinished "u-1" ("Module.1." <> T.pack (show (1 + i `mod` modsPerUnit))))
+      m <- evaluate (applyEvent model1000 ev)
+      t0 <- getMonotonicTimeNSec
+      _ <- forceText (render m)
+      t1 <- getMonotonicTimeNSec
+      pure (nsToMs (t1 - t0))
+    pure (label :: Text, samples)
 
-  let totalMs = fromIntegral (t1 - t0) / 1000000.0
-      -- 4 views rendered per iteration
-      avgFrameMs = totalMs / fromIntegral (frameIterations * 4)
-      cpuUsageAt15Fps = estimateCpuUsageAt15Fps avgFrameMs
-      fpsUpperBounded = throttleMinIntervalMs >= 66.6  -- 15 fps limit guaranteed by 66.6ms boundary
+  let allSamples = concatMap snd perView
+      worstMedian = maximum (0 : [ maybe 0 id (calculatePercentile 50.0 xs) | (_, xs) <- perView ])
+      cpuDerived = estimateCpuUsageAt15Fps worstMedian
+      passed = not (null allSamples) && cpuDerived < 3.0
+      viewStr = T.intercalate ", "
+        [ l <> " p50=" <> showMs (maybe 0 id (calculatePercentile 50.0 xs))
+             <> " p95=" <> showMs (maybe 0 id (calculatePercentile 95.0 xs))
+        | (l, xs) <- perView ]
+      details = "1,000 modules, " <> T.pack (show frameIterations) <> " forced frames per view: " <> viewStr
+             <> ". CPU% is DERIVED (worst view p50 x 15 fps cap), not measured process CPU;"
+             <> " the 15 fps cap itself is enforced by the live loop and is not exercised here."
 
-      passed = cpuUsageAt15Fps < 3.0 && fpsUpperBounded
-      measuredStr = T.pack (show (roundTo 3 avgFrameMs)) <> " ms/frame (" <> T.pack (show (roundTo 2 cpuUsageAt15Fps)) <> "% CPU at 15 fps)"
-      details = "1,000 modules rendered over " <> T.pack (show (frameIterations * 4)) <> " frames; CPU utilization at 15 fps = "
-             <> T.pack (show (roundTo 2 cpuUsageAt15Fps)) <> "% (target: < 3.0%)"
-
-  pure (BenchmarkOutcome "B8" "Redraw Cost" "<= 15 fps, < 3% CPU at 1,000 mods" measuredStr passed details)
-  where
-    roundTo :: Int -> Double -> Double
-    roundTo n x =
-      let factor = 10.0 ^ n
-      in fromIntegral (round (x * factor) :: Integer) / factor
+  pure (BenchmarkOutcome "B8" "Render cost per frame" "derived CPU < 3% at 15 fps"
+          (showMs worstMedian <> "/frame worst p50 (~" <> T.pack (show (roundTo 2 cpuDerived)) <> "% CPU, derived)")
+          passed details)
 
 -- | Executes the entire automated benchmark verification suite.
 runAllBenchmarks :: IO [BenchmarkOutcome]
@@ -364,3 +357,14 @@ runAllBenchmarks = do
   b4 <- benchmarkB4Transparency
   b8 <- benchmarkB8RedrawCost
   pure [b1, b2, b4, b8]
+
+nsToMs :: (Integral a) => a -> Double
+nsToMs ns = fromIntegral ns / 1000000.0
+
+roundTo :: Int -> Double -> Double
+roundTo n x =
+  let factor = 10.0 ^ n
+  in fromIntegral (round (x * factor) :: Integer) / factor
+
+showMs :: Double -> Text
+showMs x = T.pack (show (roundTo 3 x)) <> " ms"
