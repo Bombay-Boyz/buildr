@@ -7,6 +7,11 @@
 #   noop         nothing changed since the last build
 #   edit         one module touched (a comment appended to the last module)
 #
+# Budget (B2, restated 2026-11-30 from measured worst cases plus margin; it
+# keeps -ddump-timings, the source of every per-module phase time):
+#   no-op  <= +0.05 s     one-module edit <= +0.10 s     clean <= +8 %
+# The script exits 1 if any scenario is over budget.
+#
 # usage: scripts/bench-overhead.sh <project-dir> [runs=5] [edit-file]
 set -euo pipefail
 proj=${1:?project dir}; runs=${2:-5}
@@ -18,6 +23,7 @@ run_build() { if [ "$1" = plain ]; then cabal build -v0 >/dev/null; else buildr 
 cabal build --only-dependencies -v0 >/dev/null
 cp "$edit" "$edit.bench-orig"; trap 'mv "$edit.bench-orig" "$edit"' EXIT
 echo "ghc: $(ghc --numeric-version)  cabal: $(cabal --numeric-version)  host: $(uname -sm)  runs: $runs  edit: $edit"
+over=0
 for scenario in clean noop edit; do
   plain=(); wrapped=()
   for i in $(seq "$runs"); do
@@ -34,5 +40,14 @@ for scenario in clean noop edit; do
     done
   done
   mp=$(median "${plain[@]}"); mw=$(median "${wrapped[@]}")
-  echo "$scenario: median plain=${mp}s buildr=${mw}s delta=$(echo "$mw - $mp" | bc)s overhead=$(echo "scale=1; ($mw - $mp) * 100 / $mp" | bc)%"
+  delta=$(echo "$mw - $mp" | bc); pct=$(echo "scale=1; ($mw - $mp) * 100 / $mp" | bc)
+  case $scenario in
+    clean) ok=$(echo "$pct <= 8" | bc) ; budget="+8%" ;;
+    noop)  ok=$(echo "$delta <= 0.05" | bc) ; budget="+0.05s" ;;
+    edit)  ok=$(echo "$delta <= 0.10" | bc) ; budget="+0.10s" ;;
+  esac
+  verdict=$([ "$ok" = 1 ] && echo within || echo OVER)
+  [ "$ok" = 1 ] || over=1
+  echo "$scenario: median plain=${mp}s buildr=${mw}s delta=${delta}s overhead=${pct}% budget ${budget}: ${verdict}"
 done
+exit $over

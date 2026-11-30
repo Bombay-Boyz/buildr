@@ -45,7 +45,55 @@ Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Docume
 
 ---
 
-## Installation & Invocations
+## Install
+
+```bash
+git clone https://github.com/Bombay-Boyz/buildr.git && cd buildr
+cabal install exe:buildr exe:buildr-ghc exe:cabal-buildr --overwrite-policy=always
+```
+
+This puts three programs in cabal's install directory (shown at the end of `cabal install`; usually `~/.local/bin` or `~/.cabal/bin`), which must be on your `PATH`:
+
+* `buildr` — the command you run;
+* `buildr-ghc` — the compiler shim buildr points cabal at; it must sit next to `buildr` or on `PATH`;
+* `cabal-buildr` — lets you type `cabal buildr …` instead.
+
+Check the setup with `buildr doctor`. Nothing about plain `cabal build` changes: buildr only adds `-w <shim>` to the cabal it starts itself.
+
+## Uninstall
+
+```bash
+rm "$(command -v buildr)" "$(command -v buildr-ghc)" "$(command -v cabal-buildr)"
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/buildr"        # timing history and build summaries
+rm -rf "${XDG_RUNTIME_DIR:-/tmp}/buildr" /tmp/buildr-"$(id -u)"   # stable shim link; session dirs are removed after each build
+```
+
+Delete `buildr.toml` from projects and `~/.config/buildr/` if you created them.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `buildr-ghc` not found | It must be next to `buildr` or on `PATH`; `buildr doctor` shows where it looked. |
+| Module rows never appear, only package lines | The shim is not being used: run `buildr doctor`; if you mixed `cabal build` and `buildr build`, the first run after a switch reconfigures once. |
+| Garbled live view | Report your terminal; meanwhile use `--view plain` (append-only, no cursor movement) or `--view compact`. |
+| Terminal left without a cursor after a crash | `printf '\033[?25h'` or `reset`. buildr restores it on normal exit, Ctrl+C and SIGTERM. |
+| Want to see exactly what GHC printed | It is printed unchanged above the live view; `--record trace.jsonl` keeps every event. |
+
+## Compatibility
+
+| | Tested | Notes |
+|---|---|---|
+| GHC 9.10.1 | **yes** (Linux aarch64) | build, test suite, real builds through buildr |
+| GHC 9.12 | no | in the CI matrix; never run yet |
+| GHC < 9.10 | not supported | needs `-fdiagnostics-as-json` |
+| cabal-install 3.12.1 | **yes** | |
+| Linux | **yes** (aarch64) | x86_64 only through CI |
+| macOS | no | in the CI matrix; never run yet |
+| Windows | no | Named Pipe code type-checks against Win32 stubs only; see Platform support |
+| Terminals | xterm-compatible emulator (`pyte`) | iTerm2, Terminal.app, Ghostty, tmux untested |
+
+## Invocations
 
 ### 1. Build and Test
 ```bash
@@ -156,7 +204,7 @@ theme = "rasika"          # rasika | monochrome | nord | solarized
 
 | Capability | Linux / macOS | Windows |
 |---|---|---|
-| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | **Not implemented.** Named Pipes are not built; only Cabal's own stdout lines are observed. |
+| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | Named Pipe `\\.\pipe\buildr-<session>` (local clients only). **Written but never compiled or run on Windows**: it type-checks against Win32 stubs (`scripts/typecheck-windows.sh`). The ghc shim is installed as a symlink, which Windows only allows with Developer Mode or admin rights. |
 | Cancelling the build tree | Signal forwarded to the Cabal process group | Child spawned in a Win32 Job Object (`use_process_jobs`); `terminateProcess` ends the job. Kill-on-close is not configured. **No Windows CI yet.** |
 | Terminal output | VT sequences | VT sequences after `enableVirtualTerminalProcessing` |
 
