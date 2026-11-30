@@ -28,14 +28,15 @@ import Buildr.Cli.Toolchain
       resolveCompanionBinary,
       detectHistoryCtx )
 import Buildr.Cli.Tui
-    ( consoleClear,
-      consolePrintAbove,
+    ( LiveConsole,
+      TuiState(tsDimensions),
       defaultTuiState,
       interactiveInputLoop,
-      liveRenderLoop,
       newLiveConsole,
-      LiveConsole,
-      TuiState(tsDimensions) )
+      consoleNotify,
+      consolePrintAbove,
+      consoleClear,
+      liveRenderLoop )
 import Buildr.Cli.Watch ( scanSourceModTimes, hasFileChanges )
 import Buildr.Compare
     ( compareBuilds,
@@ -46,6 +47,24 @@ import Buildr.Compare
       summarizeBuild )
 import Buildr.Error ( describeError, BuildrError(BuildrIpcError) )
 import Buildr.Event
+    ( encodeEventLine,
+      mkEvent,
+      parseCabalLifecycleLine,
+      BuildCounts(BuildCounts),
+      BuildOutcome(BuildFailed, BuildSuccess),
+      DiagnosticPayload(diagSpan, diagMessage, diagHints),
+      ErrorStyle(ErrorClassic, ErrorFriendly),
+      Event(eventTimestamp, eventPayload, eventSeq),
+      EventPayload(PayloadDiagnostic, PayloadSlotsChanged,
+                   PayloadBuildStarted, PayloadPlanReady, PayloadBuildDone,
+                   PayloadGraphKnown, PayloadModuleFinished),
+      EventSource(SrcCabal, SrcPlan, SrcBuildr, SrcGraph),
+      ModuleName(..),
+      PlanUnit(puStyle, puComponent, puId),
+      SourceSpan(spanFile),
+      UnitId(..),
+      UnitStyle(StyleLocal),
+      ValueKind(ValueObserved, ValueDerived, ValueReported) )
 import Buildr.Grammar ( ViewMode(..) )
 import Buildr.Graph ( discoverUnitGraph )
 import Buildr.Hinsight
@@ -248,7 +267,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
             Nothing -> pure ()
 
-          let handler = onIpcEvent hctx modelVar cacheVar logEvent explainHoles
+          console <- newLiveConsole
+          let handler ev = onIpcEvent hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
           gate <- newPlanGate (isJust upfront)
           let gated = gatedEvent gate handler
               openWith us = openPlanGate gate handler $ do
@@ -284,7 +304,6 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                   -- view; a pipe or log never receives cursor-movement sequences.
                   outTty <- hIsTerminalDevice stdout
                   let live = outTty && viewMode /= ViewPlain
-                  console <- newLiveConsole
                   let stopLive mt = mapM_ (\t -> killThread t >> consoleClear console) mt
                   bracket (if live
                              then Just <$> forkIO (liveRenderLoop console caps resolvedTheme modelVar tuiVar)

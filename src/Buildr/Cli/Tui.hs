@@ -22,6 +22,7 @@ module Buildr.Cli.Tui
   , newLiveConsole
   , consolePrintAbove
   , consoleClear
+  , consoleNotify
   ) where
 
 import Buildr.Cli.Toolchain ( toolVersion )
@@ -50,13 +51,23 @@ import Buildr.Theme ( Theme )
 import Buildr.View ( renderViewWithDimsAndCaps )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.MVar
-    ( MVar, modifyMVar_, newMVar, readMVar )
-import Control.Monad ( forever, unless )
+    ( MVar,
+      modifyMVar_,
+      newEmptyMVar,
+      newMVar,
+      readMVar,
+      takeMVar,
+      tryPutMVar )
+import Control.Monad ( when, forever, unless, void )
+import Data.IORef ( newIORef, readIORef, writeIORef )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
+import Data.Word ( Word64 )
+import GHC.Clock ( getMonotonicTimeNSec )
 import System.Environment ( lookupEnv )
 import System.IO ( stdout, stdin, hFlush, hReady )
 import System.Process ( createProcess, proc )
+import System.Timeout ( timeout )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map ( elems, findWithDefault )
 import qualified Data.Text as T
@@ -227,10 +238,15 @@ interactiveInputLoop tuiVar modelVar = forever $ do
 -- write to the terminal during a live build goes through it, so permanent
 -- output (diagnostics) is printed /above/ the frame instead of being painted
 -- over, and the frame can be erased before the summary (VIS-5, Rule 7).
-newtype LiveConsole = LiveConsole (MVar Int)
+data LiveConsole = LiveConsole !(MVar Int) !(MVar ())
+  -- ^ lines painted now; "something changed" signal for the renderer
 
 newLiveConsole :: IO LiveConsole
-newLiveConsole = LiveConsole <$> newMVar 0
+newLiveConsole = LiveConsole <$> newMVar 0 <*> newEmptyMVar
+
+-- | Wakes the renderer: the model changed. Never blocks.
+consoleNotify :: LiveConsole -> IO ()
+consoleNotify (LiveConsole _ dirty) = void (tryPutMVar dirty ())
 
 eraseFrame :: Int -> Text
 eraseFrame n
@@ -241,23 +257,33 @@ eraseFrame n
 -- | Erases the frame, prints @txt@ permanently, and leaves the frame to be
 -- repainted below it on the next tick.
 consolePrintAbove :: LiveConsole -> Text -> IO ()
-consolePrintAbove (LiveConsole v) txt = modifyMVar_ v $ \n -> do
+consolePrintAbove (LiveConsole v _) txt = modifyMVar_ v $ \n -> do
   TIO.putStr (eraseFrame n <> txt <> (if "\n" `T.isSuffixOf` txt then "" else "\n"))
   hFlush stdout
   pure 0
 
 -- | Erases the live frame entirely (end of build).
 consoleClear :: LiveConsole -> IO ()
-consoleClear (LiveConsole v) = modifyMVar_ v $ \n -> do
+consoleClear (LiveConsole v _) = modifyMVar_ v $ \n -> do
   TIO.putStr (eraseFrame n) >> hFlush stdout
   pure 0
 
--- | Refreshes the live frame at a steady 12.5 fps (Rule 5) with the latest
--- model and terminal size (§7, §17, §19, §20).
+-- | Event-driven live frame (Rule 5, pending C1): a frame is drawn as soon
+-- as something changes, but never more than 20 times a second; with no
+-- events it still refreshes every 250 ms so elapsed times keep moving.
+-- Measured before: fixed 80 ms tick, p95 57 ms event-to-screen, and modules
+-- that finished within one tick never appeared at all.
 liveRenderLoop :: LiveConsole -> TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
-liveRenderLoop (LiveConsole linesVar) caps theme modelVar tuiVar =
+liveRenderLoop (LiveConsole linesVar dirty) caps theme modelVar tuiVar = do
+ lastRef <- newIORef (0 :: Word64)
  forever $ do
-  threadDelay 80000
+  _ <- timeout 250000 (takeMVar dirty)
+  now <- getMonotonicTimeNSec
+  lastT <- readIORef lastRef
+  let minGapNs = 50000000 :: Word64          -- 20 fps cap (indicatif's default draw rate)
+      waitNs = if now - lastT < minGapNs then minGapNs - (now - lastT) else 0
+  when (waitNs > 0) (threadDelay (fromIntegral (waitNs `div` 1000)))
+  getMonotonicTimeNSec >>= writeIORef lastRef
   dims <- getTerminalDimensions
   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = dims })
   tState <- readMVar tuiVar
