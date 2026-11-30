@@ -24,6 +24,13 @@
 * No separate `cabal build --dry-run`: clean-build overhead 25 % → 3–6 %.
 * `--errors` style now actually reaches the wrapper (it was parsed but unused). "Next steps" suggests a package name (a unit id is not a valid cabal target).
 * Decoder accepts the field names of docs/event-protocol-v1.md as well as the encoder's; the demo traces had lines silently dropped (the failure demo's error never showed). `replay` reports undecodable lines.
+* Event protocol: the spec is canonical. buildr now writes the spec's field names for every event kind (old traces still load); `BuildStarted` is emitted; trace `seq` runs 1…N and `t` counts from build start; the module source path (lost to a collision with the envelope's `src`) is kept as `sourcePath`. Every JSON example in the spec is a test.
+* Live view: redraws on change, capped at 20 fps (event → screen p95 57 ms → 44–51 ms); last finished phase shown honestly; local vs dependency unit counts; remaining-time estimate from history ("unknown" without it); compact one-line mode (`--view compact`).
+* Summary: errors grouped by file with codes and the modules they block, "fix first", warnings grouped by code.
+* IPC: one thread per wrapper connection (a second parallel wrapper could stall GHC); Windows Named Pipe transport (type-checked against Win32 stubs only; never run on Windows); the Windows build had never compiled and now type-checks under `-Werror`.
+* History pruned and capped. `buildr doctor` no longer prints an unverified "100%" claim.
+* Build-overhead target B2 restated as an enforced budget (`scripts/bench-overhead.sh` exits 1 when over: no-op +0.05 s, edit +0.10 s, clean +8%).
+* New measurement scripts: `bench-latency.py`, `test-resize.py`, `compare/` (buildr vs Rich vs Cargo format), `typecheck-windows.sh`. Docs: install/uninstall/troubleshooting, compatibility matrix, terminal backend decision, comparison results, issue template.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 
