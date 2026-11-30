@@ -112,6 +112,10 @@ import Buildr.Ipc
   , resolveIpcPath
   , startIpcServer
   , stopIpcServer
+  , IpcServerHandle
+  , IpcStats (..)
+  , ipcServerStats
+  , createPrivateSessionDir
   )
 import Buildr.Model
   ( BuildModel (..)
@@ -136,6 +140,7 @@ import Buildr.Signal
   , withTerminalRestored
   , withWindowResizeHandler
   )
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Buildr.Terminal
   ( TaskbarState (..)
   , TerminalCaps (..)
@@ -144,6 +149,7 @@ import Buildr.Terminal
   , effectiveViewMode
   , formatOsc9Progress
   , getTerminalDimensions
+  , paintFrame
   )
 import Buildr.Theme
   ( ColorDepth (..)
@@ -170,7 +176,7 @@ import Control.Concurrent
   , threadDelay
   )
 import Control.Concurrent.Async (async, wait)
-import Control.Exception (IOException, SomeException, bracket, catch, try)
+import Control.Exception (IOException, SomeException, bracket, catch, handle, try)
 import Control.Monad (filterM, foldM, forever, unless, when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC8
@@ -193,8 +199,8 @@ import System.Directory
   , findExecutable
   , getCurrentDirectory
   , getModificationTime
-  , getTemporaryDirectory
   , listDirectory
+  , removeDirectoryRecursive
   )
 import System.Environment (getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess, exitWith)
@@ -206,6 +212,7 @@ import System.IO
   , hIsTerminalDevice
   , hReady
   , stderr
+  , hPutStrLn
   , stdin
   , stdout
   )
@@ -823,10 +830,19 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           initialCache <- loadHistoryCache histPath
           cacheVar <- newMVar initialCache
 
-          -- 2. Setup IPC socket and wrapper directory
-          tmpDir <- getTemporaryDirectory
-          let sockPath = tmpDir </> "buildr-ipc.sock"
-              wrapBinDir = tmpDir </> "buildr-bin"
+          -- 2. Setup IPC socket and wrapper directory in a private, per-session
+          --    runtime directory (audit R-11): no fixed shared /tmp path, so
+          --    concurrent sessions cannot collide or hijack each other's socket.
+          sessDir <- createPrivateSessionDir >>= \case
+            Left ipcErr -> TIO.putStrLn (describeError (BuildrIpcError ipcErr)) >> exitFailure
+            Right d     -> pure d
+          let sockPath = sessDir </> "ipc.sock"
+              wrapBinDir = sessDir </> "bin"
+              cleanupServer res = do
+                case res of
+                  Right h -> reportIpcStats h >> stopIpcServer h
+                  Left _  -> pure ()
+                handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive sessDir)
           createDirectoryIfMissing True wrapBinDir
 
           -- Locate buildr-ghc with canonical absolute path
@@ -934,8 +950,15 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                           summaryModel <- attachFailedStoreLogs finalModel
                           TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
                         exitWith code
-  where
-    cleanupServer _ = pure ()
+
+-- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
+reportIpcStats :: IpcServerHandle -> IO ()
+reportIpcStats h = do
+  st <- ipcServerStats h
+  when (isMalformed st > 0 || isOversized st > 0) $
+    hPutStrLn stderr ("buildr: IPC dropped " <> show (isMalformed st) <> " malformed and "
+                      <> show (isOversized st) <> " oversized frame(s); "
+                      <> show (isAccepted st) <> " accepted")
 
 -- | Automatically inspects failed store units and attaches the last 20 lines of their log files (§16).
 attachFailedStoreLogs :: BuildModel -> IO BuildModel
@@ -1197,7 +1220,9 @@ interactiveInputLoop tuiVar modelVar = forever $ do
 
 -- | Periodically refreshes terminal display with latest model state and dynamic dimensions (§7, §17, §19, §20).
 liveRenderLoop :: TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
-liveRenderLoop caps theme modelVar tuiVar = forever $ do
+liveRenderLoop caps theme modelVar tuiVar = do
+ prevLinesRef <- newIORef (0 :: Int)
+ forever $ do
   threadDelay 150000
   dims <- getTerminalDimensions
   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = dims })
@@ -1216,10 +1241,12 @@ liveRenderLoop caps theme modelVar tuiVar = forever $ do
         taskbarSt = if failedCount > 0 then TaskbarError else TaskbarNormal
         osc9 = formatOsc9Progress caps taskbarSt pct
 
-    putStr "\r\ESC[K"
+    prevLines <- readIORef prevLinesRef
+    let (paint, nowLines) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
     unless (T.null osc9) (TIO.putStr osc9)
-    TIO.putStr frame
+    TIO.putStr paint
     hFlush stdout
+    writeIORef prevLinesRef nowLines
 
 -- | Purely checks if a file is a source or project configuration file watched by buildr (§18).
 isSourceFile :: FilePath -> Bool

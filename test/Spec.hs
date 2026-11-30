@@ -17,6 +17,7 @@
 --   * Cabal plan.json decoding and validation
 module Main (main) where
 
+import Audit (runAuditTests)
 import Buildr.Core
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, throwIO, try)
@@ -1358,6 +1359,7 @@ main = do
   winEditorOk <- runWindowsAndEditorProtocolTests
   nonHaskellOk <- runNonHaskellProducerTests
   benchOk <- runBenchmarkSuite
+  auditOk <- runAuditTests
 
   res1 <- quickCheckResult (withNumTests 100 prop_eventJsonRoundTrip)
   res2 <- quickCheckResult (withNumTests 200 prop_barWidthRespectsBounds)
@@ -1417,7 +1419,7 @@ main = do
   res56 <- quickCheckResult (withNumTests 100 prop_colorDowngradeContrastPreserved)
   res57 <- quickCheckResult (withNumTests 100 prop_asciiGlyphSetPurity)
 
-  let allPassed = bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
+  let allPassed = auditOk && bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
                       && isSuccess res1 && isSuccess res2 && isSuccess res3
                       && isSuccess res4 && isSuccess res5 && isSuccess res6
                       && isSuccess res7 && isSuccess res8 && isSuccess res9

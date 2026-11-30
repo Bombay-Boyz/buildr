@@ -1,0 +1,314 @@
+-- |
+-- Module      : Audit
+-- Description : Regression tests for the Nov 2026 technical audit (R-01 .. R-11).
+--
+-- Each group names the audit item it closes. These run inside the
+-- buildr-test executable (see Spec.main).
+module Audit
+  ( runAuditTests
+  ) where
+
+import Buildr.Core
+import Control.Exception (evaluate)
+import Control.Monad (forM_, unless, when)
+import qualified Data.ByteString.Char8 as BSC8
+import Data.IORef
+import Data.Int (Int64)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isJust)
+import Data.Text (Text)
+import qualified Data.Text as T
+import GHC.Stats (getRTSStats, getRTSStatsEnabled, max_live_bytes)
+import System.Mem (performMajorGC)
+import Test.QuickCheck
+
+-- ---------------------------------------------------------------------------
+-- Minimal VT screen emulator (R-01)
+--
+-- Models exactly the subset buildr emits for live frames: printable cells
+-- (using 'charCellWidth'), CR, LF with scrolling, CSI n A, CSI K, CSI J,
+-- SGR and private modes (ignored), OSC (ignored), and xterm-style autowrap.
+-- Counts lines scrolled off the top, i.e. scrollback growth.
+
+data Screen = Screen
+  { scRows     :: !Int
+  , scCols     :: !Int
+  , scLines    :: ![[Char]]   -- ^ each row as a list of cells (' ' = blank, '\0' = wide continuation)
+  , scRow      :: !Int
+  , scCol      :: !Int
+  , scScrolled :: !Int
+  }
+
+blankRow :: Int -> [Char]
+blankRow c = replicate c ' '
+
+newScreen :: Int -> Int -> Int -> Screen
+newScreen rows cols startRow = Screen rows cols (replicate rows (blankRow cols)) startRow 0 0
+
+setRow :: Int -> [Char] -> [[Char]] -> [[Char]]
+setRow i r ls = take i ls ++ [r] ++ drop (i + 1) ls
+
+feed :: Screen -> String -> Screen
+feed sc [] = sc
+feed sc ('\ESC':'[':cs) =
+  let (params, rest) = span (\c -> not (c >= '@' && c <= '~')) cs
+  in case rest of
+       (final:rest') -> feed (csi sc params final) rest'
+       []            -> sc
+feed sc ('\ESC':']':cs) = feed sc (dropOsc cs)
+  where dropOsc ('\a':r) = r
+        dropOsc ('\ESC':'\\':r) = r
+        dropOsc (_:r) = dropOsc r
+        dropOsc [] = []
+feed sc ('\r':cs) = feed sc { scCol = 0 } cs
+feed sc ('\n':cs) = feed (lineFeed sc) cs
+feed sc ('\x200D':_:cs) = feed sc cs   -- ZWJ joins the next code point into the previous glyph
+feed sc (ch:cs) = feed (putCell sc ch) cs
+
+lineFeed :: Screen -> Screen
+lineFeed sc
+  | scRow sc + 1 >= scRows sc =
+      sc { scLines = drop 1 (scLines sc) ++ [blankRow (scCols sc)], scScrolled = scScrolled sc + 1 }
+  | otherwise = sc { scRow = scRow sc + 1 }
+
+putCell :: Screen -> Char -> Screen
+putCell sc ch =
+  let w = charCellWidth ch
+  in if w == 0 then sc else
+     let sc' = if scCol sc + w > scCols sc then (lineFeed sc) { scCol = 0 } else sc
+         r = scLines sc' !! scRow sc'
+         c = scCol sc'
+         cells = if w == 2 then [ch, '\0'] else [ch]
+         r' = take c r ++ cells ++ drop (c + w) r
+     in sc' { scLines = setRow (scRow sc') r' (scLines sc'), scCol = c + w }
+
+csi :: Screen -> String -> Char -> Screen
+csi sc params final = case final of
+  'A' -> let n = max 1 (readOr 1 params) in sc { scRow = max 0 (scRow sc - n) }
+  'K' -> let r = scLines sc !! scRow sc
+             r' = take (scCol sc) r ++ replicate (scCols sc - scCol sc) ' '
+         in sc { scLines = setRow (scRow sc) r' (scLines sc) }
+  'J' -> let r = scLines sc !! scRow sc
+             r' = take (scCol sc) r ++ replicate (scCols sc - scCol sc) ' '
+             below = replicate (scRows sc - scRow sc - 1) (blankRow (scCols sc))
+         in sc { scLines = take (scRow sc) (scLines sc) ++ [r'] ++ below }
+  _   -> sc   -- SGR 'm', private modes 'h'/'l', etc.
+  where
+    readOr d p = case reads (filter (`elem` ['0'..'9']) p) of
+      [(v, "")] -> v
+      _         -> d
+
+-- | Text of a screen row with wide-continuation cells removed and trailing blanks trimmed.
+rowText :: [Char] -> Text
+rowText = T.stripEnd . T.pack . filter (/= '\0')
+
+-- | What a cell grid can hold of a line: escapes stripped, zero-width and
+-- ZWJ-joined code points removed (they occupy no cell of their own).
+cellsOf :: Text -> Text
+cellsOf = T.stripEnd . T.pack . go . T.unpack
+  where
+    go ('\ESC':'[':cs) = go (drop 1 (dropWhile (\c -> not (c >= '@' && c <= '~')) cs))
+    go ('\x200D':_:cs) = go cs
+    go (c:cs) | charCellWidth c == 0 = go cs
+              | otherwise = c : go cs
+    go [] = []
+
+-- ---------------------------------------------------------------------------
+
+-- | Deterministic LCG so the 10,000-frame run is reproducible.
+lcg :: Int -> Int
+lcg x = (x * 1103515245 + 12345) `mod` 2147483648
+
+framePool :: [Text]
+framePool =
+  [ "buildr  ▸ compiling", "  Data.Map.Internal   ████████░░░░  62%", "  日本語モジュール  ok"
+  , "  Café.Résumé  e\x301", "  👍 done", "  👨\x200D👩\x200D👧 family", "x"
+  , T.replicate 120 "w"   -- wider than the terminal: must be truncated, never wrap
+  , "" ]
+
+runFrameStabilityTest :: IO Bool
+runFrameStabilityTest = do
+  let rows = 24; cols = 80; frames = 10000 :: Int
+      step (sc, prev, seed, okSoFar, firstBad) i =
+        let seed1 = lcg seed
+            height = 1 + seed1 `mod` 40          -- sometimes taller than the screen
+            ls = [ framePool !! ((seed1 `div` 7 + j * 13 + i) `mod` length framePool) | j <- [0 .. height - 1] ]
+            frame = T.unlines ls
+            (bytes, n) = paintFrame prev rows cols frame
+            sc' = feed sc (T.unpack bytes)
+            expected = map (cellsOf . truncateToCols cols) (take (rows - 1) ls)
+            origin = scRow sc' - (n - 1)
+            shown = map rowText (take n (drop origin (scLines sc')))
+            belowBlank = all (T.null . rowText) (drop (origin + n) (scLines sc'))
+            ok = origin >= 0 && shown == expected && belowBlank
+        in (sc', n, seed1, okSoFar && ok, if ok || isJust firstBad then firstBad else Just (i, expected, shown))
+      (final, _, _, allOk, bad) = foldl step (newScreen rows cols 5, 0, 42, True, Nothing) [1 .. frames]
+      -- Only the first frame(s) may scroll, to make room below the start row.
+      scrollBounded = scScrolled final <= rows
+  _ <- evaluate allOk
+  forM_ bad $ \(i, e, sh) -> putStrLn ("  R-01 first mismatch at frame " <> show i <> ":\n    want " <> show e <> "\n    got  " <> show sh)
+  putStrLn ("  R-01 frames=" <> show frames <> " scrolled=" <> show (scScrolled final)
+            <> " contentExact=" <> show allOk <> " scrollBounded=" <> show scrollBounded)
+  pure (allOk && scrollBounded)
+
+-- | The pre-fix sequence ("\r\ESC[K" + frame) for contrast: must scroll unboundedly.
+runOldPainterScrollsTest :: IO Bool
+runOldPainterScrollsTest = do
+  let frame = T.unlines (replicate 5 "row")
+      sc = foldl (\s _ -> feed s (T.unpack ("\r\ESC[K" <> frame))) (newScreen 24 80 0) [1 .. 100 :: Int]
+  putStrLn ("  R-01 legacy painter scrolled=" <> show (scScrolled sc) <> " lines over 100 frames (expected: large)")
+  pure (scScrolled sc > 100)
+
+-- ---------------------------------------------------------------------------
+-- R-06 Unicode geometry
+
+unicodeCases :: [(Text, Int)]
+unicodeCases =
+  [ ("abc", 3), ("日本語", 6), ("ｶﾀｶﾅ", 4), ("ＡＢ", 4)   -- halfwidth kana = 1, fullwidth latin = 2
+  , ("e\x301", 1), ("Café", 4), ("한국어", 6), ("\x1100\x1161", 2)
+  , ("👍", 2), ("👍🏽", 2), ("👨\x200D👩\x200D👧", 2), ("✔\xFE0F", 1)
+  , ("αβγ", 3), ("\ESC[31mred\ESC[0m", 3), ("\ESC]8;;file:///x\ESC\\link\ESC]8;;\ESC\\", 4)
+  , ("\x200B", 0), ("tab\x7F", 3)
+  ]
+
+runUnicodeWidthTests :: IO Bool
+runUnicodeWidthTests = do
+  bad <- newIORef []
+  forM_ unicodeCases $ \(t, w) ->
+    when (visibleWidth t /= w) $ modifyIORef bad ((t, visibleWidth t, w) :)
+  failures <- readIORef bad
+  forM_ failures $ \(t, got, want) -> putStrLn ("  R-06 width mismatch " <> show t <> ": got " <> show got <> ", want " <> show want)
+  pure (null failures)
+
+genCorpusText :: Gen Text
+genCorpusText = T.concat <$> listOf (elements (map fst unicodeCases ++ ["x", " ", "漢", "\x301"]))
+
+prop_truncateRespectsCells :: Property
+prop_truncateRespectsCells =
+  forAll genCorpusText $ \t -> forAll (choose (1, 40)) $ \n ->
+    let r = truncateToCols n t
+    in counterexample (show (t, n, r)) $
+         visibleWidth r <= n && (visibleWidth t > n || r == t)
+
+-- | A wide character is never split: truncating "漢漢漢" to 4 cells yields one 漢 + ellipsis.
+runWideBoundaryTest :: IO Bool
+runWideBoundaryTest = pure (truncateToCols 4 "漢漢漢" == "漢…" && truncateToCols 3 "漢漢漢" == "漢…")
+
+-- ---------------------------------------------------------------------------
+-- R-09 exact identity, R-08 lifecycle, R-07 strict fold
+
+pu :: Text -> Text -> PlanUnit
+pu uid pkg = PlanUnit uid pkg "1.0" "lib" StyleLocal [] Nothing
+
+ev :: Int64 -> EventPayload -> Event
+ev s = mkEvent s s SrcCabal ValueObserved
+
+runIdentityTests :: IO Bool
+runIdentityTests = do
+  let plan = ev 1 (PayloadPlanReady [pu "foo-1.0-inplace" "foo", pu "foo-1.0-inplace-exe" "foo", pu "foobar-1.0-inplace" "foobar"])
+      m0 = applyEvent initialModel plan
+      statusOf k m = uiStatus <$> Map.lookup k (bmUnits m)
+      building s = case s of Just (UnitBuilding _) -> True; _ -> False
+      -- "foo" names two units: ambiguous, nothing changes, and it is recorded.
+      mAmb = applyEvent m0 (ev 2 (PayloadUnitStarted "foo"))
+      ambOk = statusOf "foo-1.0-inplace" mAmb == Just UnitPlanned
+           && statusOf "foo-1.0-inplace-exe" mAmb == Just UnitPlanned
+           && statusOf "foobar-1.0-inplace" mAmb == Just UnitPlanned
+           && Map.lookup "foo" (bmUnresolved mAmb) == Just 1
+      -- "foobar" is an exact package name; must not touch "foo" units.
+      mPkg = applyEvent m0 (ev 2 (PayloadUnitStarted "foobar"))
+      pkgOk = building (statusOf "foobar-1.0-inplace" mPkg) && statusOf "foo-1.0-inplace" mPkg == Just UnitPlanned
+      -- Cabal's "pkg-version" spelling resolves on a dash boundary.
+      mVer = applyEvent m0 (ev 2 (PayloadUnitStarted "foobar-1.0"))
+      verOk = building (statusOf "foobar-1.0-inplace" mVer)
+      -- "fo" is not a prefix match any more: it is a new, unknown unit.
+      mUnk = applyEvent m0 (ev 2 (PayloadUnitStarted "fo"))
+      unkOk = Map.member "fo" (bmUnits mUnk) && statusOf "foobar-1.0-inplace" mUnk == Just UnitPlanned
+      -- Exact unit id always wins.
+      mId = applyEvent m0 (ev 2 (PayloadUnitStarted "foo-1.0-inplace-exe"))
+      idOk = building (statusOf "foo-1.0-inplace-exe" mId) && statusOf "foo-1.0-inplace" mId == Just UnitPlanned
+      results = [("ambiguous", ambOk), ("exact-pkg", pkgOk), ("pkg-version", verOk), ("no-prefix", unkOk), ("exact-id", idOk)]
+  forM_ results $ \(n, ok) -> unless ok (putStrLn ("  R-09 failed: " <> n))
+  pure (all snd results)
+
+genPayload :: Gen EventPayload
+genPayload = do
+  u <- elements ["a-1.0-inplace", "a", "b-1.0", "b", "c"]
+  m <- elements ["M.A", "M.B", "M.C"]
+  oneof
+    [ pure (PayloadUnitStarted u)
+    , pure (PayloadUnitCompleted u 0)
+    , pure (PayloadUnitFailed u 1 Nothing)
+    , pure (PayloadUnitStopped u)
+    , pure (PayloadModuleStarted u m 1 3 "s.hs" "s.o" Nothing)
+    , pure (PayloadModuleFinished u m)
+    , (\o -> PayloadBuildDone o (BuildCounts 0 0 0 0 0) 1) <$> elements [BuildSuccess, BuildFailed, BuildCancelled]
+    ]
+
+prop_lifecycleConsistent :: Property
+prop_lifecycleConsistent = forAll (listOf genPayload) $ \ps ->
+  let plan = ev 0 (PayloadPlanReady [pu "a-1.0-inplace" "a", pu "b-1.0-inplace" "b", pu "b-1.0-inplace-exe" "b"])
+      m = foldEvents initialModel (plan : zipWith ev [1 ..] ps)
+      sawDone = any (\p -> case p of PayloadBuildDone {} -> True; _ -> False) ps
+  in bmCompleted m == isJust (bmOutcome m)
+     && bmCompleted m == sawDone
+     && checkModelInvariants m
+     && foldEvents initialModel (plan : zipWith ev [1 ..] ps) == m
+
+runStrictFoldResidencyTest :: IO Bool
+runStrictFoldResidencyTest = do
+  enabled <- getRTSStatsEnabled
+  nRef <- newIORef (300000 :: Int)
+  n <- readIORef nRef   -- runtime value: the event list is produced and consumed lazily, never retained whole
+  let events = ev 0 (PayloadPlanReady [pu "u" "u"])
+             : [ ev (fromIntegral i) (PayloadModulePhase "u" ("M" <> T.pack (show (i `mod` 50))) "typecheck" (fromIntegral i) 1)
+               | i <- [1 .. n] ]
+  m <- evaluate (foldEvents initialModel events)
+  _ <- evaluate (Map.size (bmUnits m))
+  if not enabled
+    then putStrLn "  R-07 residency: RTS stats disabled (run with +RTS -T); fold completed" >> pure True
+    else do
+      performMajorGC
+      st <- getRTSStats
+      let mb = fromIntegral (max_live_bytes st) / (1024 * 1024) :: Double
+      putStrLn ("  R-07 " <> show n <> " events folded; max live = " <> show (fromIntegral (round (mb * 10) :: Int) / 10 :: Double) <> " MiB (bound 64 MiB)")
+      pure (mb < 64)
+
+-- ---------------------------------------------------------------------------
+-- R-11 IPC framing
+
+runIpcFramingTests :: IO Bool
+runIpcFramingTests = do
+  let good = encodeEventLine (ev 1 (PayloadUnitStarted "x"))
+      junk = BSC8.pack "{not json"
+      huge = BSC8.replicate (maxIpcFrameBytes + 10) 'a'
+      (evs1, st1) = feedIpcBuffer emptyIpcReader (good <> "\n" <> junk <> "\n" <> good <> "\n")
+      okMalformed = length evs1 == 2 && irMalformed st1 == 1 && irOversized st1 == 0
+      (evs2, st2) = feedIpcBuffer emptyIpcReader (huge <> "\n" <> good <> "\n")
+      okOversized = length evs2 == 1 && irOversized st2 == 1
+      -- An unterminated oversized frame must not be buffered without bound.
+      (_, st3) = feedIpcBuffer emptyIpcReader huge
+      okBounded = BSC8.length (irPending st3) == 0 && irOversized st3 == 1 && irDiscarding st3
+      (evs4, st4) = feedIpcBuffer st3 ("tail-of-huge\n" <> good <> "\n")
+      okRecover = length evs4 == 1 && not (irDiscarding st4)
+      results = [("malformed counted", okMalformed), ("oversized dropped", okOversized), ("buffer bounded", okBounded), ("resync", okRecover)]
+  forM_ results $ \(nm, ok) -> unless ok (putStrLn ("  R-11 failed: " <> nm))
+  pure (all snd results)
+
+-- ---------------------------------------------------------------------------
+
+runAuditTests :: IO Bool
+runAuditTests = do
+  putStrLn "Running audit regression tests (R-01 .. R-11)..."
+  r1  <- runFrameStabilityTest
+  r1b <- runOldPainterScrollsTest
+  r6  <- runUnicodeWidthTests
+  r6b <- runWideBoundaryTest
+  q6  <- isSuccess <$> quickCheckResult (withNumTests 500 prop_truncateRespectsCells)
+  r9  <- runIdentityTests
+  q8  <- isSuccess <$> quickCheckResult (withNumTests 300 prop_lifecycleConsistent)
+  r7  <- runStrictFoldResidencyTest
+  r11 <- runIpcFramingTests
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11]
+  putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
+  pure ok
