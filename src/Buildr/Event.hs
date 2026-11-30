@@ -31,6 +31,8 @@ module Buildr.Event
   , GraphEdge (..)
   , DiagnosticSeverity (..)
   , SourceSpan (..)
+  , spanKnown
+  , spanLocation
   , DiagnosticPayload (..)
   , BuildOutcome (..)
   , BuildCounts (..)
@@ -227,6 +229,17 @@ instance FromJSON SourceSpan where
     <*> (o .: "spanStartCol" <|> o .: "startCol")
     <*> (o .: "spanEndLine" <|> o .: "endLine")
     <*> (o .: "spanEndCol" <|> o .: "endCol")
+
+-- | Whether GHC reported where the diagnostic is (file and line).
+spanKnown :: SourceSpan -> Bool
+spanKnown sp = not (null (spanFile sp)) && spanStartLine sp > 0
+
+-- | @file:line:col@, or @(no source location)@ when GHC gave none.
+spanLocation :: SourceSpan -> Text
+spanLocation sp
+  | spanKnown sp = T.pack (spanFile sp) <> ":" <> T.pack (show (spanStartLine sp)) <> ":" <> T.pack (show (spanStartCol sp))
+  | not (null (spanFile sp)) = T.pack (spanFile sp)
+  | otherwise = "(no source location)"
 
 -- | Severity classification for compiler diagnostics.
 data DiagnosticSeverity = SeverityError | SeverityWarning | SeverityInfo deriving (Eq, Show, Generic)
@@ -672,12 +685,14 @@ instance FromJSON RawGhcDiagnostic where
 rawGhcToPayload :: RawGhcDiagnostic -> DiagnosticPayload
 rawGhcToPayload raw =
   let (f, sLine, sCol, eLine, eCol) = case rgdSpan raw of
-        Nothing -> ("<unknown>", 1, 1, 1, 1)
+        -- GHC sends no span for some diagnostics (e.g. GHC-32850). Nothing is
+        -- invented: file "" and line/col 0 mean "no location" ('spanKnown').
+        Nothing -> ("", 0, 0, 0, 0)
         Just sp ->
-          let file = fromMaybe "<unknown>" (rgsFile sp)
+          let file = fromMaybe "" (rgsFile sp)
               (sl, sc) = case rgsStart sp of
-                Just pt -> (fromMaybe 1 (rgpLine pt), fromMaybe 1 (rgpColumn pt))
-                Nothing -> (1, 1)
+                Just pt -> (fromMaybe 0 (rgpLine pt), fromMaybe 0 (rgpColumn pt))
+                Nothing -> (0, 0)
               (el, ec) = case rgsEnd sp of
                 Just pt -> (fromMaybe sl (rgpLine pt), fromMaybe sc (rgpColumn pt))
                 Nothing -> (sl, sc)
@@ -722,7 +737,7 @@ formatDiagnostic = formatDiagnosticWithStyle ErrorClassic
 formatDiagnosticWithStyle :: ErrorStyle -> DiagnosticPayload -> Text
 formatDiagnosticWithStyle ErrorClassic diag =
   let span' = diagSpan diag
-      loc = T.pack (spanFile span') <> ":" <> T.pack (show (spanStartLine span')) <> ":" <> T.pack (show (spanStartCol span'))
+      loc = spanLocation span'
       sevStr = case diagSeverity diag of
         SeverityError   -> "error"
         SeverityWarning -> "warning"
@@ -753,7 +768,7 @@ formatDiagnosticWithStyle ErrorFriendly diag =
         Just f  -> " [" <> f <> "]"
         Nothing -> ""
       header = "┌─ " <> sevStr <> codeStr <> flagStr <> "\n"
-            <> "│  Location: " <> T.pack (spanFile span') <> ":" <> T.pack (show (spanStartLine span')) <> ":" <> T.pack (show (spanStartCol span')) <> "\n"
+            <> "│  Location: " <> spanLocation span' <> "\n"
             <> "│"
       msgLines = map ("│  " <>) (diagMessage diag)
       hintLines = if null (diagHints diag)

@@ -270,6 +270,8 @@ instance Aeson.FromJSON EditorMessage where
 -- | Translates a generic Event Protocol v1 record into corresponding editor notifications.
 eventToEditorMessages :: Event -> [EditorMessage]
 eventToEditorMessages ev = case eventPayload ev of
+  -- an editor can only show a diagnostic in a file; GHC gave none for this one
+  PayloadDiagnostic _ diag | null (spanFile (diagSpan diag)) -> []
   PayloadDiagnostic _ diag ->
     let uri = "file://" <> T.pack (spanFile (diagSpan diag))
         lspDiag = diagnosticToLsp diag

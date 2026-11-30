@@ -46,6 +46,8 @@ import Buildr.Event
   , DiagnosticSeverity (..)
   , ErrorStyle (..)
   , SourceSpan (..)
+  , spanKnown
+  , spanLocation
   )
 import Buildr.Grammar (GlyphSet (..), ViewMode (..), pureDetectGlyphSet)
 import Buildr.Theme (ColorDepth (..))
@@ -415,8 +417,8 @@ formatOsc9Progress caps st pct
 formatDiagnosticWithCaps :: TerminalCaps -> ErrorStyle -> DiagnosticPayload -> Text
 formatDiagnosticWithCaps caps style diag =
   let span' = diagSpan diag
-      rawLoc = T.pack (spanFile span') <> ":" <> T.pack (show (spanStartLine span')) <> ":" <> T.pack (show (spanStartCol span'))
-      loc = formatFileHyperlink caps (spanFile span') rawLoc
+      rawLoc = spanLocation span'
+      loc = if spanKnown span' then formatFileHyperlink caps (spanFile span') rawLoc else rawLoc
 
       sevStr = case diagSeverity diag of
         SeverityError   -> formatUndercurl caps (255, 95, 95) (if style == ErrorFriendly then "ERROR" else "error")

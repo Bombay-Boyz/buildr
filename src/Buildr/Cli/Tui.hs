@@ -31,6 +31,7 @@ import Buildr.Event
     ( DiagnosticPayload(diagSpan, diagMessage, diagHints),
       ModuleName,
       SourceSpan(spanStartLine, spanFile),
+      spanKnown,
       UnitId )
 import Buildr.Grammar ( ViewMode(..) )
 import Buildr.Hinsight
@@ -212,6 +213,8 @@ interactiveInputLoop tuiVar modelVar = forever $ do
             let fits = parseHoleFits (diagMessage d <> diagHints d)
                 matchingFit = [ f | f <- fits, hfIndex f == idx ]
             case matchingFit of
+              (_:_) | not (spanKnown (diagSpan d)) ->
+                putStrLn "\nbuildr: this diagnostic has no source location; nothing to apply" >> hFlush stdout
               (fit:_) -> do
                 applyRes <- applyHoleFitToFile (spanFile (diagSpan d)) (diagSpan d) fit
                 case applyRes of
@@ -228,6 +231,8 @@ interactiveInputLoop tuiVar modelVar = forever $ do
         m <- readMVar modelVar
         let diags = bmDiagnostics m
         case diags of
+          (d:_) | not (spanKnown (diagSpan d)) ->
+            putStrLn "\nbuildr: the first diagnostic has no source location to open" >> hFlush stdout
           (d:_) -> do
             let sp = diagSpan d
                 file = spanFile sp

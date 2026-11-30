@@ -74,6 +74,8 @@ import Buildr.Event
   , ModuleName (..)
   , PackageName (..)
   , SourceSpan (..)
+  , spanKnown
+  , spanLocation
   , UnitId (..)
   , formatDiagnostic
   )
@@ -618,7 +620,10 @@ renderPlainViewCi model =
             line = spanStartLine sp
             col = spanStartCol sp
             cmd = if diagSeverity d == SeverityError then "::error " else "::warning "
-            loc = "file=" <> T.pack file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
+            -- GitHub accepts an annotation without a location; never invent one
+            loc = if spanKnown sp
+                    then "file=" <> T.pack file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
+                    else "::"
             msg = T.intercalate " " (diagMessage d)
         in cmd <> loc <> msg <> "\n"
       diagSection = if null diags
@@ -683,7 +688,7 @@ diagnosticDigest model =
   let diags = reverse (bmDiagnostics model)              -- arrival order
       errs  = [ d | d <- diags, diagSeverity d == SeverityError ]
       warns = [ d | d <- diags, diagSeverity d == SeverityWarning ]
-      file d = T.pack (spanFile (diagSpan d))
+      file d = if null (spanFile (diagSpan d)) then "(no source location)" else T.pack (spanFile (diagSpan d))
       code d = maybe "no code" (\c -> "GHC-" <> T.justifyRight 5 '0' (T.pack (show c))) (diagCode d)
       firstLine d = case diagMessage d of
         (l : _) -> T.strip (T.takeWhile (/= '\n') (T.strip l))
@@ -709,7 +714,7 @@ diagnosticDigest model =
         in "  " <> f <> "  " <> T.pack (show (length ds)) <> (if length ds == 1 then " error" else " errors")
            <> " (" <> codes ds <> ")"
            <> (if blocks > 0 then " → blocks " <> T.pack (show blocks) <> (if blocks == 1 then " module" else " modules") else "")
-      sp d = let x = diagSpan d in T.pack (spanFile x) <> ":" <> T.pack (show (spanStartLine x)) <> ":" <> T.pack (show (spanStartCol x))
+      sp d = spanLocation (diagSpan d)
       warnByCode = [ "  " <> c <> flagOf c <> "  ×" <> T.pack (show n) | (c, n) <- tally (map code warns) ]
       flagOf c = case [ f | d <- warns, code d == c, Just f <- [diagFlag d] ] of
         (f : _) -> " (" <> f <> ")"

@@ -764,6 +764,31 @@ runConcurrentClientsTest = do
           unless ok (putStrLn ("  concurrent clients: got " <> show (r1, r2)))
           pure ok
 
+-- A diagnostic GHC sends without a location (GHC-32850 does) must never be
+-- shown at an invented "<unknown>:1:1".
+runNoLocationTest :: IO Bool
+runNoLocationTest = do
+  let raw = "{\"version\":\"1.0\",\"ghcVersion\":\"ghc-9.10.1\",\"span\":null,\"severity\":\"Warning\",\"code\":32850,\"message\":[\"These modules are needed for compilation but not listed\"],\"hints\":[]}"
+  case parseGhcDiagnosticJson raw of
+    Nothing -> putStrLn "  no-location: GHC JSON did not parse" >> pure False
+    Just d -> do
+      let classic = formatDiagnosticWithStyle ErrorClassic d
+          friendly = formatDiagnosticWithStyle ErrorFriendly d
+          withCaps = formatDiagnosticWithCaps defaultCaps ErrorFriendly d
+          m = foldEvents initialModel [ev 1 (PayloadDiagnostic (Just "u") d)]
+          ci = renderPlainViewCi m
+          editor = eventToEditorMessages (ev 1 (PayloadDiagnostic (Just "u") d))
+          invented t = "<unknown>" `T.isInfixOf` t || ":1:1" `T.isInfixOf` t
+          ok = [ ("span unknown", not (spanKnown (diagSpan d)))
+               , ("classic", not (invented classic) && "(no source location)" `T.isInfixOf` classic)
+               , ("friendly", not (invented friendly) && "(no source location)" `T.isInfixOf` friendly)
+               , ("caps", not (invented withCaps))
+               , ("ci annotation has no file=", "::warning ::" `T.isInfixOf` ci && not ("file=" `T.isInfixOf` ci))
+               , ("editor skips it", null editor)
+               , ("digest", not (any invented (diagnosticDigest m)) && any ("GHC-32850" `T.isInfixOf`) (diagnosticDigest m)) ]
+      forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-location " <> n <> " failed:\n" <> T.unpack classic <> T.unpack ci))
+      pure (all snd ok)
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -789,6 +814,7 @@ runAuditTests = do
   rest <- runEstimateTests
   rdg <- runDigestTests
   rcc <- runConcurrentClientsTest
+  rnl <- runNoLocationTest
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -797,6 +823,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
