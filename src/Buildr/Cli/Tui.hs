@@ -18,6 +18,10 @@ module Buildr.Cli.Tui
   , readKeyNonBlocking
   , interactiveInputLoop
   , liveRenderLoop
+  , LiveConsole
+  , newLiveConsole
+  , consolePrintAbove
+  , consoleClear
   ) where
 
 import Buildr.Cli.Toolchain ( toolVersion )
@@ -44,17 +48,19 @@ import Buildr.Terminal
       TerminalDimensions(tdCols, tdRows) )
 import Buildr.Theme ( Theme )
 import Buildr.View ( renderViewWithDimsAndCaps )
-import Control.Concurrent
-    ( MVar, threadDelay, modifyMVar_, readMVar )
+import Control.Concurrent ( threadDelay )
+import Control.Concurrent.MVar
+    ( MVar, modifyMVar_, newMVar, readMVar )
 import Control.Monad ( forever, unless )
-import Data.IORef ( newIORef, readIORef, writeIORef )
 import Data.Maybe ( fromMaybe )
+import Data.Text ( Text )
 import System.Environment ( lookupEnv )
 import System.IO ( stdout, stdin, hFlush, hReady )
 import System.Process ( createProcess, proc )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map ( elems, findWithDefault )
-import qualified Data.Text as T ( intercalate, null, unpack )
+import qualified Data.Text as T
+    ( pack, intercalate, isSuffixOf, null, unpack )
 import qualified Data.Text.IO as TIO ( putStr, putStrLn )
 
 -- | TUI state managed by background renderer and interactive input thread.
@@ -217,12 +223,41 @@ interactiveInputLoop tuiVar modelVar = forever $ do
           [] -> pure ()
       _ -> pure ()
 
--- | Periodically refreshes terminal display with latest model state and dynamic dimensions (§7, §17, §19, §20).
-liveRenderLoop :: TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
-liveRenderLoop caps theme modelVar tuiVar = do
- prevLinesRef <- newIORef (0 :: Int)
+-- | Owner of the in-place live frame: how many lines are painted now. Every
+-- write to the terminal during a live build goes through it, so permanent
+-- output (diagnostics) is printed /above/ the frame instead of being painted
+-- over, and the frame can be erased before the summary (VIS-5, Rule 7).
+newtype LiveConsole = LiveConsole (MVar Int)
+
+newLiveConsole :: IO LiveConsole
+newLiveConsole = LiveConsole <$> newMVar 0
+
+eraseFrame :: Int -> Text
+eraseFrame n
+  | n <= 0    = ""
+  | n == 1    = "\r\ESC[J"
+  | otherwise = "\r\ESC[" <> T.pack (show (n - 1)) <> "A\ESC[J"
+
+-- | Erases the frame, prints @txt@ permanently, and leaves the frame to be
+-- repainted below it on the next tick.
+consolePrintAbove :: LiveConsole -> Text -> IO ()
+consolePrintAbove (LiveConsole v) txt = modifyMVar_ v $ \n -> do
+  TIO.putStr (eraseFrame n <> txt <> (if "\n" `T.isSuffixOf` txt then "" else "\n"))
+  hFlush stdout
+  pure 0
+
+-- | Erases the live frame entirely (end of build).
+consoleClear :: LiveConsole -> IO ()
+consoleClear (LiveConsole v) = modifyMVar_ v $ \n -> do
+  TIO.putStr (eraseFrame n) >> hFlush stdout
+  pure 0
+
+-- | Refreshes the live frame at a steady 12.5 fps (Rule 5) with the latest
+-- model and terminal size (§7, §17, §19, §20).
+liveRenderLoop :: LiveConsole -> TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
+liveRenderLoop (LiveConsole linesVar) caps theme modelVar tuiVar =
  forever $ do
-  threadDelay 150000
+  threadDelay 80000
   dims <- getTerminalDimensions
   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = dims })
   tState <- readMVar tuiVar
@@ -240,9 +275,9 @@ liveRenderLoop caps theme modelVar tuiVar = do
         taskbarSt = if failedCount > 0 then TaskbarError else TaskbarNormal
         osc9 = formatOsc9Progress caps taskbarSt pct
 
-    prevLines <- readIORef prevLinesRef
-    let (paint, nowLines) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
-    unless (T.null osc9) (TIO.putStr osc9)
-    TIO.putStr paint
-    hFlush stdout
-    writeIORef prevLinesRef nowLines
+    modifyMVar_ linesVar $ \prevLines -> do
+      let (paint, nowLines) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
+      unless (T.null osc9) (TIO.putStr osc9)
+      TIO.putStr paint
+      hFlush stdout
+      pure nowLines

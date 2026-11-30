@@ -778,14 +778,16 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
                             <> (if length critPath > 6 then " -> ..." else "")
                             <> " [" <> formatDurationMs critDur <> "]"
 
-      failedUnits = [ uiId u | u <- Map.elems (bmUnits model), any isModFailed (Map.elems (uiModules u)) ]
+      -- cabal targets are package names; a unit id is not a valid target
+      failedUnits = [ uiPackage u | u <- Map.elems (bmUnits model), any isModFailed (Map.elems (uiModules u)) ]
+      nubOrdText = Set.toList . Set.fromList
       isModFailed m = case miStatus m of
         ModFailed _ -> True
         _           -> False
 
       nextStep = if failedCount > 0
                    then if not (null failedUnits)
-                          then "Next steps: Run 'buildr build " <> T.intercalate " " (map unUnitId (take 3 failedUnits)) <> " --keep-going' to rebuild failed targets."
+                          then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 (nubOrdText (map unPackageName failedUnits))) <> " --keep-going' to rebuild failed targets."
                           else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
                    else "Build completed cleanly."
 

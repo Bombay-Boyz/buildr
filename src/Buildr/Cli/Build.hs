@@ -27,10 +27,14 @@ import Buildr.Cli.Toolchain
       resolveCompanionBinary,
       detectHistoryCtx )
 import Buildr.Cli.Tui
-    ( TuiState(tsDimensions),
+    ( consoleClear,
+      consolePrintAbove,
       defaultTuiState,
       interactiveInputLoop,
-      liveRenderLoop )
+      liveRenderLoop,
+      newLiveConsole,
+      LiveConsole,
+      TuiState(tsDimensions) )
 import Buildr.Cli.Watch ( scanSourceModTimes, hasFileChanges )
 import Buildr.Compare
     ( compareBuilds,
@@ -278,15 +282,18 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               withTerminalRestored (isTty && viewMode /= ViewPlain) $
                 withWindowResizeHandler (do
                   d <- getTerminalDimensions
-                  modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $
+                  modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $ do
                   -- 3. Run live display loop in background
                   -- Live in-place frames only on a real terminal and not in plain
                   -- view; a pipe or log never receives cursor-movement sequences.
-                  bracket (do outTty <- hIsTerminalDevice stdout
-                              if outTty && viewMode /= ViewPlain
-                                then Just <$> forkIO (liveRenderLoop caps resolvedTheme modelVar tuiVar)
-                                else pure Nothing)
-                          (mapM_ (\t -> killThread t >> putStr "\r\n" >> hFlush stdout)) $ \_renderThread ->
+                  outTty <- hIsTerminalDevice stdout
+                  let live = outTty && viewMode /= ViewPlain
+                  console <- newLiveConsole
+                  let stopLive mt = mapM_ (\t -> killThread t >> consoleClear console) mt
+                  bracket (if live
+                             then Just <$> forkIO (liveRenderLoop console caps resolvedTheme modelVar tuiVar)
+                             else pure Nothing)
+                          stopLive $ \renderThread ->
                     -- 3b. Interactive keyboard input loop if attached to a terminal (§12.6, §14, §15)
                     bracket (if isTty && viewMode /= ViewPlain
                                then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)
@@ -304,7 +311,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                           { env          = Just buildrEnv
                           , std_in       = Inherit
                           , std_out      = CreatePipe
-                          , std_err      = Inherit
+                          -- live: buildr prints cabal/GHC stderr above the frame
+                          , std_err      = if live then CreatePipe else Inherit
                           , create_group = True
                           , use_process_jobs = True  -- Win32 Job Object; no-op on POSIX (R-04)
                           }
@@ -319,7 +327,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                           forwardAbortSignals ph
 
                     bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
-                      (_, Just hOut, _, ph) -> do
+                      (_, Just hOut, mErr, ph) -> do
+                        errWorker <- async (mapM_ (forwardStderr console) mErr)
                         cabalWorker <- async (readCabalStdout hctx hOut modelVar cacheVar recordFile jsonSink explainHoles viewMode errStyle)
                         let onAbort = renderCancellation ph
                         code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
@@ -334,14 +343,18 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         _ <- saveHistoryCache histPath finalCache
 
                         let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                        wait errWorker
                         doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
+                        -- VIS-5: stop and erase the live frame before anything permanent
+                        stopLive renderThread
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
                         unless (viewMode == ViewZen) $ do
                           summaryModel <- attachFailedStoreLogs doneModel
                           TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
                           reportComparison hctx totalWallNs doneModel
                         exitWith code
-                      (_, Nothing, _, ph) -> do
+                      (_, Nothing, mErr, ph) -> do
+                        errWorker <- async (mapM_ (forwardStderr console) mErr)
                         let onAbort = renderCancellation ph
                         code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
                           onAbort
@@ -354,7 +367,10 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         _ <- saveHistoryCache histPath finalCache
 
                         let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                        wait errWorker
                         doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
+                        -- VIS-5: stop and erase the live frame before anything permanent
+                        stopLive renderThread
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
                         unless (viewMode == ViewZen) $ do
                           summaryModel <- attachFailedStoreLogs doneModel
@@ -421,6 +437,15 @@ planIsFresh planPath = do
     let relevant f = takeExtension f == ".cabal" || takeFileName f `elem` ["cabal.project", "cabal.project.local", "cabal.project.freeze"]
     times <- mapM getModificationTime (filter relevant (top <> subs))
     pure (all (< planT) times)
+
+-- | Copies cabal/GHC stderr to the terminal above the live frame, line by line.
+forwardStderr :: LiveConsole -> Handle -> IO ()
+forwardStderr console h = do
+  eof <- hIsEOF h
+  unless eof $ do
+    line <- TIO.hGetLine h
+    consolePrintAbove console line
+    forwardStderr console h
 
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()

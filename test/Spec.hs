@@ -1100,7 +1100,7 @@ prop_summaryBlockFailedUnitsRebuildSuggestion = property $
       unitWithFail = UnitInfo "lib:my-app" "my-app" (UnitBuilding 0) (Map.singleton "App.Main" modFailed)
       modelFailed = initialModel { bmUnits = Map.singleton "lib:my-app" unitWithFail }
       summaryText = renderSummaryBlock modelFailed 1000000
-  in T.isInfixOf "Next steps: Run 'buildr build lib:my-app --keep-going'" summaryText
+  in T.isInfixOf "Next steps: Run 'buildr build my-app --keep-going'" summaryText   -- package name: a valid cabal target (a unit id is not)
 
 -- | Property 45: Cabal lifecycle parsing captures store failure log paths (§16).
 prop_parseCabalLifecycleLineStoreFailureLog :: Property
