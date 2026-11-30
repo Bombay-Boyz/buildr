@@ -26,9 +26,12 @@ module Buildr.Cli.Tui
   ) where
 
 import Buildr.Cli.Toolchain ( toolVersion )
+import Buildr.Estimate ( estimateRemaining, renderEstimate )
 import Buildr.Event
     ( DiagnosticPayload(diagSpan, diagMessage, diagHints),
-      SourceSpan(spanStartLine, spanFile) )
+      ModuleName,
+      SourceSpan(spanStartLine, spanFile),
+      UnitId )
 import Buildr.Grammar ( ViewMode(..) )
 import Buildr.Hinsight
     ( applyHoleFitToFile,
@@ -38,15 +41,16 @@ import Buildr.Hinsight
       requestExplanation,
       HoleFit(hfExpr, hfIndex) )
 import Buildr.Model
-    ( countModulesByStatus, BuildModel(bmDiagnostics) )
+    ( bmCompleted, countModulesByStatus, BuildModel(bmDiagnostics) )
 import Buildr.Terminal
     ( effectiveViewMode,
       formatOsc9Progress,
       getTerminalDimensions,
       paintFrame,
+      truncateToCols,
       TaskbarState(TaskbarNormal, TaskbarError),
       TerminalCaps,
-      TerminalDimensions(tdCols, tdRows) )
+      TerminalDimensions(tdRows, tdCols) )
 import Buildr.Theme ( Theme )
 import Buildr.View ( renderViewWithDimsAndCaps )
 import Control.Concurrent ( threadDelay )
@@ -60,6 +64,7 @@ import Control.Concurrent.MVar
       tryPutMVar )
 import Control.Monad ( when, forever, unless, void )
 import Data.IORef ( newIORef, readIORef, writeIORef )
+import Data.Int ( Int64 )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
 import Data.Word ( Word64 )
@@ -273,8 +278,8 @@ consoleClear (LiveConsole v _) = modifyMVar_ v $ \n -> do
 -- events it still refreshes every 250 ms so elapsed times keep moving.
 -- Measured before: fixed 80 ms tick, p95 57 ms event-to-screen, and modules
 -- that finished within one tick never appeared at all.
-liveRenderLoop :: LiveConsole -> TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
-liveRenderLoop (LiveConsole linesVar dirty) caps theme modelVar tuiVar = do
+liveRenderLoop :: LiveConsole -> (UnitId -> ModuleName -> Maybe Int64) -> TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
+liveRenderLoop (LiveConsole linesVar dirty) usual caps theme modelVar tuiVar = do
  lastRef <- newIORef (0 :: Word64)
  forever $ do
   _ <- timeout 250000 (takeMVar dirty)
@@ -291,7 +296,12 @@ liveRenderLoop (LiveConsole linesVar dirty) caps theme modelVar tuiVar = do
     m <- readMVar modelVar
     let effMode = effectiveViewMode (tsViewMode tState) dims
         mSel = if effMode == ViewGraph then Just (tsSelectedRow tState) else Nothing
-        frame = renderViewWithDimsAndCaps caps theme dims effMode mSel m
+        -- the estimate line lives outside the pure view (it needs history),
+        -- so the view is given one row less to keep the frame in the window
+        estLine = if bmCompleted m then Nothing else renderEstimate (estimateRemaining usual m)
+        viewDims = maybe dims (const dims { tdRows = tdRows dims - 1 }) estLine
+        frame = renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
+                  <> maybe "" (\l -> truncateToCols (tdCols dims) ("  " <> l) <> "\n") estLine
 
         counts = countModulesByStatus m
         doneCount = Map.findWithDefault 0 "done" counts

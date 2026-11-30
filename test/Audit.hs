@@ -693,6 +693,28 @@ runSpecExamplesTest = do
         go _ _ = Set.empty
 
 -- ---------------------------------------------------------------------------
+-- B1 remaining-time estimate
+
+runEstimateTests :: IO Bool
+runEstimateTests = do
+  let u = "u"
+      mi n st = (n, ModuleInfo n u st Set.empty False Map.empty)
+      model mods = initialModel { bmUnits = Map.singleton u (UnitInfo u "p" (UnitBuilding 0) (Map.fromList mods))
+                                , bmClockNs = 3000000000, bmTotalSlots = 1 }
+      m = model [ mi "A" (ModDone 50 1), mi "B" (ModCompiling 2000000000), mi "C" ModPending, mi "D" ModPending ]
+      hist _ n = lookup n [("B", 1500), ("C", 400)]       -- D has no history
+      e = estimateRemaining hist m
+      ok = [ ("partial", e == Estimate 900 2 3 1)        -- B: 1500 - 1000 elapsed = 500, + C 400
+           , ("label", maybe False ("2/3 remaining modules" `T.isInfixOf`) (renderEstimate e))
+           , ("unknown", estimateRemaining (\_ _ -> Nothing) m == NoHistory 3)
+           , ("unknown text", maybe False ("unknown" `T.isInfixOf`) (renderEstimate (NoHistory 3)))
+           , ("nothing left", estimateRemaining hist (model [mi "A" (ModDone 50 1)]) == NothingLeft
+                               && renderEstimate NothingLeft == Nothing)
+           , ("never negative", case estimateRemaining (\_ _ -> Just 10) m of Estimate w _ _ _ -> w >= 0; _ -> False) ]
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  estimate: " <> n <> " failed: " <> show e))
+  pure (all snd ok)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -714,6 +736,7 @@ runAuditTests = do
   rpc <- runProtocolConformanceTests
   rsd <- runSmallDefectTests
   rse <- runSpecExamplesTest
+  rest <- runEstimateTests
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -722,6 +745,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

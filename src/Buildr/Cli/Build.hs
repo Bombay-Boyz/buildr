@@ -70,14 +70,15 @@ import Buildr.Graph ( discoverUnitGraph )
 import Buildr.Hinsight
     ( parseHoleFits, HoleFit(hfType, hfIndex, hfExpr) )
 import Buildr.History
-    ( defaultHistoryPath,
+    ( computeUsualTime,
+      defaultHistoryPath,
       insertTiming,
       loadHistoryCache,
+      pruneHistory,
       saveHistoryCache,
       HistoryCache,
       HistoryKey(HistoryKey, hkProjectPath, hkGhcVersion, hkCabalVersion,
-                 hkOptLevel, hkUnitId, hkModule),
-      pruneHistory )
+                 hkOptLevel, hkUnitId, hkModule) )
 import Buildr.Ipc
     ( createPrivateSessionDir,
       ipcServerStats,
@@ -268,6 +269,10 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
             Nothing -> pure ()
 
           console <- newLiveConsole
+          -- typical (median) time per module from this project's history, same toolchain
+          let usualTime uid mn = computeUsualTime
+                (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx))
+                initialCache
           let handler ev = onIpcEvent hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
           gate <- newPlanGate (isJust upfront)
           let gated = gatedEvent gate handler
@@ -306,7 +311,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                   let live = outTty && viewMode /= ViewPlain
                   let stopLive mt = mapM_ (\t -> killThread t >> consoleClear console) mt
                   bracket (if live
-                             then Just <$> forkIO (liveRenderLoop console caps resolvedTheme modelVar tuiVar)
+                             then Just <$> forkIO (liveRenderLoop console usualTime caps resolvedTheme modelVar tuiVar)
                              else pure Nothing)
                           stopLive $ \renderThread ->
                     -- 3b. Interactive keyboard input loop if attached to a terminal (§12.6, §14, §15)

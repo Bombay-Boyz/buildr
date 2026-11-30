@@ -13,6 +13,7 @@ module Buildr.Core
   , module Buildr.Cli
   , module Buildr.Editor
   , module Buildr.Error
+  , module Buildr.Estimate
   , module Buildr.Event
   , module Buildr.Grammar
   , module Buildr.Graph
@@ -36,6 +37,7 @@ import Buildr.Config
 import Buildr.Cli
 import Buildr.Editor
 import Buildr.Error
+import Buildr.Estimate
 import Buildr.Event
 import Buildr.Grammar
 import Buildr.Graph

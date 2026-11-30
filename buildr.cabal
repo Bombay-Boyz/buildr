@@ -69,6 +69,7 @@ library
         Buildr.Core
         Buildr.Editor
         Buildr.Error
+        Buildr.Estimate
         Buildr.Event
         Buildr.Grammar
         Buildr.Graph
