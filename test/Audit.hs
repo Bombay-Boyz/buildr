@@ -714,6 +714,29 @@ runEstimateTests = do
   forM_ ok $ \(n, b) -> unless b (putStrLn ("  estimate: " <> n <> " failed: " <> show e))
   pure (all snd ok)
 
+-- B2 diagnostic digest
+runDigestTests :: IO Bool
+runDigestTests = do
+  let u = "u"
+      mi n st deps = (n, ModuleInfo n u st (Set.fromList deps) False Map.empty)
+      err f l c msg = DiagnosticPayload SeverityError (Just c) (SourceSpan f l 1 l 2) [msg] [] Nothing
+      warn f = DiagnosticPayload SeverityWarning (Just 38417) (SourceSpan f 1 1 1 2) ["no sig"] [] Nothing
+      m = initialModel
+        { bmUnits = Map.singleton u (UnitInfo u "p" (UnitFailed 1 Nothing) (Map.fromList
+            [ mi "A" (ModFailed 2) [], mi "B" (ModBlocked "A") ["A"], mi "C" ModNotReached ["B"], mi "D" (ModFailed 1) [] ]))
+        , bmDiagnostics = reverse [ err "src/A.hs" 3 83865 "Couldn't match\nmore", err "src/D.hs" 1 88464 "Variable not in scope"
+                                  , err "src/A.hs" 9 83865 "second", warn "src/X.hs", warn "src/Y.hs" ] }
+      out = diagnosticDigest m
+      has t = any (t `T.isInfixOf`) out
+      ok = [ ("count", has "Errors: 3 in 2 files")
+           , ("group A", has "src/A.hs  2 errors (GHC-83865 ×2) → blocks 2 modules")
+           , ("group D", has "src/D.hs  1 error (GHC-88464)" && not (has "src/D.hs  1 error (GHC-88464) → blocks"))
+           , ("first", has "Fix first: src/A.hs:3:1 [GHC-83865] Couldn't match" && not (has "more"))
+           , ("warnings", has "Warnings: 2" && has "GHC-38417  ×2")
+           , ("empty", null (diagnosticDigest initialModel)) ]
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  digest " <> n <> " failed:\n" <> T.unpack (T.unlines out)))
+  pure (all snd ok)
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -737,6 +760,7 @@ runAuditTests = do
   rsd <- runSmallDefectTests
   rse <- runSpecExamplesTest
   rest <- runEstimateTests
+  rdg <- runDigestTests
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -745,6 +769,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

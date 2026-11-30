@@ -56,6 +56,7 @@ module Buildr.View
   , computeSlowestModule
   , computeCriticalPath
   , computeWeightedCriticalPath
+  , diagnosticDigest
     -- * Themed Styling Helpers
   , paintRole
   , paintRoleWithCaps
@@ -656,6 +657,60 @@ computeSlowestModule model =
        then Nothing
        else Just (maximumBy (comparing snd) doneDurations)
 
+-- | Grouped view of the build's diagnostics (report §6.3 B). Errors are
+-- grouped by file with their GHC codes and how many modules each file's
+-- module blocks, so the root cause stands out from the cascade; the first
+-- error GHC reported is named as the place to start. Warnings are grouped by
+-- code. The raw GHC text is not replaced: it is printed above the summary
+-- and kept in the recorded trace.
+diagnosticDigest :: BuildModel -> [Text]
+diagnosticDigest model =
+  let diags = reverse (bmDiagnostics model)              -- arrival order
+      errs  = [ d | d <- diags, diagSeverity d == SeverityError ]
+      warns = [ d | d <- diags, diagSeverity d == SeverityWarning ]
+      file d = T.pack (spanFile (diagSpan d))
+      code d = maybe "no code" (\c -> "GHC-" <> T.justifyRight 5 '0' (T.pack (show c))) (diagCode d)
+      firstLine d = case diagMessage d of
+        (l : _) -> T.strip (T.takeWhile (/= '\n') (T.strip l))
+        []      -> ""
+      tally xs = Map.toList (Map.fromListWith (+) [ (x, 1 :: Int) | x <- xs ])
+      codes ds = T.intercalate ", " [ c <> (if n > 1 then " ×" <> T.pack (show n) else "") | (c, n) <- tally (map code ds) ]
+      mods = [ mi | u <- Map.elems (bmUnits model), mi <- Map.elems (uiModules u) ]
+      moduleOf f = [ miName mi | mi <- mods
+                   , let stem = T.replace "." "/" (unModuleName (miName mi))
+                   , any (`T.isSuffixOf` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"] ]
+      -- everything downstream of the failing module that did not finish
+      -- (directly blocked and transitively not reached)
+      blockedBy mn =
+        let unfinished = [ mi | mi <- mods, not (isModuleDone mi), miName mi /= mn ]
+            go seen [] = seen
+            go seen (t : ts) =
+              let new = [ miName x | x <- unfinished, t `Set.member` miDependencies x, not (Set.member (miName x) seen) ]
+              in go (foldr Set.insert seen new) (new <> ts)
+        in Set.size (go Set.empty [mn])
+      byFile = Map.toList (Map.fromListWith (flip (<>)) [ (file d, [d]) | d <- errs ])
+      fileLine (f, ds) =
+        let blocks = sum (map blockedBy (moduleOf f))
+        in "  " <> f <> "  " <> T.pack (show (length ds)) <> (if length ds == 1 then " error" else " errors")
+           <> " (" <> codes ds <> ")"
+           <> (if blocks > 0 then " → blocks " <> T.pack (show blocks) <> (if blocks == 1 then " module" else " modules") else "")
+      sp d = let x = diagSpan d in T.pack (spanFile x) <> ":" <> T.pack (show (spanStartLine x)) <> ":" <> T.pack (show (spanStartCol x))
+      warnByCode = [ "  " <> c <> flagOf c <> "  ×" <> T.pack (show n) | (c, n) <- tally (map code warns) ]
+      flagOf c = case [ f | d <- warns, code d == c, Just f <- [diagFlag d] ] of
+        (f : _) -> " (" <> f <> ")"
+        []      -> ""
+      errorBlock = case errs of
+        [] -> []
+        (e1 : _) ->
+          [ "Errors: " <> T.pack (show (length errs)) <> " in " <> T.pack (show (length byFile))
+              <> (if length byFile == 1 then " file" else " files") ]
+          <> map fileLine byFile
+          <> [ "  Fix first: " <> sp e1 <> " [" <> code e1 <> "] " <> T.take 100 (firstLine e1) ]
+      warnBlock = case warns of
+        [] -> []
+        _  -> ("Warnings: " <> T.pack (show (length warns))) : take 8 warnByCode
+  in errorBlock <> warnBlock
+
 -- | The weighted critical path: the dependency chain with the largest total
 -- of /measured/ compile time, root first (§10.4, report §6.3 A).
 --
@@ -777,7 +832,7 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
         Nothing -> "Slowest module:  none recorded"
 
       (critPath, critDur) = computeWeightedCriticalPath model
-      critPathLine = if null critPath
+      critPathLine = if null critPath || critDur <= 0   -- nothing measured: no line
                        then ""
                        else "Critical path:   " <> T.intercalate " -> " (take 6 critPath)
                             <> (if length critPath > 6 then " -> ..." else "")
@@ -815,9 +870,10 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
        , countsLine
        , heaviestInfo
        , slowestInfo
-       , critPathLine
-       , nextStep
        ]
+       <> [ critPathLine | not (T.null critPathLine) ]
+       <> diagnosticDigest model
+       <> [ nextStep ]
        <> storeLogSections
        <> [ "================================================================================" ]
        )
