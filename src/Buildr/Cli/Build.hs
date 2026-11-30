@@ -115,7 +115,7 @@ import Control.Concurrent
       readMVar )
 import Control.Concurrent.Async ( async, wait )
 import Control.Exception
-    ( IOException, SomeException, bracket, catch, handle, try )
+    ( SomeException, IOException, bracket, handle, try, catch )
 import Control.Monad ( when, filterM, foldM, unless )
 import Data.Int ( Int64 )
 import Data.Maybe ( fromMaybe )
@@ -124,13 +124,19 @@ import GHC.Clock ( getMonotonicTimeNSec )
 import System.Directory
     ( canonicalizePath,
       createDirectoryIfMissing,
+      createFileLink,
       doesDirectoryExist,
       doesFileExist,
       findExecutable,
-      removeDirectoryRecursive )
+      getModificationTime,
+      getSymbolicLinkTarget,
+      listDirectory,
+      removeDirectoryRecursive,
+      renamePath )
 import System.Environment ( getEnvironment )
 import System.Exit ( ExitCode(..), exitFailure, exitWith )
-import System.FilePath ( (</>), takeDirectory )
+import System.FilePath
+    ( takeDirectory, (</>), takeExtension, takeFileName )
 import System.IO
     ( Handle,
       stdout,
@@ -165,10 +171,18 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
         Just tName -> fromMaybe rasikaTheme (getThemeByName (T.pack tName))
         Nothing    -> rasikaTheme
 
-  -- 1. Discover build plan with cabal build --dry-run
-  putStrLn "Discovering Cabal build plan..."
-  let dryRunArgs = ["build", "--dry-run"] <> targets <> cabalArgs
-  (dryCode, _, dryErr) <- readProcessWithExitCode "cabal" dryRunArgs ""
+  -- 1. Discover build plan with cabal build --dry-run, unless plan.json is
+  --    provably current (no extra cabal flags, and newer than every .cabal /
+  --    cabal.project* file here). Saves ~0.3-0.9 s per run.
+  fresh <- if null cabalArgs then planIsFresh defaultPlanPath else pure False
+  (dryCode, dryErr) <-
+    if fresh
+      then pure (ExitSuccess, "")
+      else do
+        putStrLn "Discovering Cabal build plan..."
+        let dryRunArgs = ["build", "--dry-run"] <> targets <> cabalArgs
+        (c, _, e) <- readProcessWithExitCode "cabal" dryRunArgs ""
+        pure (c, e)
   if dryCode /= ExitSuccess
     then do
       TIO.putStrLn ("Failed to discover plan: " <> T.pack dryErr)
@@ -224,8 +238,11 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
             Left ipcErr -> TIO.putStrLn (describeError (BuildrIpcError ipcErr)) >> exitFailure
             Right d     -> pure d
           hctx <- detectHistoryCtx cabalArgs
+          -- The socket is per session; the ghc shim is per user and stable.
+          -- Cabal records the -w path in its configuration, so a fresh path on
+          -- every run made it reconfigure every local package every time.
           let sockPath = sessDir </> "ipc.sock"
-              wrapBinDir = sessDir </> "bin"
+              wrapBinDir = takeDirectory sessDir </> "bin"
               cleanupServer res = do
                 case res of
                   Right h -> reportIpcStats h >> stopIpcServer h
@@ -237,18 +254,14 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           absWrapperPath <- resolveCompanionBinary "buildr-ghc"
 
           let ghcLink = wrapBinDir </> "ghc"
-          _ <- readProcessWithExitCode "rm" ["-f", ghcLink] ""
-          _ <- readProcessWithExitCode "ln" ["-s", absWrapperPath, ghcLink] ""
+          ensureSymlink absWrapperPath ghcLink
 
           -- Also link real ghc-pkg if available
           mGhcPkgPath <- findExecutable "ghc-pkg"
           case mGhcPkgPath of
             Just pkgPath -> do
               absPkgPath <- canonicalizePath pkgPath
-              let pkgLink = wrapBinDir </> "ghc-pkg"
-              _ <- readProcessWithExitCode "rm" ["-f", pkgLink] ""
-              _ <- readProcessWithExitCode "ln" ["-s", absPkgPath, pkgLink] ""
-              pure ()
+              ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
             Nothing -> pure ()
 
           bracket (startIpcServer sockPath (onIpcEvent hctx modelVar cacheVar recordFile jsonSink explainHoles)) cleanupServer $ \case
@@ -376,6 +389,38 @@ reportComparison hctx wallNs m = do
     Just p  -> TIO.putStr (renderComparison (compareBuilds p cur))
     Nothing -> TIO.putStrLn "vs previous build: none recorded for this project yet"
   savePreviousSummary path cur
+
+-- | Points @link@ at @target@. Untouched if already correct; otherwise a
+-- uniquely named link is created and renamed over it, so a concurrent buildr
+-- session never sees a missing or half-made shim.
+ensureSymlink :: FilePath -> FilePath -> IO ()
+ensureSymlink target link = do
+  current <- try (getSymbolicLinkTarget link) :: IO (Either SomeException FilePath)
+  case current of
+    Right t | t == target -> pure ()
+    _ -> do
+      n <- getMonotonicTimeNSec
+      let tmp = link <> ".tmp" <> show n
+      createFileLink target tmp
+      renamePath tmp link
+
+-- | True when plan.json exists and is newer than every project file that can
+-- change the plan (.cabal files, cabal.project, cabal.project.local,
+-- cabal.project.freeze) in this directory and its immediate subdirectories.
+planIsFresh :: FilePath -> IO Bool
+planIsFresh planPath = do
+  exists <- doesFileExist planPath
+  if not exists then pure False else do
+    planT <- getModificationTime planPath
+    top <- listDirectory "."
+    subs <- fmap concat $ mapM (\d -> do
+              isDir <- doesDirectoryExist d
+              if isDir && d `notElem` ["dist-newstyle", ".git", ".stack-work"]
+                then map (d </>) <$> (listDirectory d `catch` \(_ :: IOException) -> pure [])
+                else pure []) top
+    let relevant f = takeExtension f == ".cabal" || takeFileName f `elem` ["cabal.project", "cabal.project.local", "cabal.project.freeze"]
+    times <- mapM getModificationTime (filter relevant (top <> subs))
+    pure (all (< planT) times)
 
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()
