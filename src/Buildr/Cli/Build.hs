@@ -51,16 +51,16 @@ import Buildr.Event
       BuildCounts(BuildCounts),
       BuildOutcome(BuildFailed, BuildSuccess),
       DiagnosticPayload(diagSpan, diagMessage, diagHints),
-      ErrorStyle(..),
+      ErrorStyle(ErrorClassic, ErrorFriendly),
       Event(eventPayload),
       EventPayload(PayloadDiagnostic, PayloadSlotsChanged,
                    PayloadPlanReady, PayloadBuildDone, PayloadGraphKnown,
                    PayloadModuleFinished),
       EventSource(SrcCabal, SrcPlan, SrcBuildr, SrcGraph),
-      ModuleName(unModuleName),
+      ModuleName(..),
       PlanUnit(puStyle, puComponent, puId),
       SourceSpan(spanFile),
-      UnitId(unUnitId),
+      UnitId(..),
       UnitStyle(StyleLocal),
       ValueKind(ValueObserved, ValueDerived, ValueReported) )
 import Buildr.Grammar ( ViewMode(..) )
@@ -73,7 +73,9 @@ import Buildr.History
       loadHistoryCache,
       saveHistoryCache,
       HistoryCache,
-      HistoryKey(HistoryKey) )
+      HistoryKey(HistoryKey, hkProjectPath, hkGhcVersion, hkCabalVersion,
+                 hkOptLevel, hkUnitId, hkModule),
+      pruneHistory )
 import Buildr.Ipc
     ( createPrivateSessionDir,
       ipcServerStats,
@@ -154,7 +156,7 @@ import System.Process
 import qualified Data.ByteString as BS ( appendFile, putStr )
 import qualified Data.ByteString.Char8 as BSC8 ( unpack )
 import qualified Data.Map.Strict as Map
-    ( elems, lookup, toList, findWithDefault, fromList )
+    ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Text as T
     ( drop, isPrefixOf, lines, pack, unpack )
 import qualified Data.Text.IO as TIO
@@ -343,7 +345,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         stopIpcServer serverHandle
                         finalModel <- readMVar modelVar
                         finalCache <- readMVar cacheVar
-                        _ <- saveHistoryCache histPath finalCache
+                        _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
 
                         let totalWallNs = fromIntegral (endNs - startNs) :: Int64
                         wait errWorker
@@ -369,7 +371,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         stopIpcServer serverHandle
                         finalModel <- readMVar modelVar
                         finalCache <- readMVar cacheVar
-                        _ <- saveHistoryCache histPath finalCache
+                        _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
 
                         let totalWallNs = fromIntegral (endNs - startNs) :: Int64
                         wait errWorker
@@ -451,6 +453,18 @@ forwardStderr console h = do
     line <- TIO.hGetLine h
     consolePrintAbove console line
     forwardStderr console h
+
+-- | History pruning for this build (pending E3): drop this project's and
+-- toolchain's entries for modules that no longer exist in a unit this build
+-- knows about. Units absent from the model are left alone.
+pruneFor :: HistoryCtx -> BuildModel -> HistoryCache -> HistoryCache
+pruneFor hctx m = pruneHistory same exists
+  where
+    same k = hkProjectPath k == hcProject hctx && hkGhcVersion k == hcGhcVersion hctx
+          && hkCabalVersion k == hcCabalVersion hctx && hkOptLevel k == hcOptLevel hctx
+    exists k = case Map.lookup (UnitId (hkUnitId k)) (bmUnits m) of
+      Nothing -> True
+      Just u  -> Map.member (ModuleName (hkModule k)) (uiModules u)
 
 -- | Holds events until the build plan is known, so no event is ever matched
 -- against units that do not exist yet. @Nothing@ = open; @Just q@ = closed

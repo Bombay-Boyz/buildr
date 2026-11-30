@@ -4,26 +4,42 @@ This document tracks implementation items, architectural enhancements, and bench
 
 ---
 
-## 5. Automated Benchmark & Verification Suite (§5, §21)
+## Consolidated remaining work (2026-11-30)
 
-- [ ] **B2: Build Overhead**:
-  - Automated comparison verifying that `buildr` introduces `< 2%` wall-clock overhead compared to an identical bare `cabal build` invocation across small, medium, and 500+ module projects.
-  - *Status (2026-11-30, `scripts/bench-overhead.sh`)*: not met. 40-module project: no-op +0.018 s, one-module edit +0.037 s (12%), clean +0.16–0.28 s (3–6%). The remaining cost is mostly GHC's own `-ddump-timings` (~6% of compile time) and wrapper start-up per GHC invocation.
+Single list of everything still open, from the technical audit report, the earlier pending files and issues found while fixing them. **Owner** says who can close it: *buildr* (doable in code here) or *you* (needs your machine, a push, or a release decision).
 
----
+### A. Decisions taken, to implement
 
-## 6. Phase 3 Standard Roadmap (§7, §23)
+- [ ] **A1. Event protocol: the spec is canonical.** Encoder must write the field names of docs/event-protocol-v1.md (Diagnostic: `severity`, `code`, `span{file,startLine,…}`, `message`, `hints`, `flag`; BuildDone outcome `BuildSuccess`…). Check every event kind field by field. Decoder keeps accepting the old names. *Owner: buildr.*
+- [ ] **A2. B2 build overhead: restate as a measured budget.** Keep `-ddump-timings` (source of all phase data); replace "< 2%" with an absolute budget backed by `scripts/bench-overhead.sh`. *Owner: buildr.*
+- [ ] **A3. Windows Named Pipe transport** (audit R-03), written without a Windows machine; unverified until Windows CI runs. Also set Job Object kill-on-close (R-04). *Owner: buildr (code), you (run Windows CI).*
 
-- [ ] **Native Windows Support**:
-  - Cross-platform IPC transport abstraction supporting Windows Named Pipes (`\\.\pipe\buildr-...`) alongside Unix domain sockets. *Not implemented: IPC is Unix-socket only; `detectIpcTransport` only classifies a path.*
-  - Windows Job Object process tree termination. *Partial: Cabal is spawned with `use_process_jobs = True`; never run on Windows, kill-on-close not set.*
-  - Windows Console API virtual terminal sequence initialization (`enableVirtualTerminalProcessing`). *Present in code, never run on Windows.*
-  - Windows (`windows-latest`) in GitHub Actions CI. *Job exists but is non-blocking (`continue-on-error`), and CI has never run because nothing has been pushed.*
+### B. Improvements over the alternatives (report §6)
 
----
+- [ ] **B1. Remaining-time estimate** from timing history, labelled with its sample size; "unknown" when there is no history.
+- [ ] **B2. Diagnostic grouping:** cascading errors grouped under their root cause, first actionable error first, raw GHC output kept.
+- [ ] **B3. Compact one-line mode** for small panes.
+- [ ] **B4. Comparison harness** against Cargo-style and Rich-style output on identical workloads (report §9), with raw results.
+- [ ] **B5. Terminal backend spike** (audit Stage 3): Brick/Vty vs custom virtual screen vs current renderer, scored on the same fixtures.
 
-## 10. Event Protocol conformance (docs/event-protocol-v1.md)
+### C. Measurements the audit requires (report §9)
 
-- [ ] **Encoder output does not match the published spec**:
-  - The spec (§3.8 `Diagnostic`) names fields `severity`, `code`, `span` (`file`, `startLine`, …), `message`, `hints`, `flag`; buildr writes `diagSeverity`, `diagCode`, `diagSpan` (`spanFile`, `spanStartLine`, …), `diagMessage`, `diagHints`, `diagFlag`. `BuildDone` outcome: spec `"BuildSuccess"`, buildr writes `"success"`.
-  - Since 2026-11-30 the decoder accepts both spellings, so every existing trace still loads. Decide which form is canonical, then either change the encoder (and bump nothing, since both decode) or update the spec. Other event kinds have not been checked field by field against the spec.
+- [ ] **C1. End-to-end latency:** GHC event → frame on screen, p50/p95/p99, through a pseudo-terminal.
+- [ ] **C2. Resize mid-build** (SIGWINCH) through a pseudo-terminal: no corruption, frame refits.
+- [ ] **C3. Memory on a long build:** bounded residency over a large/long event stream through the real pipeline.
+- [ ] **C4. GHC version matrix:** at least one more GHC (9.12) besides 9.10.1. *Owner: buildr if disk allows.*
+- [ ] **C5. Real terminal matrix:** iTerm2, Terminal.app, Ghostty, tmux. *Owner: you.*
+- [ ] **C6. Run on macOS** (`cabal test` + one real build) and **run CI** (needs a push). *Owner: you.*
+
+### D. Release and adoption (audit Stage 5)
+
+- [ ] **D1. Install / uninstall instructions** and troubleshooting.
+- [ ] **D2. Issue templates** asking for buildr/GHC/cabal version, OS, terminal, view, and a recorded trace.
+- [ ] **D3. Compatibility matrix** in the README (what is tested, what is not).
+- [ ] **D4. Release date / version in CHANGELOG** when you cut a release. *Owner: you.*
+
+### E. Small defects found
+
+- [ ] **E1.** Live "compiling (…)" shows the first two phase names alphabetically, not the phase GHC is in.
+- [ ] **E2.** Graph header "Units: N" counts dependencies like `base`; should separate local units from dependencies.
+- [ ] **E3.** Timing history file: check it is capped and cannot grow without bound.

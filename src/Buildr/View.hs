@@ -272,7 +272,10 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
       helpLine = case mSel of
         Just idx -> [truncateToCols cols (paintRoleWithCaps caps theme RoleChromeMutedStrong ("  [Keys: ↑/↓ select (row " <> T.pack (show idx) <> ") | g/m/z view | t warnings | x explain | 1-9 fits | e edit | q detach]"))]
         Nothing  -> [truncateToCols cols (paintRoleWithCaps caps theme RoleChromeMutedStrong "  [Keys: g/m/z view | t warnings | x explain | 1-9 fits | ↑/↓ select | q detach]")]
-      headerRaw = "=== buildr: Graph Frontier (Units: " <> T.pack (show totalUnits)
+      nLocal = length [ () | u <- units, Set.member (uiId u) (bmLocalUnits model) ]
+      unitsTxt | Set.null (bmLocalUnits model) = T.pack (show totalUnits)
+               | otherwise = T.pack (show nLocal) <> " local · " <> T.pack (show (totalUnits - nLocal)) <> " deps"
+      headerRaw = "=== buildr: Graph Frontier (Units: " <> unitsTxt
                <> " | Slots: " <> T.pack (show (bmBusySlots model)) <> "/"
                <> T.pack (show (bmTotalSlots model)) <> ") ==="
       header = truncateToCols cols (paintBoldWithCaps caps theme RoleChromeAccent headerRaw)
@@ -357,10 +360,12 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
           infoStr = case miStatus m of
             ModDone ms alloc -> paintRoleWithCaps caps theme RoleChromeMuted (formatDurationMs ms <> " (" <> formatBytes alloc <> ")")
             ModCompiling started ->
-              let phases = Map.keys (miPhases m)
-                  pName = if null phases then "compiling" else T.intercalate "/" (take 2 phases)
+              -- GHC reports a phase when it ends, so this is the last finished phase
+              let lastP = case Map.lookup (miUnit m, miName m) (bmLastPhase model) of
+                    Just p  -> " (last: " <> p <> ")"
+                    Nothing -> ""
                   el = elapsedMs started
-              in paintRoleWithCaps caps theme RoleStateCompiling ("compiling " <> formatDurationMs el <> " (" <> pName <> ")")
+              in paintRoleWithCaps caps theme RoleStateCompiling ("compiling " <> formatDurationMs el <> lastP)
             ModSkipped reas -> paintRoleWithCaps caps theme RoleStateSkipped reas
             ModFailed errs -> paintBoldWithCaps caps theme RoleStateFailed ("failed (" <> T.pack (show errs) <> " errors)")
             ModBlocked blk -> paintRoleWithCaps caps theme RoleStateBlocked ("blocked by " <> unModuleName blk)

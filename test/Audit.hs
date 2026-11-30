@@ -624,6 +624,32 @@ runProtocolConformanceTests = do
   pure (specOk && ownOk && null bad)
 
 -- ---------------------------------------------------------------------------
+-- Small defects E1-E3 (pending.md)
+
+runSmallDefectTests :: IO Bool
+runSmallDefectTests = do
+  let local = PlanUnit "app-inplace" "app" "1" "lib" StyleLocal [] Nothing
+      dep   = PlanUnit "base-4.20" "base" "4.20" "lib" StyleStore [] Nothing
+      evs = [ ev 0 (PayloadPlanReady [local, dep])
+            , ev 1 (PayloadModuleStarted "app-inplace" "A" 1 1 "" "" Nothing)
+            , ev 2 (PayloadModulePhase "app-inplace" "A" "Parser" 1 1)
+            , ev 3 (PayloadModulePhase "app-inplace" "A" "Renamer/typechecker" 5 1) ]
+      m = foldEvents initialModel evs
+      plain = stripAnsi (renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 120) Nothing m)
+      e1 = "(last: Renamer/typechecker)" `T.isInfixOf` plain
+      e2 = "Units: 1 local · 1 deps" `T.isInfixOf` plain
+      key mo = HistoryKey "/p" "app-inplace" mo "9.10.1" "3.12" "cabal-default"
+      other = HistoryKey "/other" "x" "Gone" "9.10.1" "3.12" "cabal-default"
+      cache = foldl (\c k -> insertTiming k 10 1 c) emptyHistoryCache [key "A", key "Deleted", other]
+      HistoryCache pruned = pruneHistory (\k -> hkProjectPath k == "/p") (\k -> hkModule k == "A") cache
+      e3 = Set.fromList (Map.keys pruned) == Set.fromList [key "A", other]   -- deleted module dropped, other project kept
+           && Map.size (let HistoryCache c = foldl (\c' i -> insertTiming (key (T.pack (show i))) 1 1 c') emptyHistoryCache [1 .. 3 :: Int]
+                        in c) == 3
+      results = [("E1 last phase", e1), ("E2 local/deps", e2), ("E3 prune", e3)]
+  forM_ results $ \(n, b) -> unless b (putStrLn ("  " <> n <> " failed\n" <> T.unpack plain))
+  pure (all snd results)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -643,6 +669,7 @@ runAuditTests = do
   rc  <- runCompareTests
   rlv <- runLiveViewTests
   rpc <- runProtocolConformanceTests
+  rsd <- runSmallDefectTests
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -651,6 +678,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

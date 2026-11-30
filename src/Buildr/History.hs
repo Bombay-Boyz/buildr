@@ -20,6 +20,8 @@ module Buildr.History
     -- * Pure Computations
   , emptyHistoryCache
   , insertTiming
+  , pruneHistory
+  , maxHistoryEntries
   , computeUsualTime
   , computeMedianAbsoluteError
   , computeMedianAbsolutePercentageError
@@ -96,6 +98,21 @@ insertTiming key durationMs allocBytes (HistoryCache m) =
               newAs = take 10 (allocBytes : as)
           in Just (ModuleTimingHistory newDs newAs)
   in HistoryCache (Map.alter updateHistory key m)
+
+-- | Keeps the history bounded (audit E3). For the project and toolchain just
+-- built, entries for modules that no longer exist are dropped; then, if the
+-- cache still holds more than 'maxHistoryEntries' keys, only this project's
+-- entries are kept. Samples per key are already capped at 10.
+pruneHistory :: (HistoryKey -> Bool) -> (HistoryKey -> Bool) -> HistoryCache -> HistoryCache
+pruneHistory sameBuild stillExists (HistoryCache m) =
+  let kept = Map.filterWithKey (\k _ -> not (sameBuild k) || stillExists k) m
+      capped = if Map.size kept > maxHistoryEntries
+                 then Map.filterWithKey (\k _ -> sameBuild k) kept
+                 else kept
+  in HistoryCache capped
+
+maxHistoryEntries :: Int
+maxHistoryEntries = 50000
 
 -- | Computes the median duration in milliseconds across recent runs.
 -- Total and returns Nothing if no history is recorded.

@@ -97,6 +97,10 @@ data BuildModel = BuildModel
   , bmRecentDone   :: ![(UnitId, ModuleName)]
     -- ^ the last three modules to finish, newest first (for the live view)
   , bmClockNs      :: !Int64
+  , bmLastPhase    :: !(Map (UnitId, ModuleName) Text)
+    -- ^ last phase GHC reported finished per module (timings arrive at phase end)
+  , bmLocalUnits   :: !(Set UnitId)
+    -- ^ units the plan marks local (the user's packages), as opposed to dependencies
     -- ^ latest event timestamp seen: "now" for elapsed times, kept pure
   , bmUnresolved   :: !(Map UnitId Int)
     -- ^ Unit references that matched more than one unit and were therefore
@@ -126,6 +130,8 @@ initialModel = BuildModel
   , bmStoreLogs    = Map.empty
   , bmRecentDone   = []
   , bmClockNs      = 0
+  , bmLastPhase    = Map.empty
+  , bmLocalUnits   = Set.empty
   , bmUnresolved   = Map.empty
   }
 
@@ -173,6 +179,10 @@ applyEvent model0 ev =
   let model = model0 { bmClockNs = max (bmClockNs model0) (eventTimestamp ev) }
       after = applyPayload model ev
   in case eventPayload ev of
+       PayloadModulePhase uid modName phase _ _ ->
+         after { bmLastPhase = Map.insert (resolvedUid uid after, modName) phase (bmLastPhase after) }
+       PayloadPlanReady units ->
+         after { bmLocalUnits = Set.fromList [ puId p | p <- units, puStyle p == StyleLocal ] }
        PayloadModuleFinished uid modName
          | not (wasDone uid modName model) ->
              after { bmRecentDone = take 3 ((resolvedUid uid after, modName)
