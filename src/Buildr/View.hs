@@ -67,56 +67,90 @@ module Buildr.View
   , renderColoredBarWithCaps
   ) where
 
-import Buildr.Event
-  ( BuildOutcome (..)
-  , DiagnosticPayload (..)
-  , DiagnosticSeverity (..)
-  , ModuleName (..)
-  , PackageName (..)
-  , SourceSpan (..)
-  , spanKnown
-  , spanLocation
-  , UnitId (..)
-  , formatDiagnostic
-  )
-import Buildr.Grammar
-  ( GlyphSet (..)
-  , ViewMode (..)
-  , VisualState (..)
-  , defaultBarWidth
-  , lookupEighth
-  , renderBarWithSet
-  , renderSegmentedBar
-  , stateGlyph
-  , stateGlyphForSet
-  , stateName
-  )
-import Buildr.Model
--- pure modules only: the view never depends on the IO adapter Buildr.Terminal
 import Buildr.Caps
-  ( TerminalCaps (..)
-  , TerminalDimensions (..)
-  , calculateDynamicBarWidth
-  , defaultCaps
-  , defaultDimensions
-  , effectiveViewMode
-  )
-import Buildr.Width (truncateToCols)
+    ( TerminalCaps(..),
+      TerminalDimensions(..),
+      calculateDynamicBarWidth,
+      defaultCaps,
+      defaultDimensions,
+      effectiveViewMode )
+import Buildr.Event
+    ( BuildOutcome(..),
+      DiagnosticPayload(..),
+      DiagnosticSeverity(..),
+      ModuleName(..),
+      PackageName(..),
+      SourceSpan(..),
+      spanKnown,
+      spanLocation,
+      UnitId(..),
+      formatDiagnostic )
+import Buildr.Grammar
+    ( asciiFor,
+      defaultBarWidth,
+      lookupEighth,
+      renderBarWithSet,
+      renderSegmentedBar,
+      stateGlyph,
+      stateGlyphForSet,
+      stateName,
+      GlyphSet(GlyphAscii7, GlyphRichUnicode, GlyphBasicUtf8),
+      ViewMode(..),
+      VisualState(..) )
+import Buildr.Model
+    ( bmOutcome,
+      countModulesByStatus,
+      isModuleDone,
+      transitiveDependents,
+      BuildModel(bmStoreLogs, bmRecentDone, bmLastPhase, bmLocalUnits,
+                 bmBusySlots, bmTotalSlots, bmClockNs, bmDiagnostics, bmUnitDeps,
+                 bmUnits),
+      ModuleInfo(miStatus, miPhases, miUnit, miName, miDependencies),
+      ModuleStatus(..),
+      UnitInfo(uiPackage, uiStatus, uiId, uiModules),
+      UnitStatus(UnitStopped, UnitPlanned, UnitBuilding, UnitCompleted,
+                 UnitFailed) )
 import Buildr.Theme
-  ( ColorDepth (..)
-  , SemanticRole (..)
-  , Theme (..)
-  , rasikaTheme
-  , renderColorByDepth
-  , semanticRoleToAnsi16
-  )
-import Data.Int (Int64)
-import Data.List (maximumBy, partition, sortOn)
+    ( ColorDepth(..),
+      SemanticRole(..),
+      Theme(..),
+      rasikaTheme,
+      renderColorByDepth,
+      semanticRoleToAnsi16 )
+import Buildr.Width ( truncateToCols )
+import Data.Int ( Int64 )
+import Data.List ( maximumBy, partition, sortOn )
+import Data.Ord ( comparing )
+import Data.Text ( Text )
 import qualified Data.Map.Strict as Map
-import Data.Ord (comparing)
+    ( elems,
+      empty,
+      lookup,
+      member,
+      null,
+      size,
+      toList,
+      insert,
+      findWithDefault,
+      fromList,
+      fromListWith )
 import qualified Data.Set as Set
-import Data.Text (Text)
+    ( member, empty, fromList, insert, null, size, toList, unions )
 import qualified Data.Text as T
+    ( pack,
+      concat,
+      intercalate,
+      isSuffixOf,
+      justifyRight,
+      null,
+      replace,
+      replicate,
+      strip,
+      take,
+      takeWhile,
+      unlines,
+      singleton )
+
 
 -- | Colors text using the semantic role resolved against terminal depth capabilities.
 paintRoleWithCaps :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
@@ -236,7 +270,7 @@ renderViewWithDimsThemed = renderViewWithDimsAndCaps defaultCaps
 -- | Formats view with dynamic terminal dimensions, specified theme, and terminal capabilities.
 renderViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
 renderViewWithDimsAndCaps caps theme dims mode mSel model =
-  case effectiveViewMode mode dims of
+  asciiFor (tcGlyphSet caps) $ case effectiveViewMode mode dims of
     -- one line, cut to the window; a 0-column size means "unknown": no cut
     ViewZen    -> (if tdCols dims > 0 then truncateToCols (tdCols dims) else id) (renderZenViewWithCaps caps theme model)
     ViewGraph  -> renderGraphViewWithDimsAndCaps caps theme dims mSel model
@@ -825,7 +859,7 @@ renderSummaryBlockThemed = renderSummaryBlockWithCaps defaultCaps
 
 -- | Canonical Summary Block specified in §16 with an explicit theme and capabilities.
 renderSummaryBlockWithCaps :: TerminalCaps -> Theme -> BuildModel -> Int64 -> Text
-renderSummaryBlockWithCaps caps theme model wallTimeNs =
+renderSummaryBlockWithCaps caps theme model wallTimeNs = asciiFor (tcGlyphSet caps) $
   let wallMs = wallTimeNs `div` 1000000
       counts = countModulesByStatus model
       doneCount    = Map.findWithDefault 0 "done" counts

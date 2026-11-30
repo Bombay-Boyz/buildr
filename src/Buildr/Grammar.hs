@@ -19,6 +19,8 @@ module Buildr.Grammar
     -- * Glyph Sets & Fallbacks
   , GlyphSet (..)
   , pureDetectGlyphSet
+  , asciiOnly
+  , asciiFor
     -- * Visual States & Glyphs
   , VisualState (..)
   , stateGlyph
@@ -229,3 +231,45 @@ renderSegmentedBarWithSet _ width doneCount blockedCount totalCount
       in "[" <> T.replicate doneCells "█"
              <> T.replicate blockedCells "╳"
              <> T.replicate remCells " " <> "]"
+
+-- | Pure-ASCII rendering for terminals without UTF-8 (pending item 10).
+-- Every character maps to exactly one ASCII character, so a line keeps its
+-- width after truncation and a live frame cannot start wrapping. buildr's own
+-- chrome gets readable equivalents; anything else non-ASCII (including text
+-- that came from GHC) becomes @?@.
+asciiOnly :: Text -> Text
+asciiOnly = T.map toAscii
+  where
+    toAscii c
+      | c < '\x80' = c
+      | otherwise = case c of
+          '·' -> '.'
+          '…' -> '~'
+          '→' -> '>'
+          '▸' -> '>'
+          '▶' -> '>'
+          '×' -> 'x'
+          '≈' -> '~'
+          '↑' -> '^'
+          '↓' -> 'v'
+          '•' -> '*'
+          '─' -> '-'
+          '│' -> '|'
+          '┌' -> '+'
+          '└' -> '+'
+          '╳' -> 'X'
+          '█' -> '#'
+          '§' -> 'S'
+          '‘' -> '\''
+          '’' -> '\''
+          '“' -> '"'
+          '”' -> '"'
+          '–' -> '-'
+          '—' -> '-'
+          _   -> '?'
+
+-- | 'asciiOnly' when the glyph set is 'GlyphAscii7', unchanged otherwise.
+asciiFor :: GlyphSet -> Text -> Text
+asciiFor GlyphAscii7 = asciiOnly
+asciiFor _           = id
+

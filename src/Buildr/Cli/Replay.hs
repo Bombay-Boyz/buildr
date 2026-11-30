@@ -14,26 +14,32 @@ module Buildr.Cli.Replay
   ( runTimedReplay
   ) where
 
-import Buildr.Cli.Tui (KeyEvent (..), readKeyNonBlocking)
-import Buildr.Event (Event)
-import Buildr.Grammar (ViewMode)
+import Buildr.Caps
+    ( effectiveViewMode,
+      TerminalCaps(tcGlyphSet),
+      TerminalDimensions(tdCols, tdRows) )
+import Buildr.Cli.Tui ( KeyEvent(..), readKeyNonBlocking )
+import Buildr.Event ( Event )
+import Buildr.Grammar ( asciiFor, ViewMode )
 import Buildr.Replay
-import Buildr.Signal (withTerminalRestored)
-import Buildr.Terminal
-  ( TerminalCaps
-  , TerminalDimensions (..)
-  , effectiveViewMode
-  , getTerminalDimensions
-  , paintFrame
-  )
-import Buildr.Theme (Theme)
-import Buildr.View (renderViewWithDimsAndCaps)
-import Control.Concurrent (threadDelay)
-import Data.Int (Int64)
-import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
-import GHC.Clock (getMonotonicTimeNSec)
-import System.IO (hFlush, stdout)
+    ( advanceReplay,
+      applyReplayCmd,
+      newReplay,
+      replayAtEnd,
+      replayKey,
+      replayStatusLine,
+      ReplayCmd(CmdQuit),
+      ReplayState(rsPaused, rsModel) )
+import Buildr.Signal ( withTerminalRestored )
+import Buildr.Terminal ( paintFrame, getTerminalDimensions )
+import Buildr.Theme ( Theme )
+import Buildr.View ( renderViewWithDimsAndCaps )
+import Control.Concurrent ( threadDelay )
+import Data.Int ( Int64 )
+import GHC.Clock ( getMonotonicTimeNSec )
+import System.IO ( hFlush, stdout )
+import qualified Data.Text as T ( isInfixOf, lines, unlines )
+import qualified Data.Text.IO as TIO ( putStr )
 
 -- | Plays @events@ in the terminal. Returns when the user quits, or at the end
 -- of the trace if playback was never paused.
@@ -50,7 +56,7 @@ runTimedReplay caps theme viewMode speed startPaused events =
           -- The live view's own key hints (view switching, detach) do not
           -- apply during replay; the status line lists the replay keys.
           body' = T.unlines (filter (not . T.isInfixOf "[Keys:") (T.lines body))
-          frame = body' <> replayStatusLine st
+          frame = asciiFor (tcGlyphSet caps) (body' <> replayStatusLine st)
           (bytes, n) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
       TIO.putStr bytes >> hFlush stdout
       if replayAtEnd st && not everPaused

@@ -845,6 +845,59 @@ runArchitectureTest = do
   pure (null bad)
 
 -- ---------------------------------------------------------------------------
+-- Item 10: with the ASCII glyph set every byte buildr renders is ASCII, and
+-- lines still fit the terminal.
+
+asciiCaps :: TerminalCaps
+asciiCaps = defaultCaps { tcGlyphSet = GlyphAscii7, tcColorDepth = DepthAnsi16 }
+
+genModelWithDiags :: Gen BuildModel
+genModelWithDiags = do
+  m <- genBigModel
+  n <- choose (0, 6)
+  ds <- vectorOf n $ do
+    sev <- elements [SeverityError, SeverityWarning]
+    msg <- elements ["Couldn\x2019t match \x2018Text\x2019", "plain ascii", "\x65e5\x672c\x8a9e module \x2192 here", "caf\xe9 \x2026"]
+    file <- elements ["src/Mod1.hs", "src/Mod2.hs", "", "src/\x65e5.hs"]
+    line <- choose (0, 40)
+    pure (DiagnosticPayload sev (Just 83865) (SourceSpan file line 1 line 2) [msg] ["hint \x2022"] Nothing)
+  pure m { bmDiagnostics = ds, bmLifecycle = BuildFinished BuildFailed }
+
+isAsciiText :: Text -> Bool
+isAsciiText = T.all (< '\x80')
+
+prop_asciiGlyphSetRendersOnlyAscii :: Property
+prop_asciiGlyphSetRendersOnlyAscii = forAll genModelWithDiags $ \m ->
+  forAll (choose (4, 60)) $ \rows -> forAll (choose (20, 200)) $ \cols ->
+    let dims = TerminalDimensions rows cols
+        views = [ renderViewWithDimsAndCaps asciiCaps rasikaTheme dims v (Just 0) m
+                | v <- [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
+        summary = renderSummaryBlockWithCaps asciiCaps rasikaTheme m 1234567890
+        diags = [ formatDiagnosticWithCaps asciiCaps st d | d <- bmDiagnostics m, st <- [ErrorClassic, ErrorFriendly] ]
+        estimate = maybe "" (asciiFor GlyphAscii7) (renderEstimate (NoHistory 3))
+        outputs = views <> [summary, estimate] <> diags
+        frameFits = all (\l -> visibleWidth l <= cols) (concatMap T.lines (take 2 views))  -- graph and zen are width-bound
+        bad = filter (not . isAsciiText) outputs
+    in counterexample (T.unpack (T.take 300 (T.concat bad))) (null bad && frameFits)
+
+prop_unicodeGlyphSetUnchanged :: Property
+prop_unicodeGlyphSetUnchanged = forAll genModelWithDiags $ \m ->
+  let rich = defaultCaps { tcGlyphSet = GlyphRichUnicode }
+      dims = TerminalDimensions 30 120
+  in asciiFor GlyphRichUnicode (renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m)
+       == renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m
+     && any (not . isAsciiText) [renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m, renderSummaryBlockWithCaps rich rasikaTheme m 1]
+
+runAsciiUnitTests :: IO Bool
+runAsciiUnitTests = do
+  let ok = [ asciiOnly "a \x00b7 b \x2026 \x2192 \x00d7 \x250c\x2500\x2502\x2514" == "a . b ~ > x +-|+"
+           , T.length (asciiOnly "\x65e5\x672c") == 2                       -- one char each, never longer
+           , all (\t -> T.length (asciiOnly t) == T.length t) ["\x2026\x2026", "\x00b7x\x2192", "plain"]
+           , asciiFor GlyphBasicUtf8 "\x00b7" == "\x00b7" ]
+  unless (and ok) (putStrLn ("  ascii unit checks: " <> show ok))
+  pure (and ok)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -872,6 +925,9 @@ runAuditTests = do
   rnl <- runNoLocationTest
   rmp <- runMultiPackageTests
   rar <- runArchitectureTest
+  rau <- runAsciiUnitTests
+  qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
+  qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -880,6 +936,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

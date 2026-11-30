@@ -25,6 +25,12 @@ module Buildr.Cli.Tui
   , consoleNotify
   ) where
 
+import Buildr.Caps
+    ( effectiveViewMode,
+      formatOsc9Progress,
+      TaskbarState(TaskbarNormal, TaskbarError),
+      TerminalCaps(tcGlyphSet),
+      TerminalDimensions(tdRows, tdCols) )
 import Buildr.Cli.Toolchain ( toolVersion )
 import Buildr.Estimate ( estimateRemaining, renderEstimate )
 import Buildr.Event
@@ -33,7 +39,8 @@ import Buildr.Event
       SourceSpan(spanStartLine, spanFile),
       spanKnown,
       UnitId )
-import Buildr.Grammar ( ViewMode(..) )
+import Buildr.Grammar
+    ( asciiFor, ViewMode(ViewGraph, ViewMosaic, ViewZen) )
 import Buildr.Hinsight
     ( applyHoleFitToFile,
       checkHinsightGate,
@@ -44,14 +51,7 @@ import Buildr.Hinsight
 import Buildr.Model
     ( bmCompleted, countModulesByStatus, BuildModel(bmDiagnostics) )
 import Buildr.Terminal
-    ( effectiveViewMode,
-      formatOsc9Progress,
-      getTerminalDimensions,
-      paintFrame,
-      truncateToCols,
-      TaskbarState(TaskbarNormal, TaskbarError),
-      TerminalCaps,
-      TerminalDimensions(tdRows, tdCols) )
+    ( paintFrame, truncateToCols, getTerminalDimensions )
 import Buildr.Theme ( Theme )
 import Buildr.View ( renderViewWithDimsAndCaps )
 import Control.Concurrent ( threadDelay )
@@ -306,7 +306,7 @@ liveRenderLoop (LiveConsole linesVar dirty) usual caps theme modelVar tuiVar = d
         estLine = if bmCompleted m then Nothing else renderEstimate (estimateRemaining usual m)
         viewDims = maybe dims (const dims { tdRows = tdRows dims - 1 }) estLine
         body = renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
-        frame = body <> (if T.null body || "\n" `T.isSuffixOf` body then "" else "\n")
+        frame = asciiFor (tcGlyphSet caps) $ body <> (if T.null body || "\n" `T.isSuffixOf` body then "" else "\n")
                   <> maybe "" (\l -> truncateToCols (tdCols dims) ("  " <> l) <> "\n") estLine
 
         counts = countModulesByStatus m

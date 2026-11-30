@@ -21,7 +21,10 @@ module Buildr.Cli.Build
   , runWatch
   ) where
 
-import Buildr.Utf8 (readUtf8File)
+import Buildr.Caps
+    ( formatOsc9Progress,
+      TaskbarState(TaskbarClear),
+      TerminalCaps(tcGlyphSet) )
 import Buildr.Cli.Args
     ( buildrVersionString, parseJobSlots, BuildOpts(BuildOpts) )
 import Buildr.Cli.Toolchain
@@ -66,7 +69,8 @@ import Buildr.Event
       UnitId(..),
       UnitStyle(StyleLocal),
       ValueKind(ValueObserved, ValueDerived, ValueReported) )
-import Buildr.Grammar ( ViewMode(..) )
+import Buildr.Grammar
+    ( asciiFor, GlyphSet, ViewMode(ViewZen, ViewPlain) )
 import Buildr.Graph ( discoverUnitGraph )
 import Buildr.Hinsight
     ( parseHoleFits, HoleFit(hfType, hfIndex, hfExpr) )
@@ -111,7 +115,9 @@ import Buildr.Signal
       withTerminalRestored,
       withWindowResizeHandler )
 import Buildr.Terminal
+    ( detectTerminalCaps, getTerminalDimensions, tolerantInput )
 import Buildr.Theme ( getThemeByName, rasikaTheme )
+import Buildr.Utf8 ( readUtf8File )
 import Buildr.View ( renderSummaryBlockWithCaps )
 import Control.Concurrent
     ( killThread, threadDelay, forkIO, getNumCapabilities )
@@ -164,8 +170,7 @@ import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Text as T
     ( drop, isPrefixOf, lines, pack, unpack )
-import qualified Data.Text.IO as TIO
-    ( hGetLine, putStr, putStrLn )
+import qualified Data.Text.IO as TIO ( hGetLine, putStr, putStrLn )
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO ()
@@ -355,7 +360,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                     bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
                       (_, Just hOut, mErr, ph) -> do
                         mapM_ tolerantInput (hOut : maybe [] pure mErr)
-                        errWorker <- async (mapM_ (forwardStderr console) mErr)
+                        errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
                         loader <- startPlanLoader
                         cabalWorker <- async (readCabalStdout gated hOut viewMode)
                         let onAbort = renderCancellation ph
@@ -380,10 +385,10 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         unless (viewMode == ViewZen) $ do
                           summaryModel <- attachFailedStoreLogs doneModel
                           TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                          reportComparison hctx totalWallNs doneModel
+                          reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
                         exitWith code
                       (_, Nothing, mErr, ph) -> do
-                        errWorker <- async (mapM_ (forwardStderr console) mErr)
+                        errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
                         loader <- startPlanLoader
                         let onAbort = renderCancellation ph
                         code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
@@ -406,7 +411,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         unless (viewMode == ViewZen) $ do
                           summaryModel <- attachFailedStoreLogs doneModel
                           TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                          reportComparison hctx totalWallNs doneModel
+                          reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
                         exitWith code
 
 -- | Closes the build in the model and in the trace: a 'PayloadBuildDone'
@@ -427,13 +432,13 @@ finishBuild logEvent modelVar code wallNs m = do
 
 -- | Prints the comparison with the previous comparable build of this project,
 -- then stores this build as the new baseline. Best-effort: never fails a build.
-reportComparison :: HistoryCtx -> Int64 -> BuildModel -> IO ()
-reportComparison hctx wallNs m = do
+reportComparison :: GlyphSet -> HistoryCtx -> Int64 -> BuildModel -> IO ()
+reportComparison glyphs hctx wallNs m = do
   path <- defaultSummaryPath
   let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m
   prev <- loadPreviousSummary path (hcProject hctx)
   case prev of
-    Just p  -> TIO.putStr (renderComparison (compareBuilds p cur))
+    Just p  -> TIO.putStr (asciiFor glyphs (renderComparison (compareBuilds p cur)))
     Nothing -> TIO.putStrLn "vs previous build: none recorded for this project yet"
   savePreviousSummary path cur
 
@@ -470,13 +475,13 @@ planIsFresh planPath = do
     pure (all (< planT) times)
 
 -- | Copies cabal/GHC stderr to the terminal above the live frame, line by line.
-forwardStderr :: LiveConsole -> Handle -> IO ()
-forwardStderr console h = do
+forwardStderr :: (Text -> Text) -> LiveConsole -> Handle -> IO ()
+forwardStderr toTerm console h = do
   eof <- hIsEOF h
   unless eof $ do
     line <- TIO.hGetLine h
-    consolePrintAbove console line
-    forwardStderr console h
+    consolePrintAbove console (toTerm line)
+    forwardStderr toTerm console h
 
 -- | History pruning for this build (pending E3): drop this project's and
 -- toolchain's entries for modules that no longer exist in a unit this build

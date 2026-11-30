@@ -37,7 +37,10 @@ import Buildr.Event
       spanKnown,
       spanLocation )
 import Buildr.Grammar
-    ( GlyphSet(..), ViewMode(..), pureDetectGlyphSet )
+    ( asciiFor,
+      pureDetectGlyphSet,
+      GlyphSet(GlyphRichUnicode),
+      ViewMode(ViewZen) )
 import Buildr.Theme ( ColorDepth(..) )
 import Data.Char ( isDigit )
 import Data.List ( isInfixOf )
@@ -212,7 +215,7 @@ formatOsc9Progress caps st pct
 
 -- | Formats a diagnostic using detected terminal capabilities for hyperlinks and undercurls.
 formatDiagnosticWithCaps :: TerminalCaps -> ErrorStyle -> DiagnosticPayload -> Text
-formatDiagnosticWithCaps caps style diag =
+formatDiagnosticWithCaps caps style diag = asciiFor (tcGlyphSet caps) $
   let span' = diagSpan diag
       rawLoc = spanLocation span'
       loc = if spanKnown span' then formatFileHyperlink caps (spanFile span') rawLoc else rawLoc

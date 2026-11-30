@@ -31,6 +31,9 @@ import Buildr.Core
   , closeIpcClient
   , ErrorStyle (..)
   , formatDiagnosticWithStyle
+  , GlyphSet
+  , asciiFor
+  , pureDetectGlyphSet
   , mkEvent
   , openIpcClient
   , parseGhcDiagnosticJson
@@ -54,7 +57,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import GHC.Clock (getMonotonicTimeNSec)
-import System.Environment (getArgs, lookupEnv)
+import System.Environment (getArgs, getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (Handle, hFlush, hIsEOF, stderr, stdout)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
@@ -106,10 +109,11 @@ main = do
             -- buildr is not listening: behave exactly like plain ghc.
             Left _ -> runGhc args
             Right client -> do
+              glyphs <- pureDetectGlyphSet <$> getEnvironment
               styleEnv <- lookupEnv "BUILDR_ERROR_STYLE"
               let style = if styleEnv == Just "friendly" then ErrorFriendly else ErrorClassic
               code <- bracket (pure client) closeIpcClient $ \c ->
-                runGhcObserved c style (extractUnitId args) args extraFlags
+                runGhcObserved c glyphs style (extractUnitId args) args extraFlags
               exitWith code
 
 -- | Executes real GHC directly.
@@ -136,8 +140,8 @@ resolveModule p name
   | otherwise = Just (ModuleName name)
 
 -- | Runs GHC with stdout and stderr piped, translating both into events.
-runGhcObserved :: IpcClient -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
-runGhcObserved client style unitId userArgs extraFlags = do
+runGhcObserved :: IpcClient -> GlyphSet -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
+runGhcObserved client glyphs style unitId userArgs extraFlags = do
   (_, Just hOut, Just hErr, ph) <- createProcess (proc "ghc" (userArgs <> extraFlags))
     { std_in  = Inherit
     , std_out = CreatePipe
@@ -227,7 +231,7 @@ runGhcObserved client style unitId userArgs extraFlags = do
         case parseGhcDiagnosticJson line of
           Just diag -> do
             emit ValueReported (PayloadDiagnostic (Just unitId) diag)
-            TIO.hPutStr stderr (formatDiagnosticWithStyle style diag)
+            TIO.hPutStr stderr (asciiFor glyphs (formatDiagnosticWithStyle style diag))
           Nothing
             | ownDump && isDumpNoise line -> pure ()
             | otherwise -> TIO.hPutStrLn stderr line
