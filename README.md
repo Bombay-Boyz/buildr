@@ -197,6 +197,16 @@ scripts/bench-overhead.sh path/to/project 5
 
 The graph view always fits the window: modules that are compiling, failed or blocked stay at the top, the three most recently finished follow, and everything else folds into one line (`▸ 18 done · 6 waiting`). A `Bottleneck:` line names the compiling module the most unfinished modules wait on and how long it has been compiling. GHC and cabal messages are printed above the live frame, never under it, and the frame is erased when the build ends so the scrollback holds only diagnostics and the summary. Redraw rate is 12.5 fps.
 
+### Responsiveness, resizing and memory (2026-11-30, Linux aarch64)
+
+| Check | Result | Reproduce |
+|---|---|---|
+| GHC event → frame on screen (40-module build, pseudo-terminal) | p50 21–29 ms, p95 44–51 ms over 5 runs (upper bound: harness clock starts first) | `scripts/bench-latency.py buildr build --record /tmp/lat.jsonl` |
+| Resize mid-build (30×120 → 18×70 → 30×120) | 0 frames taller than the window, 0 live-frame remnants left | `scripts/test-resize.py buildr build` (needs `pyte`) |
+| Peak live heap | 40 modules / 1,445 events: 0.6 MiB; 200 modules / 3,625 events: 2.6 MiB (process total 30–35 MiB) | `buildr +RTS -t --machine-readable -RTS build` |
+
+The live view redraws when something changes, at most 20 times a second (indicatif's default rate); a module that starts and finishes within one 50 ms frame shows up in the recently-finished rows instead. Terminals that re-wrap old lines when the window narrows (iTerm2, Terminal.app, Ghostty) are not covered by the resize test, which emulates a non-reflowing terminal.
+
 ## Replay
 
 `buildr build --record trace.jsonl` writes the event stream; `buildr replay trace.jsonl` plays it back at its recorded timing in the live view. Keys: space pause, `n`/`p` step forward/back, `+`/`-` speed, `g`/`G` start/end, `q` quit. `--speed N`, `--paused` and `--final` (print only the end state; always used when output is not a terminal).
