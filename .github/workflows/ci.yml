@@ -79,6 +79,9 @@ jobs:
           grep -q "Modules: 2 done" out.txt
           ! grep -q "alloc=" out.txt              # timing dump must never reach the user
           tail -1 trace.jsonl | grep -q '"kind":"BuildDone"'
+          # vision B3: a no-op build prints exactly one line
+          buildr build > noop.txt 2>&1
+          test "$(grep -c . noop.txt)" -eq 1 && grep -q "up to date" noop.txt
           buildr replay trace.jsonl --final > replay.txt
           printf 'module B where\nimport A\nb :: Int\nb = "x"\n' > src/B.hs
           if buildr build --view plain > fail.txt 2>&1; then echo "expected failure"; exit 1; fi

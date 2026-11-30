@@ -57,6 +57,8 @@ module Buildr.View
   , computeCriticalPath
   , computeWeightedCriticalPath
   , diagnosticDigest
+  , isNoOpBuild
+  , renderNoOpLine
     -- * Themed Styling Helpers
   , paintRole
   , paintRoleWithCaps
@@ -711,6 +713,27 @@ computeSlowestModule model =
   in if null doneDurations
        then Nothing
        else Just (maximumBy (comparing snd) doneDurations)
+
+-- | A no-op build (vision B3): it succeeded, GHC compiled no module, and
+-- there was no diagnostic. Then the full summary has nothing to say and a
+-- single line is printed instead (unless @--summary@ is given).
+isNoOpBuild :: BuildModel -> Bool
+isNoOpBuild m =
+  bmOutcome m == Just BuildSuccess
+    && null (bmDiagnostics m)
+    && all (\mi -> miStatus mi == ModPending) [ mi | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u) ]
+
+-- | @buildr: up to date · 40 modules · 0.05s@, plus @· was failing@ when
+-- the previous build of this project failed. The module count is the number
+-- of local modules buildr knows; it is left out when no module graph exists.
+renderNoOpLine :: TerminalCaps -> Bool -> BuildModel -> Int64 -> Text
+renderNoOpLine caps prevFailed m wallNs =
+  let nMods = length [ () | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u), const True mi ]
+      parts = ["buildr: up to date"]
+           <> [ T.pack (show nMods) <> (if nMods == 1 then " module" else " modules") | nMods > 0 ]
+           <> [ formatDurationMs (max 0 (wallNs `div` 1000000)) ]
+           <> [ "was failing" | prevFailed ]
+  in asciiFor (tcGlyphSet caps) (T.intercalate " · " parts) <> "\n"
 
 -- | Grouped view of the build's diagnostics (report §6.3 B). Errors are
 -- grouped by file with their GHC codes and how many modules each file's

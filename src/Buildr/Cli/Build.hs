@@ -24,7 +24,8 @@ module Buildr.Cli.Build
 import Buildr.Caps
     ( formatOsc9Progress,
       TaskbarState(TaskbarClear),
-      TerminalCaps(tcGlyphSet) )
+      TerminalCaps(tcGlyphSet),
+      TerminalDimensions(TerminalDimensions) )
 import Buildr.Cli.Args
     ( buildrVersionString, parseJobSlots, BuildOpts(BuildOpts) )
 import Buildr.Cli.Toolchain
@@ -48,7 +49,8 @@ import Buildr.Compare
       loadPreviousSummary,
       renderComparison,
       savePreviousSummary,
-      summarizeBuild )
+      summarizeBuild,
+      BuildSummary(bsOutcome) )
 import Buildr.Error ( describeError, BuildrError(BuildrIpcError) )
 import Buildr.Event
     ( encodeEventLine,
@@ -69,8 +71,7 @@ import Buildr.Event
       UnitId(..),
       UnitStyle(StyleLocal),
       ValueKind(ValueObserved, ValueDerived, ValueReported) )
-import Buildr.Grammar
-    ( asciiFor, GlyphSet, ViewMode(ViewZen, ViewPlain) )
+import Buildr.Grammar ( asciiFor, GlyphSet )
 import Buildr.Graph ( discoverUnitGraph )
 import Buildr.Hinsight
     ( parseHoleFits, HoleFit(hfType, hfIndex, hfExpr) )
@@ -118,7 +119,12 @@ import Buildr.Terminal
     ( detectTerminalCaps, getTerminalDimensions, tolerantInput )
 import Buildr.Theme ( getThemeByName, rasikaTheme )
 import Buildr.Utf8 ( readUtf8File )
-import Buildr.View ( renderSummaryBlockWithCaps )
+import Buildr.View
+    ( ViewMode(ViewZen, ViewPlain),
+      isNoOpBuild,
+      renderNoOpLine,
+      renderSummaryBlockWithCaps,
+      renderViewWithDimsAndCaps )
 import Control.Concurrent
     ( killThread, threadDelay, forkIO, getNumCapabilities )
 import Control.Concurrent.Async ( async, cancel, wait )
@@ -174,7 +180,7 @@ import qualified Data.Text.IO as TIO ( hGetLine, putStr, putStrLn )
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO ()
-runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs) = do
+runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
   startNs <- getMonotonicTimeNSec
   let resolvedTheme = case themeNameOpt of
         Just tName -> fromMaybe rasikaTheme (getThemeByName (T.pack tName))
@@ -382,10 +388,19 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         -- VIS-5: stop and erase the live frame before anything permanent
                         stopLive renderThread
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
-                        unless (viewMode == ViewZen) $ do
-                          summaryModel <- attachFailedStoreLogs doneModel
-                          TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                          reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
+                        -- compact (zen) ends with its one-line status; it has no summary block,
+                        -- and the live frame was just erased, so this line is the result
+                        when (viewMode == ViewZen) $
+                          if isNoOpBuild doneModel
+                            then reportNoOp caps hctx totalWallNs doneModel
+                            else TIO.putStrLn (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
+                        unless (viewMode == ViewZen) $
+                          if isNoOpBuild doneModel && not fullSummary
+                            then reportNoOp caps hctx totalWallNs doneModel
+                            else do
+                              summaryModel <- attachFailedStoreLogs doneModel
+                              TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
+                              reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
                         exitWith code
                       (_, Nothing, mErr, ph) -> do
                         errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
@@ -408,10 +423,19 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         -- VIS-5: stop and erase the live frame before anything permanent
                         stopLive renderThread
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
-                        unless (viewMode == ViewZen) $ do
-                          summaryModel <- attachFailedStoreLogs doneModel
-                          TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                          reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
+                        -- compact (zen) ends with its one-line status; it has no summary block,
+                        -- and the live frame was just erased, so this line is the result
+                        when (viewMode == ViewZen) $
+                          if isNoOpBuild doneModel
+                            then reportNoOp caps hctx totalWallNs doneModel
+                            else TIO.putStrLn (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
+                        unless (viewMode == ViewZen) $
+                          if isNoOpBuild doneModel && not fullSummary
+                            then reportNoOp caps hctx totalWallNs doneModel
+                            else do
+                              summaryModel <- attachFailedStoreLogs doneModel
+                              TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
+                              reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
                         exitWith code
 
 -- | Closes the build in the model and in the trace: a 'PayloadBuildDone'
@@ -429,6 +453,16 @@ finishBuild logEvent modelVar code wallNs m = do
                (PayloadBuildDone outcome (BuildCounts (c "done") (c "failed") (c "blocked") (c "not_reached") (c "skipped")) wallNs)
   logEvent done
   modifyMVar modelVar (\cur -> let n = applyEvent cur done in pure (n, n))
+
+-- | No-op build (B3): one line instead of the summary; the build is still
+-- stored as the comparison baseline.
+reportNoOp :: TerminalCaps -> HistoryCtx -> Int64 -> BuildModel -> IO ()
+reportNoOp caps hctx wallNs m = do
+  path <- defaultSummaryPath
+  prev <- loadPreviousSummary path (hcProject hctx)
+  let prevFailed = maybe False ((== "failed") . bsOutcome) prev
+  TIO.putStr (renderNoOpLine caps prevFailed m wallNs)
+  savePreviousSummary path (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m)
 
 -- | Prints the comparison with the previous comparable build of this project,
 -- then stores this build as the new baseline. Best-effort: never fails a build.
@@ -672,7 +706,7 @@ runWatch targets = do
   putStrLn "=== buildr watch: continuous rebuild mode (default: zen view) ==="
   putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
   -- Perform initial build
-  runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [])
+  runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False)
   initialTimes <- scanSourceModTimes "."
   watchLoop initialTimes
   where
@@ -683,6 +717,6 @@ runWatch targets = do
         then do
           putStr "\ESC[2J\ESC[H" -- Clear terminal and reposition cursor (§19, §20)
           putStrLn "=== Change detected. Rebuilding... ==="
-          runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [])
+          runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False)
           watchLoop currentTimes
         else watchLoop lastTimes

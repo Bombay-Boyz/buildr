@@ -221,6 +221,7 @@ runCommand = \case
               , boThemeName    = resThemeName resolved
               , boTargets      = cboTargets cliOpts
               , boCabalArgs    = cboCabalArgs cliOpts
+              , boSummary      = cboSummary cliOpts
               }
         runBuild opts
   CmdWatch (WatchOpts targets) -> runWatch targets

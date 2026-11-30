@@ -898,6 +898,41 @@ runAsciiUnitTests = do
   pure (and ok)
 
 -- ---------------------------------------------------------------------------
+-- Item 7 / vision B3: a no-op build prints exactly one line.
+
+runNoOpTests :: IO Bool
+runNoOpTests = do
+  let u = "u"
+      mods st = Map.fromList [ (n, ModuleInfo n u st Set.empty False Map.empty) | n <- ["A", "B", "C"] ]
+      model st outcome diags = initialModel
+        { bmUnits = Map.singleton u (UnitInfo u "p" (UnitCompleted 0) (mods st))
+        , bmLifecycle = outcome, bmDiagnostics = diags }
+      warn = DiagnosticPayload SeverityWarning Nothing (SourceSpan "A.hs" 1 1 1 2) ["w"] [] Nothing
+      noop = model ModPending (BuildFinished BuildSuccess) []
+      line = renderNoOpLine defaultCaps False noop 47000000
+      ok = [ ("no-op recognised", isNoOpBuild noop)
+           , ("compiled module is not a no-op", not (isNoOpBuild (model (ModDone 5 1) (BuildFinished BuildSuccess) [])))
+           , ("warning is not a no-op", not (isNoOpBuild (model ModPending (BuildFinished BuildSuccess) [warn])))
+           , ("failure is not a no-op", not (isNoOpBuild (model ModPending (BuildFinished BuildFailed) [])))
+           , ("cancelled is not a no-op", not (isNoOpBuild (model ModPending (BuildFinished BuildCancelled) [])))
+           , ("unfinished is not a no-op", not (isNoOpBuild (model ModPending BuildRunning [])))
+           , ("no graph still a no-op", isNoOpBuild initialModel { bmLifecycle = BuildFinished BuildSuccess })
+           , ("exact line", line == "buildr: up to date \x00b7 3 modules \x00b7 47ms\n")
+           , ("one line", length (T.lines line) == 1)
+           , ("was failing", renderNoOpLine defaultCaps True noop 47000000 == "buildr: up to date \x00b7 3 modules \x00b7 47ms \x00b7 was failing\n")
+           , ("singular", "1 module " `T.isInfixOf` renderNoOpLine defaultCaps False
+                (initialModel { bmUnits = Map.singleton u (UnitInfo u "p" UnitPlanned (Map.singleton "A" (ModuleInfo "A" u ModPending Set.empty False Map.empty))) }) 1000000)
+           , ("no count without a graph", renderNoOpLine defaultCaps False initialModel 1000000 == "buildr: up to date \x00b7 1ms\n")
+           , ("ascii", renderNoOpLine asciiCaps False noop 47000000 == "buildr: up to date . 3 modules . 47ms\n") ]
+      parsed = partitionCliArgs False ["build", "--summary", "-j4", "lib:x"]
+      parseOk = case parsed of
+        InvokeCommand (CmdBuild o) -> cboSummary o && cboCabalArgs o == ["-j4"] && cboTargets o == ["lib:x"]
+        _ -> False
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-op: " <> n <> " failed: " <> show line))
+  unless parseOk (putStrLn ("  no-op: --summary parse failed: " <> show parsed))
+  pure (all snd ok && parseOk)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -926,6 +961,7 @@ runAuditTests = do
   rmp <- runMultiPackageTests
   rar <- runArchitectureTest
   rau <- runAsciiUnitTests
+  rno <- runNoOpTests
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
@@ -936,6 +972,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

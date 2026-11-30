@@ -63,6 +63,7 @@ data BuildOpts = BuildOpts
   , boThemeName    :: !(Maybe String)
   , boTargets      :: ![String]
   , boCabalArgs    :: ![String]
+  , boSummary      :: !Bool   -- ^ always print the full summary, even for a no-op build
   } deriving (Eq, Show)
 
 -- | Raw CLI-specified build options prior to configuration resolution.
@@ -76,6 +77,7 @@ data CliBuildOpts = CliBuildOpts
   , cboThemeName    :: !(Maybe String)
   , cboTargets      :: ![String]
   , cboCabalArgs    :: ![String]
+  , cboSummary      :: !Bool
   } deriving (Eq, Show)
 
 -- | Default empty CLI build options.
@@ -90,6 +92,7 @@ defaultCliBuildOpts = CliBuildOpts
   , cboThemeName    = Nothing
   , cboTargets      = []
   , cboCabalArgs    = []
+  , cboSummary      = False
   }
 
 newtype WatchOpts = WatchOpts [String] deriving (Eq, Show)
@@ -297,6 +300,7 @@ partitionCliArgs isPlugin args = case args of
       | "--theme=" `isPrefix` tok =
           foldTokens remTokens opts { cboThemeName = Just (drop 8 tok) }
       | tok == "-k" = foldTokens remTokens opts { cboKeepGoing = Just True }
+      | tok == "--summary" = foldTokens remTokens opts { cboSummary = True }
       | tok `elem` ["--help", "-h"] =
           foldTokens remTokens opts
       | "-" `isPrefix` tok =
@@ -323,7 +327,7 @@ partitionCliArgs isPlugin args = case args of
 -- | Formats detailed CLI help for standalone and Cabal external command modes.
 formatCliHelp :: Bool -> Maybe String -> String
 formatCliHelp isPlugin maybeTopic = case maybeTopic of
-  Just "build"  -> "Usage: " <> cmdPrefix <> " build [TARGETS] [--view VIEW] [--errors STYLE] [--keep-going] [--explain-holes] [--json FILE] [--record FILE] [--theme NAME] [-- CABAL-ARGS...]\n\n"
+  Just "build"  -> "Usage: " <> cmdPrefix <> " build [TARGETS] [--view VIEW] [--errors STYLE] [--keep-going] [--explain-holes] [--json FILE] [--record FILE] [--theme NAME] [--summary] [-- CABAL-ARGS...]\n\n"
                <> "Compile Haskell targets with real-time reactive visualization.\n"
   Just "watch"  -> "Usage: " <> cmdPrefix <> " watch [TARGETS]\n\nRebuild targets automatically on source change (zen view by default).\n"
   Just "why"    -> "Usage: " <> cmdPrefix <> " why MODULE [--unit U]\n\nInspect interface diffs and understand why GHC recompiled a module.\n"
@@ -358,6 +362,7 @@ formatCliHelp isPlugin maybeTopic = case maybeTopic of
     , "  --json FILE|-          Stream Event Protocol v1 JSON to a file or stdout"
     , "  --record FILE.jsonl    Record deterministic event trace for later replay"
     , "  --theme NAME           Set terminal visual palette (e.g. rasika)"
+    , "  --summary              Always print the full summary (a no-op build prints one line)"
     , ""
     , "Cabal Pass-through:"
     , "  Any unfamiliar Cabal options (e.g. -j4, --enable-tests, --dry-run) and"
