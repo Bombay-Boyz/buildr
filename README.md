@@ -179,19 +179,23 @@ The test suite runs these on every `cabal test`. Figures below are one run on th
 
 ### Build overhead (real cabal builds, `scripts/bench-overhead.sh`)
 
-Measured 2026-11-30, GHC 9.10.1, cabal 3.12.1.0, Linux aarch64 (4 cores), 5 runs per cell, medians. Synthetic 40-module library with a dense import graph.
+Measured 2026-11-30, GHC 9.10.1, cabal 3.12.1.0, Linux aarch64 (4 cores), 5 runs per cell, medians; repeated runs vary by a few tens of ms.
 
-| Scenario | plain `cabal build` | `buildr build` | Added |
-|---|---|---|---|
-| No-op (nothing changed) | 0.022 s | 0.050 s | +0.03 s |
-| One module edited | 0.31 s | 0.35 s | +0.04 s (12 %) |
-| Clean (`dist-newstyle` deleted) | 4.70 s | 5.86 s | +1.16 s (25 %) |
+| Scenario | 40-module project: plain → buildr | 2-module project: plain → buildr |
+|---|---|---|
+| No-op (nothing changed) | 0.022 s → 0.040 s (+0.018 s) | 0.012 s → 0.028 s (+0.016 s) |
+| One module edited | 0.29 s → 0.33 s (+0.037 s, 12 %) | 0.14 s → 0.17 s (+0.026 s) |
+| Clean (`dist-newstyle` deleted) | 4.69 s → 4.97 s (+0.16–0.28 s, 3–6 %) | 1.32 s → 1.31 s (within noise) |
 
-Where the clean-build cost goes: about 0.9 s is the `cabal build --dry-run` buildr needs to know the plan before the build starts (skipped when `plan.json` is current), and about 6 % is GHC's own `-ddump-timings`, which is the source of every per-module phase time buildr shows. Switching between plain `cabal build` and `buildr build` makes cabal reconfigure once, because the compiler path differs. Re-run on your own project:
+There is no separate `cabal build --dry-run`: buildr starts cabal at once and holds events until cabal writes `plan.json`. About 6 % of a full compile is GHC's own `-ddump-timings`, the source of every per-module phase time buildr shows. Switching between plain `cabal build` and `buildr build` makes cabal reconfigure once, because the compiler path differs. Re-run on your project:
 
 ```bash
 scripts/bench-overhead.sh path/to/project 5
 ```
+
+## Live view
+
+The graph view always fits the window: modules that are compiling, failed or blocked stay at the top, the three most recently finished follow, and everything else folds into one line (`▸ 18 done · 6 waiting`). A `Bottleneck:` line names the compiling module the most unfinished modules wait on and how long it has been compiling. GHC and cabal messages are printed above the live frame, never under it, and the frame is erased when the build ends so the scrollback holds only diagnostics and the summary. Redraw rate is 12.5 fps.
 
 ## Replay
 

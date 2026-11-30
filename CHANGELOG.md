@@ -20,6 +20,10 @@
 * Critical path was exponential (12 s on 40 modules, found by the overhead benchmark); now linear and uses only measured times (was a 1000 ms guess per unfinished module).
 * Stable per-user ghc shim path (cabal no longer reconfigures every run); dry-run skipped when `plan.json` is current.
 * New: time-aware `buildr replay` controls; previous-build comparison; CI for Linux and macOS (Windows non-blocking).
+* Live view: fits the window (VIS-3), slim bars (VIS-2), live `Bottleneck:` line, diagnostics printed above the frame and frame erased before the summary (VIS-5), 12.5 fps. Summary printing no longer races the render thread.
+* No separate `cabal build --dry-run`: clean-build overhead 25 % → 3–6 %.
+* `--errors` style now actually reaches the wrapper (it was parsed but unused). "Next steps" suggests a package name (a unit id is not a valid cabal target).
+* Decoder accepts the field names of docs/event-protocol-v1.md as well as the encoder's; the demo traces had lines silently dropped (the failure demo's error never showed). `replay` reports undecodable lines.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

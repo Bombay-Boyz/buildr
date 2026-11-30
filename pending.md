@@ -8,7 +8,7 @@ This document tracks implementation items, architectural enhancements, and bench
 
 - [ ] **B2: Build Overhead**:
   - Automated comparison verifying that `buildr` introduces `< 2%` wall-clock overhead compared to an identical bare `cabal build` invocation across small, medium, and 500+ module projects.
-  - *Status (2026-11-30, `scripts/bench-overhead.sh`, 40-module project)*: not met. No-op +0.03 s, one-module edit +0.04 s (12%), clean build +1.16 s (25%). Main clean-build cost is the `cabal build --dry-run` plan discovery; ~6% is GHC's own `-ddump-timings`.
+  - *Status (2026-11-30, `scripts/bench-overhead.sh`)*: not met. 40-module project: no-op +0.018 s, one-module edit +0.037 s (12%), clean +0.16–0.28 s (3–6%). The remaining cost is mostly GHC's own `-ddump-timings` (~6% of compile time) and wrapper start-up per GHC invocation.
 
 ---
 
@@ -19,4 +19,11 @@ This document tracks implementation items, architectural enhancements, and bench
   - Windows Job Object process tree termination. *Partial: Cabal is spawned with `use_process_jobs = True`; never run on Windows, kill-on-close not set.*
   - Windows Console API virtual terminal sequence initialization (`enableVirtualTerminalProcessing`). *Present in code, never run on Windows.*
   - Windows (`windows-latest`) in GitHub Actions CI. *Job exists but is non-blocking (`continue-on-error`), and CI has never run because nothing has been pushed.*
+
 ---
+
+## 10. Event Protocol conformance (docs/event-protocol-v1.md)
+
+- [ ] **Encoder output does not match the published spec**:
+  - The spec (§3.8 `Diagnostic`) names fields `severity`, `code`, `span` (`file`, `startLine`, …), `message`, `hints`, `flag`; buildr writes `diagSeverity`, `diagCode`, `diagSpan` (`spanFile`, `spanStartLine`, …), `diagMessage`, `diagHints`, `diagFlag`. `BuildDone` outcome: spec `"BuildSuccess"`, buildr writes `"success"`.
+  - Since 2026-11-30 the decoder accepts both spellings, so every existing trace still loads. Decide which form is canonical, then either change the encoder (and bump nothing, since both decode) or update the spec. Other event kinds have not been checked field by field against the spec.
