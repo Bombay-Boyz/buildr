@@ -879,7 +879,13 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                   d <- getTerminalDimensions
                   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $
                   -- 3. Run live display loop in background
-                  bracket (forkIO (liveRenderLoop caps resolvedTheme modelVar tuiVar)) killThread $ \_renderThread ->
+                  -- Live in-place frames only on a real terminal and not in plain
+                  -- view; a pipe or log never receives cursor-movement sequences.
+                  bracket (do outTty <- hIsTerminalDevice stdout
+                              if outTty && viewMode /= ViewPlain
+                                then Just <$> forkIO (liveRenderLoop caps resolvedTheme modelVar tuiVar)
+                                else pure Nothing)
+                          (mapM_ (\t -> killThread t >> putStr "\r\n" >> hFlush stdout)) $ \_renderThread ->
                     -- 3b. Interactive keyboard input loop if attached to a terminal (§12.6, §14, §15)
                     bracket (if isTty && viewMode /= ViewPlain
                                then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)

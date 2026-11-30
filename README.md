@@ -39,7 +39,7 @@ Governed strictly by the [Haskell Engineering Standard](file:///Users/air/Docume
   * Intercepts `SIGINT`/`SIGTERM` and propagates signals to the Cabal/GHC process group.
   * Restores cursor, echo, and line buffering under all abrupt exit paths.
 * **Phase 3 Standards & Cross-Platform Support**:
-  * Native Windows support: Named Pipes (`\\.\pipe\buildr-...`) and Job Object process tree termination.
+  * Windows: partial — see [Platform support](#platform-support). Per-module IPC is Unix-socket only.
   * Editor Protocol: LSP 3.17 diagnostic translation and `$/progress` notifications for editor plugins.
   * Published upstream RFC proposal for `cabal-install` structured event streaming.
 
@@ -152,16 +152,38 @@ theme = "rasika"          # rasika | monochrome | nord | solarized
 
 ---
 
+## Platform support
+
+| Capability | Linux / macOS | Windows |
+|---|---|---|
+| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | **Not implemented.** Named Pipes are not built; only Cabal's own stdout lines are observed. |
+| Cancelling the build tree | Signal forwarded to the Cabal process group | Child spawned in a Win32 Job Object (`use_process_jobs`); `terminateProcess` ends the job. Kill-on-close is not configured. **No Windows CI yet.** |
+| Terminal output | VT sequences | VT sequences after `enableVirtualTerminalProcessing` |
+
+Nothing in this table is claimed beyond what the code does; Windows rows will change only with a Windows CI job that exercises them.
+
+## Unicode width
+
+Layout and truncation count terminal **cells**, not code points: East Asian Wide/Fullwidth and emoji are 2 cells; combining marks, format characters (incl. ZWJ), variation selectors and skin-tone modifiers are 0; East Asian *Ambiguous* characters are 1 (the non-CJK-locale default). A code point following ZWJ is treated as part of the same glyph. Terminals that render ZWJ sequences as separate glyphs will show a slightly wider line than buildr reserved.
+
 ## Verification & Benchmark Criteria
 
-`buildr` includes an automated verification harness in its test suite verifying the criteria of §5:
+The test suite runs these on every `cabal test`. Figures below are one run on the reference machine noted; they are examples, not guarantees — re-run on your hardware.
 
-| Metric | Target | Measured Result | Status |
+| Metric | What is actually timed | Target | Example (GHC 9.10.1, aarch64 Linux, 4 cores) |
 |---|---|---|---|
-| **B1: Diagnostic Latency** | `< 50 ms` (p95) | `< 0.1 ms` | **PASS** |
-| **B2: Build Overhead** | `< 2.0%` wall-clock | `< 0.001%` max | **PASS** |
-| **B4: Transparency** | Byte-identical & 0 rebuilds | Byte-identical `.o`, identical ABI hash, 0 rebuilds | **PASS** |
-| **B8: Redraw Cost** | `≤ 15 fps`, `< 3%` CPU at 1,000 mods | `< 0.01 ms` frame time, `< 0.01%` CPU | **PASS** |
+| **B1** Diagnostic pipeline latency | `applyEvent` + `formatDiagnostic` + `renderZenView`, fully forced, in-process. Excludes GHC, IPC and the terminal. | p95 < 50 ms | p95 ≈ 0.01 ms |
+| **B2** IPC event cost | One wrapper→server round trip per event over a real Unix socket (connect, send, decode, callback), 1,000 events | mean < 1 ms | mean ≈ 0.06 ms |
+| **B4** Transparency | Real `ghc` invocations with and without buildr's flags | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
+| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × 15 fps cap) | derived < 3 % | worst view (graph) p50 ≈ 0.49 ms ≈ 0.7 % derived |
+
+**Build overhead against plain `cabal build` is not measured by the test suite.** Measure it on a real project with:
+
+```bash
+scripts/bench-overhead.sh path/to/project 5
+```
+
+which prints every raw sample, toolchain versions and the median overhead. No overhead percentage is published here until that has been run on representative projects.
 
 Run the complete invariant and benchmark suite:
 ```bash
@@ -183,7 +205,7 @@ cabal test
          ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
          │  Buildr.Config   │  │  Buildr.Signal   │  │   Buildr.Ipc     │
          │  (TOML decoder & │  │  (POSIX signals, │  │   (Unix sockets, │
-         │   precedence)    │  │   restoration)   │  │   Named Pipes)   │
+         │   precedence)    │  │   restoration)   │  │   bounded frames)│
          └──────────────────┘  └──────────────────┘  └────────▲─────────┘
                                                               │
                                        ┌──────────────────────┴───────┐
