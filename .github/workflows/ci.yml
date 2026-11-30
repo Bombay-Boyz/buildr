@@ -81,7 +81,9 @@ jobs:
           tail -1 trace.jsonl | grep -q '"kind":"BuildDone"'
           # vision B3: a no-op build prints exactly one line
           buildr build > noop.txt 2>&1
-          test "$(grep -c . noop.txt)" -eq 1 && grep -q "up to date" noop.txt
+          [ "$(grep -c . noop.txt)" -eq 1 ] || { echo "no-op printed:"; cat -A noop.txt; exit 1; }
+          grep -q "up to date" noop.txt || exit 1
+          ! grep -q $'\e' noop.txt   # no escape sequences when output is not a terminal
           buildr replay trace.jsonl --final > replay.txt
           printf 'module B where\nimport A\nb :: Int\nb = "x"\n' > src/B.hs
           if buildr build --view plain > fail.txt 2>&1; then echo "expected failure"; exit 1; fi

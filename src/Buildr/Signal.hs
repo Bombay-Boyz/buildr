@@ -48,6 +48,7 @@ import Data.Text (Text)
 import System.IO
   ( BufferMode (..)
   , hFlush
+  , hIsTerminalDevice
   , hSetBuffering
   , hSetEcho
   , stdin
@@ -177,8 +178,9 @@ withWindowResizeHandler onResize action = do
 -- | Configures terminal settings: hides cursor and disables echo/buffering when attached to a TTY.
 setupTerminal :: Bool -> IO ()
 setupTerminal isTty = do
-  putStr "\ESC[?25l"
-  hFlush stdout
+  -- cursor sequences only to a real terminal: never into logs or CI output
+  outTty <- hIsTerminalDevice stdout
+  when outTty (putStr "\ESC[?25l" >> hFlush stdout)
   when isTty $ do
     hSetBuffering stdin NoBuffering `catch` ignoreIo
     hSetEcho stdin False `catch` ignoreIo
@@ -189,8 +191,8 @@ setupTerminal isTty = do
 -- | Guarantees terminal restoration: reveals cursor, restores line buffering, and enables echo.
 restoreTerminal :: Bool -> IO ()
 restoreTerminal isTty = do
-  putStr "\ESC[?25h\n"
-  hFlush stdout
+  outTty <- hIsTerminalDevice stdout
+  when outTty (putStr "\ESC[?25h" >> hFlush stdout)
   when isTty $ do
     hSetEcho stdin True `catch` ignoreIo
     hSetBuffering stdin LineBuffering `catch` ignoreIo
