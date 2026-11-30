@@ -204,7 +204,7 @@ applyEvent model ev = case eventPayload ev of
       ) model
 
   PayloadUnitFailed uid code logPath ->
-    let m1 = updateUnitByPkgOrId uid (\u -> u { uiStatus = UnitFailed code logPath }) model
+    let m1 = updateUnitByPkgOrId uid (\u -> settleCompiling (bmDiagnostics model) u { uiStatus = UnitFailed code logPath }) model
         m2 = case logPath of
                Just p  -> if Map.member uid (bmStoreLogs m1)
                             then m1
@@ -280,6 +280,25 @@ applyEvent model ev = case eventPayload ev of
     model { bmLifecycle = BuildFinished outcome, bmBusySlots = 0 }
 
   _ -> model
+
+-- | When a unit fails, no module in it is still compiling. A module that was
+-- compiling becomes 'ModFailed' with its number of error diagnostics if it
+-- has any; otherwise GHC stopped it before it finished, so it is
+-- 'ModNotReached'. Matching is by source path suffix (@A/B.hs@ for @A.B@).
+settleCompiling :: [DiagnosticPayload] -> UnitInfo -> UnitInfo
+settleCompiling diags u = u { uiModules = Map.map settle (uiModules u) }
+  where
+    settle m = case miStatus m of
+      ModCompiling _ ->
+        let n = errorsFor (miName m)
+        in m { miStatus = if n > 0 then ModFailed n else ModNotReached }
+      _ -> m
+    errorsFor name =
+      let stem = T.unpack (T.replace "." "/" name)
+          matches f = any (`isSuffixOfPath` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"]
+      in length [ () | d <- diags, diagSeverity d == SeverityError, matches (spanFile (diagSpan d)) ]
+    isSuffixOfPath suf f = f == suf || ('/' : suf) `isSuffixOfStr` f
+    isSuffixOfStr a b = reverse a == take (length a) (reverse b)
 
 -- | Recalculates the active busy slots count from compiling modules (§14).
 recountBusySlots :: BuildModel -> BuildModel

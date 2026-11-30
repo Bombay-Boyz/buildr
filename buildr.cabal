@@ -119,6 +119,8 @@ executable buildr-ghc
         base,
         buildr,
         async,
+        containers,
+        filepath,
         network,
         process,
         text,

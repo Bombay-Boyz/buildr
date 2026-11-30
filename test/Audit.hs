@@ -279,10 +279,11 @@ runStrictFoldResidencyTest = do
 
 runIpcFramingTests :: IO Bool
 runIpcFramingTests = do
-  let good = encodeEventLine (ev 1 (PayloadUnitStarted "x"))
+  let goodN k = encodeEventLine (ev k (PayloadUnitStarted "x"))
+      good = goodN 1
       junk = BSC8.pack "{not json"
       huge = BSC8.replicate (maxIpcFrameBytes + 10) 'a'
-      (evs1, st1) = feedIpcBuffer emptyIpcReader (good <> "\n" <> junk <> "\n" <> good <> "\n")
+      (evs1, st1) = feedIpcBuffer emptyIpcReader (good <> junk <> "\n" <> goodN 2)
       okMalformed = length evs1 == 2 && irMalformed st1 == 1 && irOversized st1 == 0
       (evs2, st2) = feedIpcBuffer emptyIpcReader (huge <> "\n" <> good <> "\n")
       okOversized = length evs2 == 1 && irOversized st2 == 1
@@ -291,9 +292,63 @@ runIpcFramingTests = do
       okBounded = BSC8.length (irPending st3) == 0 && irOversized st3 == 1 && irDiscarding st3
       (evs4, st4) = feedIpcBuffer st3 ("tail-of-huge\n" <> good <> "\n")
       okRecover = length evs4 == 1 && not (irDiscarding st4)
-      results = [("malformed counted", okMalformed), ("oversized dropped", okOversized), ("buffer bounded", okBounded), ("resync", okRecover)]
+      -- Ordering: a replayed or reordered seq on one connection is dropped and counted.
+      (evs5, st5) = feedIpcBuffer emptyIpcReader (goodN 1 <> goodN 2 <> goodN 2 <> goodN 1 <> goodN 3)
+      okOrder = map eventSeq evs5 == [1, 2, 3] && irOutOfOrder st5 == 2
+      -- Wrong protocol version is rejected.
+      v2 = encodeEventLine ((ev 9 (PayloadUnitStarted "x")) { eventVersion = 2 })
+      (evs6, st6) = feedIpcBuffer emptyIpcReader v2
+      okVersion = null evs6 && irMalformed st6 == 1
+      results = [("malformed counted", okMalformed), ("oversized dropped", okOversized), ("buffer bounded", okBounded), ("resync", okRecover)
+                , ("ordering", okOrder), ("version", okVersion)]
   forM_ results $ \(nm, ok) -> unless ok (putStrLn ("  R-11 failed: " <> nm))
   pure (all snd results)
+
+-- ---------------------------------------------------------------------------
+-- Wrapper stdout recognition and failed-module settlement (real-data bug)
+
+runGhcStdoutTests :: IO Bool
+runGhcStdoutTests = do
+  let cases =
+        [ ("[1 of 2] Compiling A                ( src/A.hs, dist/A.o, dist/A.dyn_o )"
+          , GhcCompiling 1 2 "A" "src/A.hs" "dist/A.o" Nothing)
+        , ("[3 of 9] Compiling Data.Foo.Bar ( src/Data/Foo/Bar.hs, d/Bar.o ) [Source file changed]"
+          , GhcCompiling 3 9 "Data.Foo.Bar" "src/Data/Foo/Bar.hs" "d/Bar.o" (Just "Source file changed"))
+        , ("Renamer/typechecker [Data.Foo]: alloc=15728640 time=12.6", GhcTiming (Just "Data.Foo") "Renamer/typechecker" 13 15728640)
+        , ("WriteIface [dist/A.hi]: alloc=1152016 time=0.116", GhcTiming (Just "dist/A.hi") "WriteIface" 1 1152016)
+        , ("systool:as: alloc=100240 time=0.122", GhcTiming Nothing "systool:as" 1 100240)
+        , ("*** Parser [A]:", GhcDumpNoise)
+        , ("*** RenaParser [A]: alloc=84776 time=0.095", GhcDumpNoise)   -- -j interleaving
+        , ("Linking dist/build/app/app ...", GhcOther)
+        , ("[2 of 3] Linking dist/app", GhcOther)
+        , ("Allocation is a word in prose, time is too", GhcOther)
+        ]
+      bad = [ (l, got, want) | (l, want) <- cases, let got = parseGhcStdoutLine l, got /= want ]
+  forM_ bad $ \(l, got, want) -> putStrLn ("  wrapper stdout: " <> show l <> "\n    got  " <> show got <> "\n    want " <> show want)
+  pure (null bad)
+
+runFailedModuleTests :: IO Bool
+runFailedModuleTests = do
+  let u = "demo-inplace"
+      plan = ev 0 (PayloadPlanReady [pu u "demo"])
+      graph = ev 1 (PayloadGraphKnown u [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False, ModuleNode "C" "src/C.hs" False, ModuleNode "D" "src/D.hs" False]
+                     [GraphEdge (Just "B") "A" False, GraphEdge (Just "C") "B" False])
+      started mn k = ev (10 + fromIntegral k) (PayloadModuleStarted u mn k 4 ("src/" <> T.unpack mn <> ".hs") "" Nothing)
+      diagB = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/B.hs" 4 5 4 11) ["Couldn't match"] [] Nothing
+      warnD = DiagnosticPayload SeverityWarning Nothing (SourceSpan "src/D.hs" 1 1 1 2) ["unused"] [] Nothing
+      evs = [ plan, graph, started "A" 1, ev 20 (PayloadModuleFinished u "A")
+            , started "B" 2, started "D" 3
+            , ev 30 (PayloadDiagnostic (Just u) diagB), ev 31 (PayloadDiagnostic (Just u) warnD)
+            , ev 40 (PayloadUnitFailed u 1 Nothing) ]
+      m = foldEvents initialModel evs
+      st n = miStatus <$> (Map.lookup u (bmUnits m) >>= Map.lookup n . uiModules)
+      ok = [ ("A done", case st "A" of Just (ModDone _ _) -> True; _ -> False)
+           , ("B failed with 1 error", st "B" == Just (ModFailed 1))
+           , ("C blocked by B", st "C" == Just (ModBlocked "B"))
+           , ("D interrupted, warning only", st "D" == Just ModNotReached)
+           , ("invariants", checkModelInvariants m) ]
+  forM_ ok $ \(nm, b) -> unless b (putStrLn ("  failed-module settlement: " <> nm <> " -> " <> show (map (\x -> (x, st x)) ["A","B","C","D"])))
+  pure (all snd ok)
 
 -- ---------------------------------------------------------------------------
 
@@ -309,6 +364,8 @@ runAuditTests = do
   q8  <- isSuccess <$> quickCheckResult (withNumTests 300 prop_lifecycleConsistent)
   r7  <- runStrictFoldResidencyTest
   r11 <- runIpcFramingTests
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11]
+  rw  <- runGhcStdoutTests
+  rf  <- runFailedModuleTests
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

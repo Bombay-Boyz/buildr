@@ -37,6 +37,10 @@ module Buildr.Ipc
   , createPrivateSessionDir
     -- * Client Transport
   , sendIpcEvent
+  , IpcClient
+  , openIpcClient
+  , sendIpcClient
+  , closeIpcClient
     -- * Transport Abstraction & Windows Named Pipes (§7, §23)
   , IpcTransportKind (..)
   , resolveIpcPath
@@ -46,9 +50,10 @@ module Buildr.Ipc
 import Buildr.Error (IpcError (..))
 import Buildr.Event (Event (..), currentProtocolVersion, decodeEventLine, encodeEventLine)
 import Control.Concurrent.Async (Async, async, cancel)
-import Control.Exception (SomeException, bracket, handle, try)
+import Control.Exception (SomeException, bracket, catch, handle, throwIO, try)
 import Control.Monad (forever, unless)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
+import Data.Int (Int64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.FilePath ((</>))
 import System.Environment (lookupEnv)
@@ -106,6 +111,7 @@ data IpcStats = IpcStats
   { isAccepted  :: !Int   -- ^ frames decoded and delivered
   , isMalformed :: !Int   -- ^ frames that were not a valid event (incl. wrong protocol version)
   , isOversized :: !Int   -- ^ frames longer than 'maxIpcFrameBytes', discarded
+  , isOutOfOrder :: !Int  -- ^ frames whose seq did not increase on their connection (replay / reorder)
   } deriving (Eq, Show)
 
 -- | Snapshot of the server's frame counters.
@@ -123,10 +129,18 @@ data IpcReader = IpcReader
   , irDiscarding :: !Bool           -- ^ inside an oversized frame; drop bytes until the next newline
   , irMalformed  :: !Int
   , irOversized  :: !Int
+  , irLastSeq    :: !(Maybe Int64)  -- ^ last accepted seq on this connection
+  , irOutOfOrder :: !Int
   } deriving (Eq, Show)
 
+-- | Ordering policy (audit R-11): sequence numbers are scoped to one
+-- connection. Each wrapper process holds one connection ('openIpcClient') and
+-- numbers its events 1, 2, 3, ...; the server accepts a frame only if its seq
+-- is strictly greater than the last accepted seq on that connection, so a
+-- replayed or reordered frame is counted and dropped. There is no global order
+-- across wrappers: they are independent GHC processes running in parallel.
 emptyIpcReader :: IpcReader
-emptyIpcReader = IpcReader BS.empty False 0 0
+emptyIpcReader = IpcReader BS.empty False 0 0 Nothing 0
 
 -- | Pure framing step: consumes a chunk, returns completed events in order and
 -- the next state. Memory held between chunks is bounded by 'maxIpcFrameBytes'.
@@ -152,7 +166,10 @@ feedIpcBuffer st0 chunk = go st0 chunk []
                       else if BS.length line > maxIpcFrameBytes
                         then go st' { irOversized = irOversized st' + 1 } rest acc
                         else case decodeEventLine line of
-                          Just ev | eventVersion ev == currentProtocolVersion -> go st' rest (ev : acc)
+                          Just ev
+                            | eventVersion ev /= currentProtocolVersion -> go st' { irMalformed = irMalformed st' + 1 } rest acc
+                            | maybe False (eventSeq ev <=) (irLastSeq st') -> go st' { irOutOfOrder = irOutOfOrder st' + 1 } rest acc
+                            | otherwise -> go st' { irLastSeq = Just (eventSeq ev) } rest (ev : acc)
                           _ -> go st' { irMalformed = irMalformed st' + 1 } rest acc
 
 -- | Creates a fresh per-session directory inside a per-user private runtime
@@ -205,7 +222,7 @@ startIpcServer path onEvent = do
     _ <- handle (\(_ :: SomeException) -> pure ()) (setFileMode path (ownerModes `intersectFileModes` 0o600))
 #endif
     listen sock 128
-    stats <- newIORef (IpcStats 0 0 0)
+    stats <- newIORef (IpcStats 0 0 0 0)
     thread <- async (acceptLoop sock stats onEvent)
     pure (IpcServerHandle sock thread path stats)
   case res of
@@ -230,7 +247,8 @@ readClientStream clientSock stats st onEvent = do
   atomicModifyIORef' stats $ \s ->
     ( s { isAccepted  = isAccepted s + length evs
         , isMalformed = isMalformed s + irMalformed st' - irMalformed st
-        , isOversized = isOversized s + irOversized st' - irOversized st }
+        , isOversized = isOversized s + irOversized st' - irOversized st
+        , isOutOfOrder = isOutOfOrder s + irOutOfOrder st' - irOutOfOrder st }
     , () )
   unless (BS.null chunk) (readClientStream clientSock stats st' onEvent)
 
@@ -253,3 +271,38 @@ sendIpcEvent path ev = do
       pure (Left (IpcClientConnectionFailed path (T.pack (show ex))))
     Right () ->
       pure (Right ())
+
+-- | A long-lived client connection that numbers its own events.
+data IpcClient = IpcClient
+  { icSocket :: !Socket
+  , icSeq    :: !(IORef Int64)
+  , icPath   :: !FilePath
+  }
+
+-- | Opens one connection for the lifetime of a wrapper process.
+openIpcClient :: FilePath -> IO (Either IpcError IpcClient)
+openIpcClient path = do
+  res <- try $ do
+    sock <- socket AF_UNIX Stream defaultProtocol
+    connect sock (SockAddrUnix path) `onExceptionClose` sock
+    ref <- newIORef 0
+    pure (IpcClient sock ref path)
+  case res of
+    Left (ex :: SomeException) -> pure (Left (IpcClientConnectionFailed path (T.pack (show ex))))
+    Right c -> pure (Right c)
+  where
+    onExceptionClose act sock = act `catchAny` (\e -> close sock >> throwIO e)
+    catchAny :: IO a -> (SomeException -> IO a) -> IO a
+    catchAny = catch
+
+-- | Sends an event, overwriting its seq with this connection's next number.
+sendIpcClient :: IpcClient -> Event -> IO (Either IpcError ())
+sendIpcClient c ev = do
+  n <- atomicModifyIORef' (icSeq c) (\k -> (k + 1, k + 1))
+  res <- try (sendAll (icSocket c) (encodeEventLine ev { eventSeq = n }))
+  case res of
+    Left (ex :: SomeException) -> pure (Left (IpcClientConnectionFailed (icPath c) (T.pack (show ex))))
+    Right () -> pure (Right ())
+
+closeIpcClient :: IpcClient -> IO ()
+closeIpcClient c = handle (\(_ :: SomeException) -> pure ()) (close (icSocket c))

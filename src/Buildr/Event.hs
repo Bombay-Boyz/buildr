@@ -35,6 +35,8 @@ module Buildr.Event
     -- * Stream Recognisers & Diagnostic Formatting (§13, §22 G4, G5)
   , ErrorStyle (..)
   , parseTimingLine
+  , GhcStdoutLine (..)
+  , parseGhcStdoutLine
   , parseCabalLifecycleLine
   , parseGhcDiagnosticJson
   , formatDiagnostic
@@ -415,6 +417,59 @@ parseTimingLine line =
              in Just (phaseName, timeMs, alloc)
            _ -> Nothing
        _ -> Nothing
+
+-- | Classification of one line of GHC @--make@ stdout as seen by the wrapper.
+data GhcStdoutLine
+  = GhcCompiling !Int !Int !Text !FilePath !FilePath !(Maybe Text)
+    -- ^ @[k of n] Compiling M ( src, obj[, dyn_obj] ) [reason]@
+  | GhcTiming !(Maybe Text) !Text !Int64 !Int64
+    -- ^ @-ddump-timings@ result: module (when GHC names one), phase, ms, alloc bytes
+  | GhcDumpNoise
+    -- ^ other @-ddump-timings@ output (@*** Phase [M]:@ headers, garbled
+    --   interleavings under @-j@); never shown to the user
+  | GhcOther
+    -- ^ anything else; forwarded to the user unchanged
+  deriving (Eq, Show)
+
+-- | Classifies a GHC stdout line. Total; unknown shapes are 'GhcOther'.
+--
+-- Only the wrapper's own @-ddump-timings@ output is ever swallowed: lines
+-- starting with @*** @, or containing both @alloc=@ and @time=@.
+parseGhcStdoutLine :: Text -> GhcStdoutLine
+parseGhcStdoutLine raw
+  | Just c <- compiling = c
+  | "*** " `T.isPrefixOf` line = GhcDumpNoise
+  | "alloc=" `T.isInfixOf` line && "time=" `T.isInfixOf` line =
+      case parseTimingLine line of
+        Just (phase, ms, alloc) -> GhcTiming (bracketed line) phase ms alloc
+        Nothing                 -> GhcDumpNoise
+  | otherwise = GhcOther
+  where
+    line = T.strip raw
+    bracketed l =
+      let after = T.drop 1 (T.dropWhile (/= '[') (T.takeWhile (/= ':') l))
+          m = T.takeWhile (/= ']') after
+      in if T.null after || T.null m || T.any (== ' ') m then Nothing else Just m
+    compiling = do
+      rest0 <- T.stripPrefix "[" line
+      let (kTxt, rest1) = T.breakOn " of " rest0
+      rest2 <- T.stripPrefix " of " rest1
+      let (nTxt, rest3) = T.breakOn "]" rest2
+      rest4 <- T.stripPrefix "]" rest3
+      k <- readMaybe (T.unpack (T.strip kTxt))
+      n <- readMaybe (T.unpack (T.strip nTxt))
+      rest5 <- T.stripPrefix "Compiling " (T.stripStart rest4)
+      let (modTxt, rest6) = T.breakOn "(" rest5
+          modName = T.strip modTxt
+          (inside, rest7) = T.breakOn ")" (T.drop 1 rest6)
+          parts = map T.strip (T.splitOn "," inside)
+          reason = let r0 = T.strip (T.drop 1 rest7)
+                   in if T.null r0 then Nothing else Just (T.dropAround (`elem` ['[', ']']) r0)
+      if T.null modName || T.any (== ' ') modName then Nothing else
+        case parts of
+          (src : obj : _) -> Just (GhcCompiling k n modName (T.unpack src) (T.unpack obj) reason)
+          [src]           -> Just (GhcCompiling k n modName (T.unpack src) "" reason)
+          []              -> Just (GhcCompiling k n modName "" "" reason)
 
 -- | Purely parses Cabal stdout lifecycle lines to detect unit progress (§22 G5).
 parseCabalLifecycleLine :: Text -> Maybe EventPayload

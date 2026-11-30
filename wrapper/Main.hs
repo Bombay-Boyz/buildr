@@ -9,31 +9,46 @@
 -- Transparent compiler wrapper adhering to §8.1 & §8.2:
 --   * Passes through informational queries untouched.
 --   * Appends JSON diagnostics and timing dumps to real compilation passes.
---   * Streams ModuleStarted / ModuleFinished / ModulePhase events to BUILDR_SOCKET.
---   * Completely preserves Cabal stdout/stderr streams.
+--   * Reads GHC's stdout: each @[k of n] Compiling M@ line becomes a
+--     ModuleStarted for the real module M, and each @-ddump-timings@ result
+--     @Phase [M]: alloc=… time=…@ becomes a ModulePhase for M. The timing dump
+--     is consumed, never shown; every other line is forwarded unchanged.
+--   * A module is reported finished at its first @WriteIface@ phase and again
+--     (with final totals) when GHC exits successfully. GHC invocations that
+--     compile no module (probes, linking) produce no module events at all.
+--   * One IPC connection per wrapper process, events numbered 1, 2, 3, …
+--     (see 'Buildr.Ipc' ordering policy).
 module Main (main) where
 
 import Buildr.Core
   ( EventPayload (..)
   , EventSource (..)
+  , GhcStdoutLine (..)
+  , IpcClient
   , ValueKind (..)
+  , closeIpcClient
   , formatDiagnostic
   , mkEvent
+  , openIpcClient
   , parseGhcDiagnosticJson
-  , parseTimingLine
-  , sendIpcEvent
+  , parseGhcStdoutLine
+  , sendIpcClient
   )
 import Control.Concurrent.Async (async, wait)
-import Control.Monad (unless)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
+import Control.Exception (bracket)
+import Control.Monad (forM_, unless, void)
+import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
+import System.FilePath (dropExtension)
 import Data.Int (Int64)
-import Data.List (isSuffixOf)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.IO (Handle, hFlush, hIsEOF, stderr)
+import System.IO (Handle, hFlush, hIsEOF, stderr, stdout)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 
 -- | Query flags that must never receive extra compilation flags or interference.
@@ -61,14 +76,6 @@ extractUnitId = \case
   ("-this-unit-id" : uid : _) -> T.pack uid
   (_ : rest) -> extractUnitId rest
 
--- | Extracts the Haskell source file path being compiled from arguments.
-extractSourceFile :: [String] -> FilePath
-extractSourceFile = \case
-  [] -> "Unknown.hs"
-  (arg : rest)
-    | ".hs" `isSuffixOf` arg || ".lhs" `isSuffixOf` arg -> arg
-    | otherwise -> extractSourceFile rest
-
 -- | Wraps GHC invocation transparently, sending IPC events if BUILDR_SOCKET is set.
 main :: IO ()
 main = do
@@ -78,87 +85,123 @@ main = do
     else do
       socketEnv <- lookupEnv "BUILDR_SOCKET"
       whyMode <- lookupEnv "BUILDR_WHY"
-      let unitId = extractUnitId args
-          srcFile = extractSourceFile args
-          modName = T.pack (takeWhile (/= '.') srcFile)
-          extraFlags =
+      let extraFlags =
             [ "-fdiagnostics-as-json"
             , "-ddump-timings"
             ] <> [ "-ddump-hi-diffs" | whyMode == Just "1" ]
-
-      startNs <- getMonotonicTimeNSec
       case socketEnv of
+        Nothing -> runGhc (args <> extraFlags)
         Just sockPath -> do
-          let startEv = mkEvent 0 (fromIntegral startNs :: Int64) SrcGhc ValueObserved
-                          (PayloadModuleStarted unitId modName 1 1 srcFile (srcFile <> ".o") Nothing)
-          _ <- sendIpcEvent sockPath startEv
-          pure ()
-        Nothing -> pure ()
+          eClient <- openIpcClient sockPath
+          case eClient of
+            -- buildr is not listening: behave exactly like plain ghc.
+            Left _ -> runGhc args
+            Right client -> do
+              code <- bracket (pure client) closeIpcClient $ \c ->
+                runGhcObserved c (extractUnitId args) args extraFlags
+              exitWith code
 
-      code <- runGhcCapture socketEnv unitId modName (args <> extraFlags)
-      endNs <- getMonotonicTimeNSec
-
-      case socketEnv of
-        Just sockPath -> do
-          let finishEv = case code of
-                ExitSuccess ->
-                  mkEvent 0 (fromIntegral endNs :: Int64) SrcGhc ValueReported
-                    (PayloadModuleFinished unitId modName)
-                ExitFailure c ->
-                  mkEvent 0 (fromIntegral endNs :: Int64) SrcGhc ValueObserved
-                    (PayloadUnitFailed unitId c Nothing)
-          _ <- sendIpcEvent sockPath finishEv
-          pure ()
-        Nothing -> pure ()
-
-      exitWith code
-
--- | Executes real GHC directly for queries.
+-- | Executes real GHC directly.
 runGhc :: [String] -> IO ()
 runGhc args = do
   (_, _, _, ph) <- createProcess (proc "ghc" args)
   code <- waitForProcess ph
   exitWith code
 
--- | Executes real GHC with piped stderr, forwarding lines to stderr and parsing timings to IPC.
-runGhcCapture :: Maybe FilePath -> Text -> Text -> [String] -> IO ExitCode
-runGhcCapture mSocket unitId modName args = case mSocket of
-  Nothing -> do
-    (_, _, _, ph) <- createProcess (proc "ghc" args)
-    waitForProcess ph
-  Just sockPath -> do
-    (_, _, Just hErr, ph) <- createProcess (proc "ghc" args)
-      { std_in  = Inherit
-      , std_out = Inherit
-      , std_err = CreatePipe
-      }
-    errWorker <- async (teeStderr sockPath hErr)
-    code <- waitForProcess ph
-    wait errWorker
-    pure code
+-- | Per-invocation module bookkeeping: started, and finished (reported).
+data Progress = Progress
+  { pgStarted  :: ![Text]           -- ^ in start order
+  , pgFinished :: !(Set.Set Text)
+  , pgByStem   :: !(Map.Map FilePath Text)
+    -- ^ object-path stem -> module. GHC names some phases (WriteIface) by
+    --   the interface /file/ (@…/A.hi@, @…/A.dyn_hi@) rather than the module.
+  }
+
+-- | Resolves the bracketed name of a timing line to a module.
+resolveModule :: Progress -> Text -> Maybe Text
+resolveModule p name
+  | T.any (== '/') name || ".hi" `T.isSuffixOf` name || "_hi" `T.isSuffixOf` name =
+      Map.lookup (dropExtension (T.unpack name)) (pgByStem p)
+  | otherwise = Just name
+
+-- | Runs GHC with stdout and stderr piped, translating both into events.
+runGhcObserved :: IpcClient -> Text -> [String] -> [String] -> IO ExitCode
+runGhcObserved client unitId userArgs extraFlags = do
+  (_, Just hOut, Just hErr, ph) <- createProcess (proc "ghc" (userArgs <> extraFlags))
+    { std_in  = Inherit
+    , std_out = CreatePipe
+    , std_err = CreatePipe
+    }
+  progress <- newMVar (Progress [] Set.empty Map.empty)
+  outWorker <- async (readStdout hOut progress)
+  errWorker <- async (readStderr hErr)
+  -- (the dump headers on stderr are ours unless the user asked for them)
+  code <- waitForProcess ph
+  wait outWorker
+  wait errWorker
+  Progress started _ _ <- readMVar progress
+  case code of
+    ExitSuccess ->
+      -- Re-report every module so the model totals include phases that
+      -- arrived after its first WriteIface (e.g. the -dynamic-too pass).
+      forM_ (reverse started) $ \m -> emit ValueReported (PayloadModuleFinished unitId m)
+    ExitFailure c ->
+      unless (null started) $ emit ValueObserved (PayloadUnitFailed unitId c Nothing)
+  pure code
   where
-    teeStderr :: FilePath -> Handle -> IO ()
-    teeStderr sockPath hErr = do
-      eof <- hIsEOF hErr
+    emit :: ValueKind -> EventPayload -> IO ()
+    emit vk payload = do
+      nowNs <- getMonotonicTimeNSec
+      void (sendIpcClient client (mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc vk payload))
+
+    readStdout :: Handle -> MVar Progress -> IO ()
+    readStdout h progress = do
+      eof <- hIsEOF h
       unless eof $ do
-        line <- TIO.hGetLine hErr
+        line <- TIO.hGetLine h
+        case parseGhcStdoutLine line of
+          GhcCompiling k n m src obj reason -> do
+            TIO.putStrLn line >> hFlush stdout
+            modifyMVar progress (\p -> pure (p { pgStarted = m : pgStarted p
+                                               , pgByStem = if null obj then pgByStem p
+                                                            else Map.insert (dropExtension obj) m (pgByStem p) }, ()))
+            emit ValueObserved (PayloadModuleStarted unitId m k n src obj reason)
+          GhcTiming (Just name) phase ms alloc -> do
+            unless ownDump (TIO.putStrLn line >> hFlush stdout)
+            p0 <- readMVar progress
+            case resolveModule p0 name of
+              Nothing -> pure ()   -- names a file we never saw compiled: not attributable
+              Just m -> do
+                emit ValueReported (PayloadModulePhase unitId m phase ms alloc)
+                firstIface <- modifyMVar progress $ \p ->
+                  if phase == "WriteIface" && not (Set.member m (pgFinished p))
+                    then pure (p { pgFinished = Set.insert m (pgFinished p) }, True)
+                    else pure (p, False)
+                if firstIface then emit ValueReported (PayloadModuleFinished unitId m) else pure ()
+          GhcTiming Nothing _ _ _ | ownDump -> pure ()   -- link/assembler timings: not attributable to a module
+          GhcDumpNoise | ownDump -> pure ()
+          _ -> TIO.putStrLn line >> hFlush stdout   -- everything else, or a dump the user asked for
+        readStdout h progress
+
+    -- The timing dump is ours to hide only if the user did not ask for it
+    -- (their own -ddump-timings or -v2 and above).
+    ownDump = not (any (`elem` ["-ddump-timings", "-v2", "-v3", "-v4", "-v5"]) userArgs)
+    isDumpNoise l = case parseGhcStdoutLine l of
+      GhcDumpNoise    -> True
+      GhcTiming {}    -> True
+      _               -> False
+
+    readStderr :: Handle -> IO ()
+    readStderr h = do
+      eof <- hIsEOF h
+      unless eof $ do
+        line <- TIO.hGetLine h
         case parseGhcDiagnosticJson line of
           Just diag -> do
-            nowNs <- getMonotonicTimeNSec
-            let diagEv = mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc ValueReported
-                           (PayloadDiagnostic (Just unitId) diag)
-            _ <- sendIpcEvent sockPath diagEv
+            emit ValueReported (PayloadDiagnostic (Just unitId) diag)
             TIO.hPutStr stderr (formatDiagnostic diag)
-            hFlush stderr
-          Nothing -> do
-            TIO.hPutStrLn stderr line
-            hFlush stderr
-            case parseTimingLine line of
-              Just (phase, ms, alloc) -> do
-                nowNs <- getMonotonicTimeNSec
-                let phaseEv = mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc ValueReported
-                                (PayloadModulePhase unitId modName phase ms alloc)
-                _ <- sendIpcEvent sockPath phaseEv
-                pure ()
-              Nothing -> pure ()
-        teeStderr sockPath hErr
+          Nothing
+            | ownDump && isDumpNoise line -> pure ()
+            | otherwise -> TIO.hPutStrLn stderr line
+        hFlush stderr
+        readStderr h

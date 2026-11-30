@@ -119,6 +119,8 @@ import Buildr.Ipc
   )
 import Buildr.Model
   ( BuildModel (..)
+  , ModuleInfo (..)
+  , ModuleStatus (..)
   , UnitInfo (..)
   , UnitStatus (..)
   , applyEvent
@@ -170,6 +172,7 @@ import Control.Concurrent
   ( MVar
   , forkIO
   , killThread
+  , modifyMVar
   , modifyMVar_
   , newMVar
   , readMVar
@@ -836,6 +839,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           sessDir <- createPrivateSessionDir >>= \case
             Left ipcErr -> TIO.putStrLn (describeError (BuildrIpcError ipcErr)) >> exitFailure
             Right d     -> pure d
+          hctx <- detectHistoryCtx cabalArgs
           let sockPath = sessDir </> "ipc.sock"
               wrapBinDir = sessDir </> "bin"
               cleanupServer res = do
@@ -863,7 +867,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               pure ()
             Nothing -> pure ()
 
-          bracket (startIpcServer sockPath (onIpcEvent modelVar cacheVar recordFile jsonSink explainHoles)) cleanupServer $ \case
+          bracket (startIpcServer sockPath (onIpcEvent hctx modelVar cacheVar recordFile jsonSink explainHoles)) cleanupServer $ \case
             Left ipcErr -> do
               TIO.putStrLn (describeError (BuildrIpcError ipcErr))
               exitFailure
@@ -919,7 +923,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
 
                     bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
                       (_, Just hOut, _, ph) -> do
-                        cabalWorker <- async (readCabalStdout hOut modelVar cacheVar recordFile jsonSink explainHoles viewMode errStyle)
+                        cabalWorker <- async (readCabalStdout hctx hOut modelVar cacheVar recordFile jsonSink explainHoles viewMode errStyle)
                         let onAbort = renderCancellation ph
                         code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
                           onAbort
@@ -1019,8 +1023,8 @@ discoverLocalUnitGraphs units = do
         [] -> pure []
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
-readCabalStdout :: Handle -> MVar BuildModel -> MVar HistoryCache -> Maybe FilePath -> Maybe FilePath -> Bool -> ViewMode -> ErrorStyle -> IO ()
-readCabalStdout hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles viewMode errStyle = do
+readCabalStdout :: HistoryCtx -> Handle -> MVar BuildModel -> MVar HistoryCache -> Maybe FilePath -> Maybe FilePath -> Bool -> ViewMode -> ErrorStyle -> IO ()
+readCabalStdout hctx hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles viewMode errStyle = do
   eof <- hIsEOF hOut
   unless eof $ do
     line <- TIO.hGetLine hOut
@@ -1031,19 +1035,69 @@ readCabalStdout hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles v
       Just payload -> do
         nowNs <- getMonotonicTimeNSec
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
-        onIpcEvent modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev
+        onIpcEvent hctx modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev
       Nothing -> pure ()
-    readCabalStdout hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles viewMode errStyle
+    readCabalStdout hctx hOut modelVar cacheVar maybeLogPath maybeJsonPath explainHoles viewMode errStyle
+
+-- | Real toolchain identity used to key timing history.
+data HistoryCtx = HistoryCtx
+  { hcProject      :: !FilePath
+  , hcGhcVersion   :: !Text
+  , hcCabalVersion :: !Text
+  , hcOptLevel     :: !Text   -- ^ from the user's own flags, else "cabal-default"
+  }
+
+-- | Asks the tools themselves; "unknown" if a tool cannot be queried.
+detectHistoryCtx :: [String] -> IO HistoryCtx
+detectHistoryCtx cabalArgs = do
+  pwd <- getCurrentDirectory
+  g <- toolVersion "ghc"
+  c <- toolVersion "cabal"
+  pure (HistoryCtx pwd g c (optLevelFromArgs cabalArgs))
+
+toolVersion :: String -> IO Text
+toolVersion tool = do
+  r <- try (readProcessWithExitCode tool ["--numeric-version"] "")
+  pure $ case r of
+    Right (ExitSuccess, out, _) | not (null (words out)) -> T.pack (head' (words out))
+    Right _ -> "unknown"
+    Left (_ :: IOException) -> "unknown"
+  where head' (w:_) = w
+        head' []    = "unknown"
+
+-- | The optimisation level the user asked for, if any; last flag wins.
+optLevelFromArgs :: [String] -> Text
+optLevelFromArgs = foldl' pick "cabal-default"
+  where
+    pick acc a
+      | a `elem` ["-O0", "--disable-optimization", "--disable-optimisation"] = "-O0"
+      | a `elem` ["-O", "-O1", "--enable-optimization", "--enable-optimisation"] = "-O1"
+      | a `elem` ["-O2", "--enable-optimization=2", "--enable-optimisation=2"] = "-O2"
+      | otherwise = acc
+
+lookupModule :: Text -> Text -> BuildModel -> Maybe ModuleStatus
+lookupModule uid modName m =
+  let inUnit u = miStatus <$> Map.lookup modName (uiModules u)
+  in case Map.lookup uid (bmUnits m) >>= inUnit of
+       Just st -> Just st
+       Nothing -> case [ st | u <- Map.elems (bmUnits m), Just st <- [inUnit u] ] of
+                    [st] -> Just st
+                    _    -> Nothing
 
 -- | Event sink processing incoming wrapper messages over Unix domain socket.
-onIpcEvent :: MVar BuildModel -> MVar HistoryCache -> Maybe FilePath -> Maybe FilePath -> Bool -> Event -> IO ()
-onIpcEvent modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev = do
-  modifyMVar_ modelVar (\m -> pure (applyEvent m ev))
+onIpcEvent :: HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> Maybe FilePath -> Maybe FilePath -> Bool -> Event -> IO ()
+onIpcEvent hctx modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev = do
+  m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
   case eventPayload ev of
-    PayloadModuleFinished uid modName -> do
-      pwd <- getCurrentDirectory
-      let key = HistoryKey pwd uid modName "9.10.3" "3.16.1.0" "-O1"
-      modifyMVar_ cacheVar (\c -> pure (insertTiming key 100 1024 c))
+    PayloadModuleFinished uid modName ->
+      -- Record the duration/allocation the model actually derived from GHC's
+      -- timings, keyed by the real toolchain. Nothing is recorded if the
+      -- module is not in a Done state (no fabricated values).
+      case lookupModule uid modName m' of
+        Just (ModDone ms alloc) -> do
+          let key = HistoryKey (hcProject hctx) uid modName (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx)
+          modifyMVar_ cacheVar (\c -> pure (insertTiming key ms alloc c))
+        _ -> pure ()
     PayloadDiagnostic _ diag | explainHoles -> do
       let fits = parseHoleFits (diagMessage diag <> diagHints diag)
       unless (null fits) $ do
@@ -1051,7 +1105,7 @@ onIpcEvent modelVar cacheVar maybeLogPath maybeJsonPath explainHoles ev = do
         mapM_ (\f -> TIO.putStrLn ("    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f)) fits
         hFlush stdout
     _ -> pure ()
-  let encoded = encodeEventLine ev <> "\n"
+  let encoded = encodeEventLine ev
   case maybeLogPath of
     Just path -> do
       createDirectoryIfMissing True (takeDirectory path)
@@ -1180,7 +1234,7 @@ interactiveInputLoop tuiVar modelVar = forever $ do
         case bmDiagnostics m of
           (d:_) -> do
             putStrLn "\n--- On-Demand Error Explanation (§14, §15) ---"
-            gate <- checkHinsightGate "9.10.3"
+            gate <- toolVersion "ghc" >>= checkHinsightGate
             res <- requestExplanation gate d
             case res of
               Left err   -> TIO.putStrLn ("  " <> err)
