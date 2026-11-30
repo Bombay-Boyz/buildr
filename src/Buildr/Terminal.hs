@@ -88,11 +88,12 @@ effectiveViewMode activeMode dims
 -- | Recalculates progress bar dimensions to match available terminal column width.
 calculateDynamicBarWidth :: Int -> Int
 calculateDynamicBarWidth cols
-  | cols < 50  = 8
-  | cols < 70  = 12
-  | cols < 100 = 16
-  | cols < 140 = 20
-  | otherwise  = 28
+  -- VIS-2 slim geometry: with eighth-block glyphs 10 cells already give 80
+  -- steps; the reclaimed columns go to module names, phase and memory.
+  | cols < 60  = 6
+  | cols < 100 = 10
+  | cols < 140 = 12
+  | otherwise  = 16
 
 -- | Terminal display width of a single code point, in cells (audit R-06).
 --

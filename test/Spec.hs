@@ -620,7 +620,7 @@ prop_effectiveViewModeZenCollapse = forAll genViewMode $ \mode ->
 prop_calculateDynamicBarWidthBounds :: Property
 prop_calculateDynamicBarWidthBounds = forAll (choose (-50, 500)) $ \cols ->
   let w = calculateDynamicBarWidth cols
-  in w >= 8 && w <= 28
+  in w >= 6 && w <= 16   -- Property 58 (VIS-2 slim bars)
 
 -- | Property 23: Column truncation is total, respects maximum width, and ends with ellipsis when truncated (§19, §20).
 prop_truncateToColsLength :: Property

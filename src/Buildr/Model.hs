@@ -94,6 +94,10 @@ data BuildModel = BuildModel
   , bmTotalSlots   :: !Int
   , bmDiagnostics  :: ![DiagnosticPayload]
   , bmStoreLogs    :: !(Map UnitId (FilePath, [Text]))
+  , bmRecentDone   :: ![(UnitId, ModuleName)]
+    -- ^ the last three modules to finish, newest first (for the live view)
+  , bmClockNs      :: !Int64
+    -- ^ latest event timestamp seen: "now" for elapsed times, kept pure
   , bmUnresolved   :: !(Map UnitId Int)
     -- ^ Unit references that matched more than one unit and were therefore
     -- not applied, with occurrence counts (audit R-09: no silent first-match).
@@ -120,6 +124,8 @@ initialModel = BuildModel
   , bmTotalSlots   = 1
   , bmDiagnostics  = []
   , bmStoreLogs    = Map.empty
+  , bmRecentDone   = []
+  , bmClockNs      = 0
   , bmUnresolved   = Map.empty
   }
 
@@ -163,7 +169,25 @@ resolveUnitRef target units =
 
 -- | Pure state fold: applies a single event to advance the model state.
 applyEvent :: BuildModel -> Event -> BuildModel
-applyEvent model ev = case eventPayload ev of
+applyEvent model0 ev =
+  let model = model0 { bmClockNs = max (bmClockNs model0) (eventTimestamp ev) }
+      after = applyPayload model ev
+  in case eventPayload ev of
+       PayloadModuleFinished uid modName
+         | not (wasDone uid modName model) ->
+             after { bmRecentDone = take 3 ((resolvedUid uid after, modName)
+                                             : filter (/= (resolvedUid uid after, modName)) (bmRecentDone after)) }
+       _ -> after
+  where
+    wasDone uid modName m = case resolveUnitRef uid (bmUnits m) of
+      Resolved _ u -> maybe False isModuleDone (Map.lookup modName (uiModules u))
+      _            -> False
+    resolvedUid uid m = case resolveUnitRef uid (bmUnits m) of
+      Resolved k _ -> k
+      _            -> uid
+
+applyPayload :: BuildModel -> Event -> BuildModel
+applyPayload model ev = case eventPayload ev of
   PayloadPlanReady units ->
     let addUnit acc pu =
           Map.insert (puId pu) (UnitInfo (puId pu) (puPackage pu) UnitPlanned Map.empty) acc

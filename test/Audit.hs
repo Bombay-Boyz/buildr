@@ -532,6 +532,68 @@ runCriticalPathScaleTest = do
   pure (secs < 2 && validChain m p)
 
 -- ---------------------------------------------------------------------------
+-- VIS-3 height budget and live bottleneck (Visual_improvements_pending.md)
+
+genBigModel :: Gen BuildModel
+genBigModel = do
+  nUnits <- choose (1, 4)
+  nMods <- choose (0, 60)
+  sts <- vectorOf (nUnits * nMods) (elements [0 :: Int .. 5])
+  let names i = ModuleName ("Mod" <> T.pack (show i))
+      unit k = UnitId ("u" <> T.pack (show k))
+      st c = case c of
+        0 -> ModPending
+        1 -> ModCompiling 1000
+        2 -> ModDone 40 1
+        3 -> ModFailed 1
+        4 -> ModBlocked "Mod0"
+        _ -> ModNotReached
+      mods k = Map.fromList [ (names i, ModuleInfo (names i) (unit k) (st c) (Set.fromList [names (i - 1) | i > 0]) True Map.empty)
+                            | (i, c) <- zip [0 .. nMods - 1] (drop (k * nMods) sts) ]
+  pure initialModel
+    { bmUnits = Map.fromList [ (unit k, UnitInfo (unit k) (PackageName ("p" <> T.pack (show k))) (UnitBuilding 0) (mods k)) | k <- [0 .. nUnits - 1] ]
+    , bmClockNs = 5000000000 }
+
+-- Property 59: the graph frame never needs more rows than the window gives it.
+prop_frameHeightBoundedByDimensions :: Property
+prop_frameHeightBoundedByDimensions = forAll genBigModel $ \m -> forAll (choose (10, 60)) $ \rows ->
+  forAll (choose (40, 200)) $ \cols ->
+    let frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions rows cols) (Just 0) m
+        n = length (T.lines frame)
+    in counterexample (show (rows, n)) (n <= rows - 1)
+
+runLiveViewTests :: IO Bool
+runLiveViewTests = do
+  -- A <- B <- C and A <- D: A compiling (started at 1 s), clock at 3.5 s.
+  let u = "u"
+      mi n st deps = (n, ModuleInfo n u st (Set.fromList deps) False Map.empty)
+      mods = Map.fromList [ mi "A" (ModCompiling 1000000000) [], mi "B" ModPending ["A"], mi "C" ModPending ["B"]
+                          , mi "D" ModPending ["A"], mi "E" (ModDone 10 1) [] ]
+      m = initialModel { bmUnits = Map.singleton u (UnitInfo u "p" (UnitBuilding 0) mods), bmClockNs = 3500000000
+                       , bmRecentDone = [(u, "E")] }
+      frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 100) Nothing m
+      plain = stripAnsi frame
+      ok = [ ("bottleneck names A, 3 waiting, 2.5s", "Bottleneck: A compiling 2.5s · 3 modules wait on it" `T.isInfixOf` plain)
+           , ("recent done shown", "E" `elem` concatMap T.words (T.lines plain))
+           , ("waiting folded", "3 waiting" `T.isInfixOf` plain)
+           , ("no waiting rows listed", not ("C [" `T.isInfixOf` plain)) ]
+      -- the model tracks the three most recent finishes, newest first
+      evs = [ ev 0 (PayloadPlanReady [pu u "p"]) ] <> concat
+              [ [ ev (2 * k) (PayloadModuleStarted u (ModuleName ("M" <> T.pack (show k))) 1 5 "" "" Nothing)
+                , ev (2 * k + 1) (PayloadModuleFinished u (ModuleName ("M" <> T.pack (show k)))) ] | k <- [1 .. 5] ]
+      m2 = foldEvents initialModel evs
+      okRecent = map snd (bmRecentDone m2) == ["M5", "M4", "M3"] && bmClockNs m2 == 11
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  live view: " <> n <> "\n" <> T.unpack plain))
+  unless okRecent (putStrLn ("  recent done: " <> show (bmRecentDone m2)))
+  pure (all snd ok && okRecent)
+
+stripAnsi :: Text -> Text
+stripAnsi = T.pack . go . T.unpack
+  where go ('\ESC':'[':cs) = go (drop 1 (dropWhile (\c -> not (c >= '@' && c <= '~')) cs))
+        go (c:cs) = c : go cs
+        go [] = []
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -549,6 +611,8 @@ runAuditTests = do
   rf  <- runFailedModuleTests
   rr  <- runReplayUnitTests
   rc  <- runCompareTests
+  rlv <- runLiveViewTests
+  q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
   qc2 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathIsRealChain)
@@ -556,6 +620,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

@@ -107,7 +107,7 @@ import Buildr.Theme
   , semanticRoleToAnsi16
   )
 import Data.Int (Int64)
-import Data.List (maximumBy, partition)
+import Data.List (maximumBy, partition, sortOn)
 import qualified Data.Map.Strict as Map
 import Data.Ord (comparing)
 import qualified Data.Set as Set
@@ -264,7 +264,6 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
         UnitPlanned -> not (Map.null (uiModules u))
         _           -> True
       (activeUnits, inactiveUnits) = partition isActive units
-      (activeLines, _) = foldl renderUnitWithCursor ([], 0) activeUnits
       foldedGlyph = stateGlyphForSet (tcGlyphSet caps) VisFolded
       foldedLine = if null inactiveUnits
                      then []
@@ -277,9 +276,24 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
                <> " | Slots: " <> T.pack (show (bmBusySlots model)) <> "/"
                <> T.pack (show (bmTotalSlots model)) <> ") ==="
       header = truncateToCols cols (paintBoldWithCaps caps theme RoleChromeAccent headerRaw)
+      whyLines = [ truncateToCols cols l | Just l <- [bottleneckLine caps theme model] ]
+      -- VIS-3 height budget: the whole frame fits in rows-1 (paintFrame's limit).
+      fixedRows = 1 + length whyLines + length foldedLine + 1 + length helpLine
+      unitBudget = max 1 (tdRows dims - 1 - fixedRows)
+      blocks0 = map unitBlock activeUnits
+      -- the selection cursor (↑/↓) walks the module rows actually shown
+      shownKeys = concat [ map (\m -> (uiId u, miName m)) (p <> r) | (u, (_, p, r, _)) <- zip activeUnits blocks0 ]
+      selKey = case mSel of
+        Just i | i >= 0, (k : _) <- drop i shownKeys -> Just k
+        _                                          -> Nothing
+      blocks = [ (h, map (moduleRow selKey) p, map (moduleRow selKey) r, f) | (h, p, r, f) <- blocks0 ]
+      unitLines
+        | null activeUnits = map (renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols) (take unitBudget units)
+        | otherwise        = fitBlocks unitBudget blocks
   in T.unlines
        ( [header]
-       <> (if null activeLines then map (renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols) (take 10 units) else activeLines)
+       <> unitLines
+       <> whyLines
        <> foldedLine
        <> [footer]
        <> helpLine
@@ -287,35 +301,108 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
   where
     cols = tdCols dims
     dynBarWidth = calculateDynamicBarWidth cols
-    renderUnitWithCursor (accLines, curIdx) u =
-      let uHeader = renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols u
-          mods = Map.elems (uiModules u)
-          renderMod (mAcc, rIdx) m =
-            let vState = statusToVisual (miStatus m)
-                glyph = stateGlyphForSet (tcGlyphSet caps) vState
-                vRole = roleForVisual vState
-                coloredGlyph = paintBoldWithCaps caps theme vRole glyph
-                modRatio = case miStatus m of
-                  ModDone _ _ -> 1.0
-                  ModCompiling _ -> 0.5
-                  _ -> 0.0
-                modBar = renderColoredBarWithCaps caps theme vRole (max 6 (dynBarWidth `div` 2)) modRatio
-                infoStr = case miStatus m of
-                  ModDone ms alloc -> paintRoleWithCaps caps theme RoleChromeMuted (formatDurationMs ms <> " (" <> formatBytes alloc <> ")")
-                  ModCompiling _ ->
-                    let phases = Map.keys (miPhases m)
-                        pName = if null phases then "compiling" else T.intercalate "/" (take 2 phases)
-                    in paintRoleWithCaps caps theme RoleStateCompiling ("compiling (" <> pName <> ")")
-                  ModSkipped reas -> paintRoleWithCaps caps theme RoleStateSkipped reas
-                  ModFailed errs -> paintBoldWithCaps caps theme RoleStateFailed ("failed (" <> T.pack (show errs) <> " errors)")
-                  ModBlocked blk -> paintRoleWithCaps caps theme RoleStateBlocked ("blocked by " <> unModuleName blk)
-                  _ -> paintRoleWithCaps caps theme vRole (stateName vState)
-                cursor = if mSel == Just rIdx then paintBoldWithCaps caps theme RoleChromeAccent "▶ " else "  "
-                rowRaw = cursor <> "  " <> coloredGlyph <> " " <> paintRoleWithCaps caps theme RoleChromeText (unModuleName (miName m)) <> " " <> modBar <> " " <> infoStr
-                rowText = truncateToCols cols rowRaw
-            in (rowText : mAcc, rIdx + 1)
-          (modRowsRev, nextIdx) = foldl renderMod ([], curIdx) (take 10 mods)
-      in (accLines <> [uHeader] <> reverse modRowsRev, nextIdx)
+
+    -- One unit: its summary line, the modules that must stay visible
+    -- (compiling, failed, blocked), the three most recently finished, and one
+    -- folded line counting everything else.
+    unitBlock u =
+      let mods = Map.elems (uiModules u)
+          pinned = sortOn pinOrder [ m | m <- mods, isPinned (miStatus m) ]
+          recentKeys = [ mn | (uid, mn) <- bmRecentDone model, uid == uiId u ]
+          recent = [ m | k <- recentKeys, Just m <- [Map.lookup k (uiModules u)], isModuleDone m ]
+          shownNames = map miName (pinned <> recent)
+          rest = [ m | m <- mods, miName m `notElem` shownNames ]
+          count p = length (filter (p . miStatus) rest)
+          parts = [ T.pack (show n) <> " " <> lbl
+                  | (n, lbl) <- [ (count isDoneSt, "done"), (count (== ModPending), "waiting")
+                                , (count isSkippedSt, "skipped"), (count (== ModNotReached), "not reached") ]
+                  , n > 0 ]
+          foldRow = [ truncateToCols cols ("    " <> paintRoleWithCaps caps theme RoleChromeMuted
+                        (stateGlyphForSet (tcGlyphSet caps) VisFolded <> " " <> T.intercalate " · " parts)) | not (null parts) ]
+      in ( renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols u
+         , pinned, recent, foldRow )
+
+    fitBlocks budget bs =
+      let full     = concat [ h : p <> r <> f | (h, p, r, f) <- bs ]
+          noRecent = concat [ h : p <> f | (h, p, _, f) <- bs ]
+      in if length full <= budget then full
+         else if length noRecent <= budget then noRecent
+         else let keep = max 0 (budget - 1)
+              in take keep noRecent
+                 <> [ truncateToCols cols (paintRoleWithCaps caps theme RoleChromeMuted
+                        ("  … " <> T.pack (show (length noRecent - keep)) <> " more rows (window too short)")) ]
+
+    isPinned st = case st of
+      ModCompiling _ -> True
+      ModFailed _    -> True
+      ModBlocked _   -> True
+      _              -> False
+    pinOrder m = case miStatus m of
+      ModFailed _    -> (0 :: Int, 0)
+      ModCompiling t -> (1, t)
+      _              -> (2, 0)
+    isDoneSt st = case st of ModDone _ _ -> True; _ -> False
+    isSkippedSt st = case st of ModSkipped _ -> True; _ -> False
+
+    moduleRow selKey m =
+      let vState = statusToVisual (miStatus m)
+          glyph = stateGlyphForSet (tcGlyphSet caps) vState
+          vRole = roleForVisual vState
+          coloredGlyph = paintBoldWithCaps caps theme vRole glyph
+          modRatio = case miStatus m of
+            ModDone _ _ -> 1.0
+            ModCompiling _ -> 0.5
+            _ -> 0.0
+          modBar = renderColoredBarWithCaps caps theme vRole (max 6 (dynBarWidth `div` 2)) modRatio
+          infoStr = case miStatus m of
+            ModDone ms alloc -> paintRoleWithCaps caps theme RoleChromeMuted (formatDurationMs ms <> " (" <> formatBytes alloc <> ")")
+            ModCompiling started ->
+              let phases = Map.keys (miPhases m)
+                  pName = if null phases then "compiling" else T.intercalate "/" (take 2 phases)
+                  el = elapsedMs started
+              in paintRoleWithCaps caps theme RoleStateCompiling ("compiling " <> formatDurationMs el <> " (" <> pName <> ")")
+            ModSkipped reas -> paintRoleWithCaps caps theme RoleStateSkipped reas
+            ModFailed errs -> paintBoldWithCaps caps theme RoleStateFailed ("failed (" <> T.pack (show errs) <> " errors)")
+            ModBlocked blk -> paintRoleWithCaps caps theme RoleStateBlocked ("blocked by " <> unModuleName blk)
+            _ -> paintRoleWithCaps caps theme vRole (stateName vState)
+          cursor = if selKey == Just (miUnit m, miName m) then paintBoldWithCaps caps theme RoleChromeAccent "▶ " else "  "
+          rowRaw = cursor <> "  " <> coloredGlyph <> " " <> paintRoleWithCaps caps theme RoleChromeText (unModuleName (miName m)) <> " " <> modBar <> " " <> infoStr
+      in truncateToCols cols rowRaw
+
+    elapsedMs started = max 0 ((bmClockNs model - started) `div` 1000000)
+
+-- | "Why is it waiting" (report §6.3 A): among modules compiling now, the one
+-- the most unfinished modules of its unit transitively depend on, how long it
+-- has been compiling (as of the latest event), and how many wait on it.
+-- Nothing is shown when nothing is compiling. Counts come only from the
+-- observed module graph; nothing is estimated.
+bottleneckLine :: TerminalCaps -> Theme -> BuildModel -> Maybe Text
+bottleneckLine caps theme model =
+  let cands = [ (waitingOn u m, m) | u <- Map.elems (bmUnits model), m <- Map.elems (uiModules u)
+                                   , ModCompiling _ <- [miStatus m] ]
+  in case cands of
+       [] -> Nothing
+       _  ->
+         let (n, m) = maximumBy (comparing (\(k, x) -> (k, negate (startOf x)))) cands
+             el = case miStatus m of
+               ModCompiling t -> formatDurationMs (max 0 ((bmClockNs model - t) `div` 1000000))
+               _              -> ""
+             what | n == 0    = "nothing is waiting on it"
+                  | n == 1    = "1 module waits on it"
+                  | otherwise = T.pack (show n) <> " modules wait on it"
+         in Just ("  " <> paintBoldWithCaps caps theme RoleStateCompiling "Bottleneck: "
+                  <> paintBoldWithCaps caps theme RoleChromeTextStrong (unModuleName (miName m))
+                  <> paintRoleWithCaps caps theme RoleChromeMuted (" compiling " <> el <> " · " <> what))
+  where
+    startOf x = case miStatus x of ModCompiling t -> t; _ -> 0
+    -- unfinished modules in the same unit that depend on m, directly or not
+    waitingOn u m =
+      let unfinished = [ x | x <- Map.elems (uiModules u), not (isModuleDone x), miName x /= miName m ]
+          go seen [] = seen
+          go seen (t : ts) =
+            let new = [ miName x | x <- unfinished, t `Set.member` miDependencies x, not (Set.member (miName x) seen) ]
+            in go (foldr Set.insert seen new) (new <> ts)
+      in Set.size (go Set.empty [miName m])
 
 -- | Formats the default Graph Frontier view (§12.1).
 renderGraphView :: BuildModel -> Text
