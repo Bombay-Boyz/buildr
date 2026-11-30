@@ -207,6 +207,10 @@ The graph view always fits the window: modules that are compiling, failed or blo
 
 The live view redraws when something changes, at most 20 times a second (indicatif's default rate); a module that starts and finishes within one 50 ms frame shows up in the recently-finished rows instead. Terminals that re-wrap old lines when the window narrows (iTerm2, Terminal.app, Ghostty) are not covered by the resize test, which emulates a non-reflowing terminal.
 
+### Against other displays
+
+[docs/comparison.md](docs/comparison.md) runs one failing 200-module build through buildr, the Rich library and an emulation of Cargo's format in the same terminal, and lists what each one shows. [docs/terminal-backend-decision.md](docs/terminal-backend-decision.md) records why the renderer is not Brick/Vty.
+
 ## Replay
 
 `buildr build --record trace.jsonl` writes the event stream; `buildr replay trace.jsonl` plays it back at its recorded timing in the live view. Keys: space pause, `n`/`p` step forward/back, `+`/`-` speed, `g`/`G` start/end, `q` quit. `--speed N`, `--paused` and `--final` (print only the end state; always used when output is not a terminal).
