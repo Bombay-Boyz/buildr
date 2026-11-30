@@ -400,6 +400,45 @@ runReplayUnitTests = do
   pure (and ok)
 
 -- ---------------------------------------------------------------------------
+-- Previous-build comparison (report §6.3 C)
+
+runCompareTests :: IO Bool
+runCompareTests = do
+  let u = "demo-inplace"
+      warnAt line msg = DiagnosticPayload SeverityWarning (Just 38417) (SourceSpan "src/B.hs" line 1 line 5) [msg] [] Nothing
+      build compiled warns =
+        foldEvents initialModel $
+          [ ev 0 (PayloadPlanReady [pu u "demo"])
+          , ev 1 (PayloadGraphKnown u [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False] []) ]
+          <> concat [ [ ev (10 + i) (PayloadModuleStarted u m 1 2 "" "" Nothing)
+                      , ev (20 + i) (PayloadModulePhase u m "tc" ms 1)
+                      , ev (30 + i) (PayloadModuleFinished u m) ]
+                    | (i, (m, ms)) <- zip [0 ..] compiled ]
+          <> [ ev 50 (PayloadDiagnostic (Just u) w) | w <- warns ]
+          <> [ ev 60 (PayloadBuildDone BuildSuccess (BuildCounts 0 0 0 0 0) 1) ]
+      summ opt = summarizeBuild "/p" "9.10.1" "3.12.1.0" opt
+      s1 = summ "cabal-default" 2000000000 (build [("A", 40), ("B", 30)] [warnAt 4 "unused x"])
+      -- line moved 4 -> 9 but same warning: must count as unchanged, not new+resolved
+      s2 = summ "cabal-default" 1500000000 (build [("B", 50)] [warnAt 9 "unused x", warnAt 2 "shadowing"])
+      c = compareBuilds s1 s2
+      ok1 = case c of
+        Comparison {} -> cmpCompiled c == ["demo-inplace/B"] && cmpUpToDate c == 1
+                      && length (cmpNewWarnings c) == 1 && null (cmpResolved c) && cmpUnchangedWarn c == 1
+                      && cmpWallPrevMs c == 2000 && cmpWallCurMs c == 1500
+                      && cmpBiggestDeltas c == [ModuleDelta "demo-inplace/B" 30 50]
+        _ -> False
+      ok2 = case compareBuilds s1 (summ "-O2" 1 (build [] [])) of
+        Incomparable [r] -> "optimisation" `T.isPrefixOf` r
+        _                -> False
+      ok3 = case compareBuilds s1 s1 { bsGhcVersion = "9.12.2" } of
+        Incomparable rs -> any ("GHC 9.10.1 -> 9.12.2" ==) rs
+        _               -> False
+      ok4 = bsOutcome s1 == "success"
+      results = [("deltas", ok1), ("incomparable opt", ok2), ("incomparable ghc", ok3), ("outcome", ok4)]
+  forM_ results $ \(n, b) -> unless b (putStrLn ("  compare failed: " <> n <> "  " <> show c))
+  pure (all snd results)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -416,10 +455,11 @@ runAuditTests = do
   rw  <- runGhcStdoutTests
   rf  <- runFailedModuleTests
   rr  <- runReplayUnitTests
+  rc  <- runCompareTests
   qr1 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepMatchesFold)
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

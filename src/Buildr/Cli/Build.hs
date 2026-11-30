@@ -32,18 +32,28 @@ import Buildr.Cli.Tui
       interactiveInputLoop,
       liveRenderLoop )
 import Buildr.Cli.Watch ( scanSourceModTimes, hasFileChanges )
+import Buildr.Compare
+    ( compareBuilds,
+      defaultSummaryPath,
+      loadPreviousSummary,
+      renderComparison,
+      savePreviousSummary,
+      summarizeBuild )
 import Buildr.Error
     ( describeError, BuildrError(BuildrIpcError, BuildrPlanError) )
 import Buildr.Event
     ( encodeEventLine,
       mkEvent,
       parseCabalLifecycleLine,
+      BuildCounts(BuildCounts),
+      BuildOutcome(BuildFailed, BuildSuccess),
       DiagnosticPayload(diagSpan, diagMessage, diagHints),
       ErrorStyle(ErrorClassic),
       Event(eventPayload),
       EventPayload(PayloadDiagnostic, PayloadSlotsChanged,
-                   PayloadPlanReady, PayloadGraphKnown, PayloadModuleFinished),
-      EventSource(SrcCabal, SrcBuildr, SrcPlan, SrcGraph),
+                   PayloadPlanReady, PayloadBuildDone, PayloadGraphKnown,
+                   PayloadModuleFinished),
+      EventSource(SrcCabal, SrcPlan, SrcBuildr, SrcGraph),
       ModuleName(unModuleName),
       PlanUnit(puStyle, puComponent, puId),
       SourceSpan(spanFile),
@@ -71,6 +81,7 @@ import Buildr.Ipc
 import Buildr.Model
     ( applyEvent,
       attachStoreLog,
+      countModulesByStatus,
       foldEvents,
       initialModel,
       BuildModel(bmUnits, bmStoreLogs),
@@ -93,14 +104,15 @@ import Buildr.Terminal
 import Buildr.Theme ( getThemeByName, rasikaTheme )
 import Buildr.View ( renderSummaryBlockWithCaps )
 import Control.Concurrent
-    ( MVar,
+    ( killThread,
+      MVar,
+      threadDelay,
       forkIO,
-      killThread,
+      getNumCapabilities,
       modifyMVar,
       modifyMVar_,
       newMVar,
-      readMVar,
-      threadDelay )
+      readMVar )
 import Control.Concurrent.Async ( async, wait )
 import Control.Exception
     ( IOException, SomeException, bracket, catch, handle, try )
@@ -109,7 +121,6 @@ import Data.Int ( Int64 )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
 import GHC.Clock ( getMonotonicTimeNSec )
-import GHC.Conc ( getNumCapabilities )
 import System.Directory
     ( canonicalizePath,
       createDirectoryIfMissing,
@@ -118,8 +129,7 @@ import System.Directory
       findExecutable,
       removeDirectoryRecursive )
 import System.Environment ( getEnvironment )
-import System.Exit
-    ( exitFailure, exitWith, ExitCode(ExitFailure, ExitSuccess) )
+import System.Exit ( ExitCode(..), exitFailure, exitWith )
 import System.FilePath ( (</>), takeDirectory )
 import System.IO
     ( Handle,
@@ -141,7 +151,7 @@ import System.Process
 import qualified Data.ByteString as BS ( appendFile, putStr )
 import qualified Data.ByteString.Char8 as BSC8 ( unpack )
 import qualified Data.Map.Strict as Map
-    ( fromList, elems, lookup, toList )
+    ( elems, lookup, toList, findWithDefault, fromList )
 import qualified Data.Text as T
     ( drop, isPrefixOf, lines, pack, unpack )
 import qualified Data.Text.IO as TIO
@@ -311,10 +321,12 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         _ <- saveHistoryCache histPath finalCache
 
                         let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                        doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
                         unless (viewMode == ViewZen) $ do
-                          summaryModel <- attachFailedStoreLogs finalModel
+                          summaryModel <- attachFailedStoreLogs doneModel
                           TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
+                          reportComparison hctx totalWallNs doneModel
                         exitWith code
                       (_, Nothing, _, ph) -> do
                         let onAbort = renderCancellation ph
@@ -329,11 +341,41 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                         _ <- saveHistoryCache histPath finalCache
 
                         let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                        doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
                         TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
                         unless (viewMode == ViewZen) $ do
-                          summaryModel <- attachFailedStoreLogs finalModel
+                          summaryModel <- attachFailedStoreLogs doneModel
                           TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
+                          reportComparison hctx totalWallNs doneModel
                         exitWith code
+
+-- | Closes the build in the model and in the trace: a 'PayloadBuildDone'
+-- derived from Cabal's real exit code and the model's own module counts.
+-- Before this, live builds never recorded an outcome.
+finishBuild :: (Event -> IO ()) -> MVar BuildModel -> ExitCode -> Int64 -> BuildModel -> IO BuildModel
+finishBuild logEvent modelVar code wallNs m = do
+  nowNs <- getMonotonicTimeNSec
+  let counts = countModulesByStatus m
+      c k = Map.findWithDefault 0 k counts
+      outcome = case code of
+        ExitSuccess   -> BuildSuccess
+        ExitFailure _ -> BuildFailed
+      done = mkEvent 0 (fromIntegral nowNs) SrcBuildr ValueDerived
+               (PayloadBuildDone outcome (BuildCounts (c "done") (c "failed") (c "blocked") (c "not_reached") (c "skipped")) wallNs)
+  logEvent done
+  modifyMVar modelVar (\cur -> let n = applyEvent cur done in pure (n, n))
+
+-- | Prints the comparison with the previous comparable build of this project,
+-- then stores this build as the new baseline. Best-effort: never fails a build.
+reportComparison :: HistoryCtx -> Int64 -> BuildModel -> IO ()
+reportComparison hctx wallNs m = do
+  path <- defaultSummaryPath
+  let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m
+  prev <- loadPreviousSummary path (hcProject hctx)
+  case prev of
+    Just p  -> TIO.putStr (renderComparison (compareBuilds p cur))
+    Nothing -> TIO.putStrLn "vs previous build: none recorded for this project yet"
+  savePreviousSummary path cur
 
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()

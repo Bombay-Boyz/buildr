@@ -8,6 +8,7 @@
 module Buildr.Core
   ( -- * Core Re-exports
     module Buildr.Benchmark
+  , module Buildr.Compare
   , module Buildr.Config
   , module Buildr.Cli
   , module Buildr.Editor
@@ -30,6 +31,7 @@ module Buildr.Core
   ) where
 
 import Buildr.Benchmark
+import Buildr.Compare
 import Buildr.Config
 import Buildr.Cli
 import Buildr.Editor

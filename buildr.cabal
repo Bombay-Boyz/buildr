@@ -64,6 +64,7 @@ library
         Buildr.Cli.Toolchain
         Buildr.Cli.Tui
         Buildr.Cli.Watch
+        Buildr.Compare
         Buildr.Config
         Buildr.Core
         Buildr.Editor
