@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        ghc: ["9.10.1"]
+        ghc: ["9.10.1", "9.12.2"]   # 9.12 has never been run locally (pending C4)
         experimental: [false]
         include:
           - os: windows-latest
@@ -48,6 +48,10 @@ jobs:
 
       - name: Test suite (properties, audit regressions, benchmarks)
         run: cabal test --test-show-details=direct
+
+      - name: Type-check Windows branches against Win32 stubs
+        if: runner.os == 'Linux'
+        run: scripts/typecheck-windows.sh src/Buildr/Core.hs wrapper/Main.hs app/Main.hs app/CabalMain.hs
 
       # End-to-end: build a real two-module project through buildr, then a
       # failing one, and replay the recorded trace non-interactively.
