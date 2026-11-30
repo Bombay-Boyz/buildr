@@ -19,8 +19,8 @@ Status reviewed against the code on 2026-11-30 (technical audit remediation). **
 | **§2 Summary** | CLI tool, transparent wrapper, core library | **COMPLETED** | `buildr`, `buildr-ghc`, `Buildr.Core` |
 | **§3 Glossary** | Units, modules, observed, reported, derived, estimates | **COMPLETED** | `Buildr.Event`, `Buildr.Model` |
 | **§4 Prior Art** | cargo, Buck2, Bazel, nix-output-monitor, Elm, Gleam | **COMPLETED** | `Buildr.Grammar`, `Buildr.View` |
-| **§5 Benchmark Criteria** | B1, B2, B3, B4, B5, B6, B7, B8 targets | **PARTIAL** | B3 and B5 not met; see §4 below |
-| **§6 Honesty Contract** | Values map to events; explicit estimate labels | **PARTIAL** | Fabricated values removed 2026-11 (fake module, 100 ms/1 KB history, 1000 ms path weights, doctor "100%"); estimates labelled (`Buildr.Estimate`); no general frame→events property yet |
+| **§5 Benchmark Criteria** | B1, B2, B3, B4, B5, B6, B7, B8 targets | **COMPLETED** (B1 borderline) | see §4 below |
+| **§6 Honesty Contract** | Values map to events; explicit estimate labels | **COMPLETED** | Traceability property over every view and the summary (`test/Audit.hs`, 1000 random builds); estimates labelled (`Buildr.Estimate`); fabricated values removed 2026-11 |
 | **§7 Supported Environment** | GHC 9.10+, cabal 3.12+, Linux, macOS, Windows | **PARTIAL** | Tested: GHC 9.10.1, cabal 3.12.1, Linux aarch64. macOS, GHC 9.12 in CI only (never run); Windows code type-checks only |
 | **§8 Architecture** | Three-part topology: CLI, wrapper, core | **COMPLETED** | `app/`, `wrapper/`, `src/Buildr/` |
 | **§9 Event Protocol v1** | Versioned JSON Lines specification | **COMPLETED** | `Buildr.Event` writes the spec's field names; every spec example is a test (`test/Audit.hs`) |
@@ -89,9 +89,9 @@ Measured 2026-11-30 on Linux aarch64, GHC 9.10.1 (see README "Verification & Ben
 |---|---|---|---|---|
 | **B1: Diagnostic Latency** | `< 50 ms` (p95) | GHC event → frame on screen through a pseudo-terminal (`scripts/bench-latency.py`); in-process part in `Buildr.Benchmark` | p95 44–51 ms end to end (upper bound); in-process 0.008 ms | **BORDERLINE** (4 of 5 runs under 50 ms) |
 | **B2: Build Overhead** | Budget (restated 2026-11-30): no-op ≤ +0.05 s, edit ≤ +0.10 s, clean ≤ +8 % | Real `cabal build` vs `buildr build`, 5 runs, medians (`scripts/bench-overhead.sh`, exits 1 when over) | no-op +0.02 s, edit +0.03 s, clean +5.5 % (40 modules) | **PASS** (original `< 2 %` target not met: ~6 % of a compile is GHC's own `-ddump-timings`) |
-| **B3: No-Op Output** | Exactly 1 line | Real no-op build in a pseudo-terminal | 11 lines (full summary block) | **NOT MET** |
+| **B3: No-Op Output** | Exactly 1 line | Real no-op build in a pseudo-terminal (live, compact) and redirected; unit and CI checks | `buildr: up to date · 40 modules · 37ms` — 1 line (`--summary` for the full block; plain view also passes cabal's own `Up to date` through) | **PASS** |
 | **B4: Transparency** | Byte-identical artifacts; 0 rebuilds | Real `ghc` with and without buildr's flags | Byte-identical `.o`, identical ABI hash, 0 rebuilds | **PASS** |
-| **B5: Honesty** | 100% of values trace to events | — | No general property exists; four fabricated values were found and removed in 2026-11 | **NOT PROVEN** |
+| **B5: Honesty** | 100% of values trace to events | QuickCheck: random event streams → every number in all five views and the summary must be in the events, a count, a sum/difference of their times and sizes, or a percentage of counts; mutation-checked | 1000/1000 cases; found and fixed repeated GHC phases being overwritten (times under-reported ~40%) and an invented 1 ms minimum | **PASS** |
 | **B6: Estimate Quality** | Median absolute error published | `buildr stats` (MAE, MAPE); live estimate labelled with history coverage (`Buildr.Estimate`) | Published by `buildr stats` | **PASS** |
 | **B7: Accessibility** | Linear view: 0 redraws, 1 announcement per state | Golden tests | Linear renderer verified | **PASS** |
 | **B8: Redraw Cost** | `< 3%` of 1 CPU core at 1,000 modules | Forced render per view at 1,000 modules; CPU derived from frame cost × frame cap | worst view 0.49 ms/frame → ~1 % at the 20 fps cap (derived, not measured process CPU) | **PASS (derived)** |

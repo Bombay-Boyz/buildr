@@ -250,6 +250,11 @@ scripts/bench-overhead.sh path/to/project 5
 
 ## Live view
 
+A build where nothing needed compiling prints one line — `buildr: up to date · 40 modules · 37ms` (and `· was failing` if the previous build failed); pass `--summary` for the full block. In `--view plain` cabal's own `Up to date` line is also shown, because plain view passes cabal's output through.
+
+In a terminal without UTF-8 (`LANG=C`), buildr's output is pure ASCII: separators, arrows, box borders and bars are replaced one-for-one (`·`→`.`, `→`→`>`, `┌─│`→`+-|`), so lines keep their width.
+
+
 The graph view always fits the window: modules that are compiling, failed or blocked stay at the top, the three most recently finished follow, and everything else folds into one line (`▸ 18 done · 6 waiting`). A `Bottleneck:` line names the compiling module the most unfinished modules wait on and how long it has been compiling. GHC and cabal messages are printed above the live frame, never under it, and the frame is erased when the build ends so the scrollback holds only diagnostics and the summary. Redraw rate is 12.5 fps.
 
 ### Responsiveness, resizing and memory (2026-11-30, Linux aarch64)

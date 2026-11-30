@@ -88,9 +88,12 @@ flowchart TD
 | [`Buildr.Replay`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Replay.hs) | Core | Replay state machine: due times, pause, step, seek, speed | pure | Event, Model |
 | [`Buildr.Estimate`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Estimate.hs) | Core | Remaining compile work from history, with coverage; "unknown" without history | pure | Event, Model |
 | [`Buildr.Compare`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Compare.hs) | Core + small IO edge | Build summaries and previous-build comparison; load/save of `builds.json` | IO (persistence only) | Event, Model |
-| [`Buildr.View`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/View.hs) | Presentation | All views, height-budgeted graph view, bottleneck line, summary, diagnostic digest, linear-time critical path | pure | Event, Grammar, Model, Terminal, Theme |
+| [`Buildr.View`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/View.hs) | Presentation | All views, height-budgeted graph view, bottleneck line, summary, one-line no-op result, diagnostic digest, linear-time critical path; ASCII output under the ASCII glyph set | pure | Caps, Event, Grammar, Model, Theme, Width |
 | [`Buildr.Editor`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Editor.hs) | Presentation | LSP 3.17 diagnostics and progress | pure | Event |
-| [`Buildr.Terminal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Terminal.hs) | Adapter | Size (0×0 → 80×24), capability detection, `charCellWidth`/`visibleWidth`/`truncateToCols`, pure `paintFrame` | IO | Event, Grammar, Theme |
+| [`Buildr.Width`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Width.hs) | Core | `charCellWidth`, `visibleWidth`, `truncateToCols`, `paintFrame` | pure | — |
+| [`Buildr.Caps`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Caps.hs) | Core | `TerminalCaps`, `TerminalDimensions`, bar width, view-mode choice, capability detection from an environment list, OSC 8 / undercurl / OSC 9;4 / diagnostic formatting | pure | Event, Grammar, Theme, Width |
+| [`Buildr.Terminal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Terminal.hs) | Adapter | Real terminal size (0×0 → 80×24), capability detection from the real environment, locale-safe output (`configureLocaleSafeIO`), tolerant input; re-exports `Caps` and `Width` | IO | Caps, Width |
+| [`Buildr.Utf8`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Utf8.hs) | Adapter | Locale-independent UTF-8 file reads/writes | IO | — |
 | [`Buildr.Ipc`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Ipc.hs) | Adapter | Pure bounded framing (`feedIpcBuffer`), per-connection seq check, stats; transports: Unix socket in private session dir, Windows Named Pipe*; one thread per connection | IO | Error, Event |
 | [`Buildr.Signal`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Signal.hs) | Adapter | Process-group signals, terminal restore, cancellation | IO | Event, Model, View |
 | [`Buildr.Plan`](file:///Users/air/Documents/seby/projects/Haskell/buildr/src/Buildr/Plan.hs) | Adapter | `plan.json` (incl. `components` depends), interface diffs | IO | Error, Event |
@@ -146,8 +149,8 @@ sequenceDiagram
 
 ## 4. Dependency Rules (as enforced today)
 
-1. **Core purity.** `Event`, `Error`, `Grammar`, `Theme`, `Model`, `Replay`, `Estimate`, `View` and `Editor` contain no `IO`. `Compare` is pure except its two persistence functions.
-2. **Known exception.** `View` imports `Terminal` for `charCellWidth`/`truncateToCols`/dimensions, which are pure functions in an adapter module. Moving them to a pure `Buildr.Width` module would remove it.
+1. **Core purity.** `Event`, `Error`, `Grammar`, `Theme`, `Model`, `Replay`, `Estimate`, `View`, `Editor`, `Caps` and `Width` contain no `IO`. `Compare` is pure except its two persistence functions.
+2. **No exceptions.** `View` takes width and capability functions from the pure `Buildr.Width` and `Buildr.Caps`, never from `Buildr.Terminal`. The architecture test in `test/Audit.hs` fails if any pure module imports an IO adapter or gains an `IO` signature.
 3. **Errors.** Failure constructors live in `Buildr.Error`; no `undefined`/`error` in production code.
 4. **Protocol.** The encoder follows `docs/event-protocol-v1.md`; every JSON example in it is decoded and re-encoded by `test/Audit.hs`.
 5. **Windows.** Every `#if defined(mingw32_HOST_OS)` branch must pass `scripts/typecheck-windows.sh` (run in CI on Linux).
