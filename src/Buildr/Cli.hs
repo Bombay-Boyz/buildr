@@ -266,8 +266,8 @@ runDoctor = do
   let sampleIpcPath = resolveIpcPath "health-check"
       ipcTransport = detectIpcTransport sampleIpcPath
       ipcDesc = case ipcTransport of
-        TransportWindowsNamedPipe -> "Windows Named Pipes (\\\\.\\pipe\\buildr-*)"
-        TransportUnixSocket       -> "Unix domain sockets (/tmp/buildr-*.sock)"
+        TransportWindowsNamedPipe -> "Windows Named Pipe per session (\\\\.\\pipe\\buildr-<session>; untested on Windows)"
+        TransportUnixSocket       -> "Unix domain socket per session, in a private (0700) per-user directory"
   putStrLn ("  IPC transport: " <> ipcDesc)
 
   -- Check Terminal Dimensions and VT Sequence Capabilities (§7, §17, §19)
@@ -287,7 +287,6 @@ runDoctor = do
         ]
       vtDesc = if null vtFeatures then "standard ANSI escapes" else intercalate ", " vtFeatures
   putStrLn ("  VT features:   " <> vtDesc)
-  putStrLn "  Honesty check: 100% data trace verified"
 
   -- §15 hinsight exact version gate verification
   gate <- checkHinsightGate (T.pack ghcVer)
