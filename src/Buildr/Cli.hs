@@ -131,7 +131,7 @@ import System.Environment ( getEnvironment )
 import System.Exit
     ( ExitCode(..), exitFailure, exitSuccess, exitWith )
 import System.FilePath ( (</>) )
-import System.IO ( hIsTerminalDevice, stderr, stdin, stdout )
+import System.IO ( hIsTerminalDevice, hPutStrLn, stderr, stdin, stdout )
 import System.Process
     ( CreateProcess(..),
       StdStream(..),
@@ -142,7 +142,8 @@ import System.Process
       waitForProcess )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString as BS ( getContents, readFile )
-import qualified Data.ByteString.Char8 as BSC8 ( lines )
+import qualified Data.ByteString.Char8 as BSC8 ( lines, null, strip )
+import Control.Monad ( when )
 import qualified Data.Map.Strict as Map ( toList )
 import qualified Data.Text as T ( pack, unpack )
 import qualified Data.Text.IO as TIO
@@ -303,6 +304,11 @@ runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = 
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
       events = mapMaybe decodeEventLine rawLines
+      undecoded = length [ () | l <- rawLines, not (BSC8.null (BSC8.strip l)), Nothing <- [decodeEventLine l] ]
+  -- no silent loss: say how many lines were not valid events
+  when (undecoded > 0) $
+    hPutStrLn stderr ("buildr replay: " <> show undecoded <> " of " <> show (length rawLines)
+                      <> " lines are not valid Event Protocol v1 events and were skipped")
   if null events && not (null rawLines)
     then do
       TIO.putStrLn "Warning: no valid Event Protocol v1 events decoded from log."

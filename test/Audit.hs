@@ -594,6 +594,36 @@ stripAnsi = T.pack . go . T.unpack
         go [] = []
 
 -- ---------------------------------------------------------------------------
+-- Protocol conformance: the spec's own example and every shipped trace decode
+
+runProtocolConformanceTests :: IO Bool
+runProtocolConformanceTests = do
+  let specDiag = BSC8.pack (concat
+        [ "{\"v\": 1, \"seq\": 8, \"t\": 140000000, \"src\": \"ghc\", \"valueKind\": \"reported\","
+        , " \"kind\": \"Diagnostic\", \"unit\": \"buildr-0.1.0.0-inplace\","
+        , " \"diagnostic\": {\"severity\": \"Error\", \"code\": 12345,"
+        , " \"span\": {\"file\": \"src/Buildr/Model.hs\", \"startLine\": 42, \"startCol\": 10, \"endLine\": 42, \"endCol\": 25},"
+        , " \"message\": [\"Couldn't match type 'Int' with 'Bool'\"], \"hints\": [\"In the first argument of 'not'\"],"
+        , " \"flag\": \"-Wdeferred-type-errors\"}}" ])
+      specOk = case eventPayload <$> decodeEventLine specDiag of
+        Just (PayloadDiagnostic (Just "buildr-0.1.0.0-inplace") d) ->
+          diagSeverity d == SeverityError && diagCode d == Just 12345 && spanStartLine (diagSpan d) == 42
+        _ -> False
+      -- and what buildr itself writes still round-trips
+      own = ev 3 (PayloadDiagnostic (Just "u") (DiagnosticPayload SeverityWarning Nothing (SourceSpan "a.hs" 1 2 3 4) ["m"] [] Nothing))
+      ownOk = decodeEventLine (encodeEventLine own) == Just own
+      traces = [ "examples/demo/single/events/clean-build.jsonl", "examples/demo/single/events/failure-build.jsonl"
+               , "examples/demo/multi/events/multi-clean.jsonl", "examples/demo/multi/events/multi-failure.jsonl"
+               , "fixtures/sample-success.jsonl", "fixtures/sample-failure.jsonl" ]
+  bad <- fmap concat $ mapM (\f -> do
+           ls <- filter (not . BSC8.null) . BSC8.lines <$> BSC8.readFile f
+           pure [ f <> ":" <> show i | (i, l) <- zip [1 :: Int ..] ls, Nothing <- [decodeEventLine l] ]) traces
+  unless specOk (putStrLn "  protocol: spec §3.8 Diagnostic example does not decode")
+  unless ownOk (putStrLn "  protocol: own Diagnostic encoding does not round-trip")
+  forM_ bad $ \b -> putStrLn ("  protocol: undecodable line " <> b)
+  pure (specOk && ownOk && null bad)
+
+-- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
 runAuditTests = do
@@ -612,6 +642,7 @@ runAuditTests = do
   rr  <- runReplayUnitTests
   rc  <- runCompareTests
   rlv <- runLiveViewTests
+  rpc <- runProtocolConformanceTests
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -620,6 +651,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

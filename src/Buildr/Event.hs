@@ -203,7 +203,16 @@ data SourceSpan = SourceSpan
   } deriving (Eq, Show, Generic)
 
 instance ToJSON SourceSpan
-instance FromJSON SourceSpan
+
+-- | Accepts the encoder's field names (@spanFile@, @spanStartLine@, …) and
+-- the names in docs/event-protocol-v1.md §3.8 (@file@, @startLine@, …).
+instance FromJSON SourceSpan where
+  parseJSON = withObject "SourceSpan" $ \o -> SourceSpan
+    <$> (o .: "spanFile" <|> o .: "file")
+    <*> (o .: "spanStartLine" <|> o .: "startLine")
+    <*> (o .: "spanStartCol" <|> o .: "startCol")
+    <*> (o .: "spanEndLine" <|> o .: "endLine")
+    <*> (o .: "spanEndCol" <|> o .: "endCol")
 
 -- | Severity classification for compiler diagnostics.
 data DiagnosticSeverity = SeverityError | SeverityWarning | SeverityInfo deriving (Eq, Show, Generic)
@@ -232,7 +241,16 @@ data DiagnosticPayload = DiagnosticPayload
   } deriving (Eq, Show, Generic)
 
 instance ToJSON DiagnosticPayload
-instance FromJSON DiagnosticPayload
+-- | Accepts the encoder's names (@diagSeverity@, @diagSpan@, …) and the
+-- spec's (§3.8: @severity@, @code@, @span@, @message@, @hints@, @flag@).
+instance FromJSON DiagnosticPayload where
+  parseJSON = withObject "DiagnosticPayload" $ \o -> DiagnosticPayload
+    <$> (o .: "diagSeverity" <|> o .: "severity")
+    <*> (o .:? "diagCode" >>= maybe (o .:? "code") (pure . Just))
+    <*> (o .: "diagSpan" <|> o .: "span")
+    <*> (o .: "diagMessage" <|> o .: "message")
+    <*> (fromMaybe [] <$> (o .:? "diagHints" >>= maybe (o .:? "hints") (pure . Just)))
+    <*> (o .:? "diagFlag" >>= maybe (o .:? "flag") (pure . Just))
 
 -- | Terminal outcome of a build run.
 data BuildOutcome = BuildSuccess | BuildFailed | BuildCancelled deriving (Eq, Show, Generic)
@@ -359,7 +377,7 @@ instance FromJSON EventPayload where
       "ModuleSkipped"  -> PayloadModuleSkipped <$> o .: "unit" <*> o .: "module" <*> o .: "reason"
       "Diagnostic"     -> PayloadDiagnostic <$> o .:? "unit" <*> (o .: "diag" <|> o .: "diagnostic")
       "Opaque"         -> PayloadOpaque <$> o .:? "unit" <*> o .: "stream" <*> o .: "lines" <*> o .: "class"
-      "SlotsChanged"   -> PayloadSlotsChanged <$> o .: "busy" <*> o .: "total"
+      "SlotsChanged"   -> PayloadSlotsChanged <$> (o .: "busy" <|> o .: "busySlots") <*> (o .: "total" <|> o .: "totalSlots")
       "Linking"        -> PayloadLinking <$> o .: "unit" <*> o .: "target"
       "BuildDone"      -> PayloadBuildDone <$> o .: "outcome" <*> o .: "counts" <*> (o .: "wallTimeNs" <|> o .: "wallNs")
       other            -> fail ("Unrecognised event kind: " <> T.unpack other)
