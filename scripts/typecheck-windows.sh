@@ -7,4 +7,10 @@
 set -e
 cd "$(dirname "$0")/.."
 W=$(sed -n '/^common warnings/,/default-language/p' buildr.cabal | grep -o '\-W[A-Za-z=-]*' | tr '\n' ' '); 
-timeout 500 cabal exec -- ghc -fno-code -fforce-recomp -XGHC2021 -XCPP -XStrictData -XBangPatterns -XLambdaCase -XOverloadedStrings $W -Dmingw32_HOST_OS=1 -iscripts/win32-stub -isrc -iwrapper -iapp -outputdir dist-newstyle/wincheck "$@"
+# one file per invocation: the executables all define module Main
+for f in "$@"; do
+  echo "type-checking $f as Windows"
+  cabal exec -- ghc -fno-code -fforce-recomp -XGHC2021 -XCPP -XStrictData -XBangPatterns -XLambdaCase -XOverloadedStrings $W \
+    -Dmingw32_HOST_OS=1 -iscripts/win32-stub -isrc -outputdir dist-newstyle/wincheck "$f"
+done
+echo "Windows type-check: OK"
