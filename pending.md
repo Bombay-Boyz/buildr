@@ -4,42 +4,23 @@ This document tracks implementation items, architectural enhancements, and bench
 
 ---
 
-## Consolidated remaining work (2026-11-30)
+## Consolidated remaining work (updated 2026-11-30)
 
-Single list of everything still open, from the technical audit report, the earlier pending files and issues found while fixing them. **Owner** says who can close it: *buildr* (doable in code here) or *you* (needs your machine, a push, or a release decision).
+Everything still open from the technical audit report, the earlier pending files and issues found while fixing them. Items closed on 2026-11-30 were removed (see CHANGELOG). **Owner** says who can close it.
 
-### A. Decisions taken, to implement
+### Windows (audit R-03 / R-04)
 
-- [ ] **A1. Event protocol: the spec is canonical.** Encoder must write the field names of docs/event-protocol-v1.md (Diagnostic: `severity`, `code`, `span{file,startLine,…}`, `message`, `hints`, `flag`; BuildDone outcome `BuildSuccess`…). Check every event kind field by field. Decoder keeps accepting the old names. *Owner: buildr.*
-- [ ] **A2. B2 build overhead: restate as a measured budget.** Keep `-ddump-timings` (source of all phase data); replace "< 2%" with an absolute budget backed by `scripts/bench-overhead.sh`. *Owner: buildr.*
-- [ ] **A3. Windows Named Pipe transport** (audit R-03), written without a Windows machine; unverified until Windows CI runs. Also set Job Object kill-on-close (R-04). *Owner: buildr (code), you (run Windows CI).*
+- [ ] **Run the Windows build.** The Named Pipe transport and every other Windows branch are written and type-check against Win32 stubs (`scripts/typecheck-windows.sh`, run in CI on Linux), but have never been compiled, linked or run on Windows. The CI `windows-latest` job is non-blocking. *Owner: you (push; read the Windows job).*
+- [ ] **Job Object kill-on-close.** Cabal runs in a Win32 Job Object (`use_process_jobs`) and `terminateProcess` ends the job, but `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is not set (needs `SetInformationJobObject` through FFI; not written because it cannot be tested here). *Owner: buildr, once Windows CI exists.*
+- [ ] **Shim on Windows.** The ghc shim is a symlink; Windows only allows that with Developer Mode or admin rights, and cabal will look for `ghc.exe`. Needs a copy or hard link named `ghc.exe`. *Owner: buildr, once Windows CI exists.*
 
-### B. Improvements over the alternatives (report §6)
+### Platforms and terminals
 
-- [ ] **B1. Remaining-time estimate** from timing history, labelled with its sample size; "unknown" when there is no history.
-- [ ] **B2. Diagnostic grouping:** cascading errors grouped under their root cause, first actionable error first, raw GHC output kept.
-- [ ] **B3. Compact one-line mode** for small panes.
-- [ ] **B4. Comparison harness** against Cargo-style and Rich-style output on identical workloads (report §9), with raw results.
-- [ ] **B5. Terminal backend spike** (audit Stage 3): Brick/Vty vs custom virtual screen vs current renderer, scored on the same fixtures.
+- [ ] **GHC 9.12.** In the CI matrix; never run (no disk space for a second GHC in the development sandbox). *Owner: you (push).*
+- [ ] **macOS and CI.** Run `cabal test` and one real `buildr build` on a Mac; push to run CI on Linux x86_64 and macOS. *Owner: you.*
+- [ ] **Real terminal matrix.** iTerm2, Terminal.app, Ghostty, tmux: live view, resize while building (these terminals re-wrap lines, which the emulated resize test does not cover), Ctrl+C. *Owner: you.*
 
-### C. Measurements the audit requires (report §9)
+### Release
 
-- [ ] **C1. End-to-end latency:** GHC event → frame on screen, p50/p95/p99, through a pseudo-terminal.
-- [ ] **C2. Resize mid-build** (SIGWINCH) through a pseudo-terminal: no corruption, frame refits.
-- [ ] **C3. Memory on a long build:** bounded residency over a large/long event stream through the real pipeline.
-- [ ] **C4. GHC version matrix:** at least one more GHC (9.12) besides 9.10.1. *Owner: buildr if disk allows.*
-- [ ] **C5. Real terminal matrix:** iTerm2, Terminal.app, Ghostty, tmux. *Owner: you.*
-- [ ] **C6. Run on macOS** (`cabal test` + one real build) and **run CI** (needs a push). *Owner: you.*
-
-### D. Release and adoption (audit Stage 5)
-
-- [ ] **D1. Install / uninstall instructions** and troubleshooting.
-- [ ] **D2. Issue templates** asking for buildr/GHC/cabal version, OS, terminal, view, and a recorded trace.
-- [ ] **D3. Compatibility matrix** in the README (what is tested, what is not).
-- [ ] **D4. Release date / version in CHANGELOG** when you cut a release. *Owner: you.*
-
-### E. Small defects found
-
-- [ ] **E1.** Live "compiling (…)" shows the first two phase names alphabetically, not the phase GHC is in.
-- [ ] **E2.** Graph header "Units: N" counts dependencies like `base`; should separate local units from dependencies.
-- [ ] **E3.** Timing history file: check it is capped and cannot grow without bound.
+- [ ] **Version and date in CHANGELOG** when you cut a release (the hardening work is under "Unreleased"). *Owner: you.*
+- [ ] **Usability comparison with people** (report §9: time to find the blocker and the first actionable error, against the selected baselines). `docs/comparison.md` covers what each display shows, not how fast people use it. *Owner: you.*
