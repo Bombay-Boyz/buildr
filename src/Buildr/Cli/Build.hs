@@ -80,12 +80,6 @@ import Buildr.History
       HistoryKey(HistoryKey, hkProjectPath, hkGhcVersion, hkCabalVersion,
                  hkOptLevel, hkUnitId, hkModule) )
 import Buildr.Ipc
-    ( createPrivateSessionDir,
-      ipcServerStats,
-      startIpcServer,
-      stopIpcServer,
-      IpcServerHandle,
-      IpcStats(isAccepted, isMalformed, isOversized) )
 import Buildr.Model
     ( applyEvent,
       attachStoreLog,
@@ -245,7 +239,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           -- The socket is per session; the ghc shim is per user and stable.
           -- Cabal records the -w path in its configuration, so a fresh path on
           -- every run made it reconfigure every local package every time.
-          let sockPath = sessDir </> "ipc.sock"
+          let sockPath = sessionEndpoint sessDir   -- socket path, or pipe name on Windows
               wrapBinDir = takeDirectory sessDir </> "bin"
               cleanupServer res = do
                 case res of

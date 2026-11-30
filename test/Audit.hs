@@ -28,6 +28,8 @@ import GHC.Clock (getMonotonicTimeNSec)
 import qualified Data.Set as Set
 import GHC.Stats (getRTSStats, getRTSStatsEnabled, max_live_bytes)
 import System.Mem (performMajorGC)
+import System.Timeout (timeout)
+import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Test.QuickCheck
 
 -- ---------------------------------------------------------------------------
@@ -737,6 +739,31 @@ runDigestTests = do
   forM_ ok $ \(n, b) -> unless b (putStrLn ("  digest " <> n <> " failed:\n" <> T.unpack (T.unlines out)))
   pure (all snd ok)
 
+-- Two wrappers connected at once: the second one's events must not wait for
+-- the first to disconnect (one thread per connection).
+runConcurrentClientsTest :: IO Bool
+runConcurrentClientsTest = do
+  dirE <- createPrivateSessionDir
+  case dirE of
+    Left e -> putStrLn ("  concurrent clients: no session dir " <> show e) >> pure False
+    Right dir -> do
+      let path = sessionEndpoint dir
+      got <- newEmptyMVar
+      srvE <- startIpcServer path (\e -> putMVar got (eventPayload e))
+      case srvE of
+        Left e -> putStrLn ("  concurrent clients: server " <> show e) >> pure False
+        Right srv -> do
+          Right c1 <- openIpcClient path
+          Right c2 <- openIpcClient path
+          _ <- sendIpcClient c1 (ev 1 (PayloadUnitStarted "first"))
+          r1 <- timeout 2000000 (takeMVar got)
+          _ <- sendIpcClient c2 (ev 1 (PayloadUnitStarted "second"))   -- c1 still open
+          r2 <- timeout 2000000 (takeMVar got)
+          closeIpcClient c1 >> closeIpcClient c2 >> stopIpcServer srv
+          let ok = r1 == Just (PayloadUnitStarted "first") && r2 == Just (PayloadUnitStarted "second")
+          unless ok (putStrLn ("  concurrent clients: got " <> show (r1, r2)))
+          pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -761,6 +788,7 @@ runAuditTests = do
   rse <- runSpecExamplesTest
   rest <- runEstimateTests
   rdg <- runDigestTests
+  rcc <- runConcurrentClientsTest
   q59 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_frameHeightBoundedByDimensions)
   rcp <- runCriticalPathScaleTest
   qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
@@ -769,6 +797,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

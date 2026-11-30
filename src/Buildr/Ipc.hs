@@ -1,3 +1,4 @@
+{-# LANGUAGE InterruptibleFFI #-}
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE DeriveGeneric #-}
 -- |
@@ -35,6 +36,7 @@ module Buildr.Ipc
   , maxIpcFrameBytes
     -- * Private runtime location
   , createPrivateSessionDir
+  , sessionEndpoint
     -- * Client Transport
   , sendIpcEvent
   , IpcClient
@@ -50,13 +52,21 @@ module Buildr.Ipc
 import Buildr.Error (IpcError (..))
 import Buildr.Event (Event (..), currentProtocolVersion, decodeEventLine, encodeEventLine)
 import Control.Concurrent.Async (Async, async, cancel)
-import Control.Exception (SomeException, bracket, catch, handle, throwIO, try)
+import Control.Exception (SomeException, bracket, finally, handle, try)
+#if !defined(mingw32_HOST_OS)
+import Control.Exception (catch, throwIO)
+#endif
 import Control.Monad (forever, unless)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.FilePath ((</>))
+#if defined(mingw32_HOST_OS)
+import System.FilePath (takeFileName)
+#endif
+#if !defined(mingw32_HOST_OS)
 import System.Environment (lookupEnv)
+#endif
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
 #if !defined(mingw32_HOST_OS)
 import System.Posix.Files (fileMode, fileOwner, getFileStatus, intersectFileModes, ownerModes, setFileMode)
@@ -69,9 +79,21 @@ import qualified Data.ByteString.Char8 as BSC8
 import Data.List (isPrefixOf)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
+#if defined(mingw32_HOST_OS)
+import Data.Bits ((.|.))
+import Foreign.Ptr (Ptr, nullPtr)
+import System.IO (hClose)
+import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
+import System.Win32.NamedPipes
+  ( createNamedPipe, pIPE_ACCESS_INBOUND, pIPE_TYPE_BYTE, pIPE_READMODE_BYTE
+  , pIPE_WAIT, pIPE_REJECT_REMOTE_CLIENTS, pIPE_UNLIMITED_INSTANCES )
+import qualified System.Win32.NamedPipes as NP
+import System.Win32.Types (HANDLE, getLastError, hANDLEToHandle)
+#else
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import System.Directory (removeFile)
+#endif
 
 -- | Transport mechanism used for IPC communication.
 data IpcTransportKind
@@ -100,9 +122,8 @@ detectIpcTransport p
 
 -- | Opaque handle managing the lifecycle of an active IPC server listener.
 data IpcServerHandle = IpcServerHandle
-  { ishSocket :: !Socket
+  { ishClose  :: !(IO ())          -- ^ closes the listener (transport-specific)
   , ishThread :: !(Async ())
-  , ishPath   :: !FilePath
   , ishStats  :: !(IORef IpcStats)
   }
 
@@ -211,36 +232,108 @@ createPrivateSessionDir = do
     Left (ex :: SomeException) -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (T.pack (show ex))))
     Right v -> pure v
 
--- | Starts an asynchronous Unix domain socket server dispatching decoded events to a callback.
+-- ---------------------------------------------------------------------------
+-- Transport. Framing, ordering and stats above are shared; only "listen /
+-- accept / read" and "connect / write" differ per platform:
+--
+--   * POSIX: Unix domain socket in the private session directory.
+--   * Windows: Named Pipe @\\.\pipe\buildr-<session>@ (audit R-03). This
+--     branch is compiled only on Windows and has NOT been compiled or run by
+--     the maintainers' CI yet; see README "Platform support".
+
+-- | One accepted connection: read up to n bytes (empty = end of stream), close.
+data Conn = Conn { connRecv :: IO BS.ByteString, connClose :: IO () }
+
+-- | Where this session's wrappers connect: a socket path, or a pipe name.
+sessionEndpoint :: FilePath -> FilePath
+sessionEndpoint sessDir =
+#if defined(mingw32_HOST_OS)
+  "\\\\.\\pipe\\buildr-" <> takeFileName sessDir
+#else
+  sessDir </> "ipc.sock"
+#endif
+
+#if defined(mingw32_HOST_OS)
+foreign import ccall interruptible "windows.h ConnectNamedPipe"
+  c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
+
+-- | Listener for a Named Pipe: each accept creates a fresh pipe instance and
+-- waits for one client (ConnectNamedPipe). Inbound only, local clients only.
+listenEndpoint :: FilePath -> IO (IO Conn, IO ())
+listenEndpoint name = pure (acceptOne, pure ())
+  where
+    acceptOne = do
+      h <- createNamedPipe name pIPE_ACCESS_INBOUND
+             (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_WAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
+             pIPE_UNLIMITED_INSTANCES 65536 65536 0 Nothing
+      ok <- c_ConnectNamedPipe h nullPtr
+      unless ok $ do
+        e <- getLastError
+        unless (e == 535) (closeHandle h >> ioError (userError ("ConnectNamedPipe failed: " <> show e)))
+          -- 535 = ERROR_PIPE_CONNECTED: the client connected before we waited
+      hdl <- hANDLEToHandle h
+      pure (Conn (BS.hGetSome hdl 4096) (hClose hdl))
+
+openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
+openConn name = do
+  h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING 0 Nothing
+  hdl <- hANDLEToHandle h
+  pure (BS.hPut hdl, hClose hdl)
+#else
+listenEndpoint :: FilePath -> IO (IO Conn, IO ())
+listenEndpoint path = do
+  _ <- handle (\(_ :: SomeException) -> pure ()) (removeFile path)
+  sock <- socket AF_UNIX Stream defaultProtocol
+  bind sock (SockAddrUnix path)
+  _ <- handle (\(_ :: SomeException) -> pure ()) (setFileMode path (ownerModes `intersectFileModes` 0o600))
+  listen sock 128
+  let acceptOne = do
+        (c, _) <- accept sock
+        pure (Conn (recv c 4096) (close c))
+      closeL = do
+        _ <- handle (\(_ :: SomeException) -> pure ()) (close sock)
+        handle (\(_ :: SomeException) -> pure ()) (removeFile path)
+  pure (acceptOne, closeL)
+
+openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
+openConn path = do
+  sock <- socket AF_UNIX Stream defaultProtocol
+  connect sock (SockAddrUnix path) `catch` \(e :: SomeException) -> close sock >> throwIO e
+  pure (sendAll sock, close sock)
+#endif
+
+-- | Starts the IPC server for this session's endpoint, dispatching decoded
+-- events to a callback.
 startIpcServer :: FilePath -> (Event -> IO ()) -> IO (Either IpcError IpcServerHandle)
 startIpcServer path onEvent = do
   res <- try $ do
-    _ <- handle (\(_ :: SomeException) -> pure ()) (removeFile path)
-    sock <- socket AF_UNIX Stream defaultProtocol
-    bind sock (SockAddrUnix path)
-#if !defined(mingw32_HOST_OS)
-    _ <- handle (\(_ :: SomeException) -> pure ()) (setFileMode path (ownerModes `intersectFileModes` 0o600))
-#endif
-    listen sock 128
+    (acceptOne, closeL) <- listenEndpoint path
     stats <- newIORef (IpcStats 0 0 0 0)
-    thread <- async (acceptLoop sock stats onEvent)
-    pure (IpcServerHandle sock thread path stats)
+    thread <- async (acceptLoop acceptOne stats onEvent)
+    pure (IpcServerHandle closeL thread stats)
   case res of
     Left (ex :: SomeException) ->
       pure (Left (IpcSocketCreationFailed path (T.pack (show ex))))
     Right serverHandle ->
       pure (Right serverHandle)
 
--- | Accepts incoming wrapper client connections indefinitely until cancelled.
-acceptLoop :: Socket -> IORef IpcStats -> (Event -> IO ()) -> IO ()
-acceptLoop serverSock stats onEvent = forever $ do
-  bracket (accept serverSock) (\(clientSock, _) -> close clientSock) $ \(clientSock, _) ->
-    readClientStream clientSock stats emptyIpcReader onEvent
+-- | Accepts wrapper connections until cancelled. Every connection gets its
+-- own thread: a wrapper holds its connection for its whole GHC run, so
+-- serving one at a time would queue a parallel wrapper behind it until its
+-- buffer filled and GHC stalled writing output.
+acceptLoop :: IO Conn -> IORef IpcStats -> (Event -> IO ()) -> IO ()
+acceptLoop acceptOne stats onEvent = do
+  workers <- newIORef []
+  let serve = forever $ do
+        c <- acceptOne
+        w <- async (readClientStream c stats emptyIpcReader onEvent `finally` connClose c)
+        atomicModifyIORef' workers (\ws -> (w : ws, ()))
+  serve `finally` (readIORef workers >>= mapM_ cancel)
 
 -- | Reads bounded newline-delimited frames from one client connection.
-readClientStream :: Socket -> IORef IpcStats -> IpcReader -> (Event -> IO ()) -> IO ()
-readClientStream clientSock stats st onEvent = do
-  chunk <- recv clientSock 4096
+readClientStream :: Conn -> IORef IpcStats -> IpcReader -> (Event -> IO ()) -> IO ()
+readClientStream c stats st onEvent = do
+  chunk <- connRecv c
   -- EOF terminates a final unterminated frame, as if a newline had arrived.
   let (evs, st') = feedIpcBuffer st (if BS.null chunk then "\n" else chunk)
   mapM_ onEvent evs
@@ -250,22 +343,18 @@ readClientStream clientSock stats st onEvent = do
         , isOversized = isOversized s + irOversized st' - irOversized st
         , isOutOfOrder = isOutOfOrder s + irOutOfOrder st' - irOutOfOrder st }
     , () )
-  unless (BS.null chunk) (readClientStream clientSock stats st' onEvent)
+  unless (BS.null chunk) (readClientStream c stats st' onEvent)
 
--- | Gracefully terminates an IPC server, closing sockets and removing the socket file.
+-- | Gracefully terminates an IPC server, closing the listener and connections.
 stopIpcServer :: IpcServerHandle -> IO ()
 stopIpcServer handle' = do
   cancel (ishThread handle')
-  _ <- handle (\(_ :: SomeException) -> pure ()) (close (ishSocket handle'))
-  _ <- handle (\(_ :: SomeException) -> pure ()) (removeFile (ishPath handle'))
-  pure ()
+  handle (\(_ :: SomeException) -> pure ()) (ishClose handle')
 
--- | Connects to an active IPC server and transmits an encoded Event record.
+-- | Connects, transmits one encoded Event, and disconnects.
 sendIpcEvent :: FilePath -> Event -> IO (Either IpcError ())
 sendIpcEvent path ev = do
-  res <- try $ bracket (socket AF_UNIX Stream defaultProtocol) close $ \sock -> do
-    connect sock (SockAddrUnix path)
-    sendAll sock (encodeEventLine ev)
+  res <- try $ bracket (openConn path) snd $ \(send, _) -> send (encodeEventLine ev)
   case res of
     Left (ex :: SomeException) ->
       pure (Left (IpcClientConnectionFailed path (T.pack (show ex))))
@@ -274,35 +363,31 @@ sendIpcEvent path ev = do
 
 -- | A long-lived client connection that numbers its own events.
 data IpcClient = IpcClient
-  { icSocket :: !Socket
-  , icSeq    :: !(IORef Int64)
-  , icPath   :: !FilePath
+  { icSend  :: !(BS.ByteString -> IO ())
+  , icClose :: !(IO ())
+  , icSeq   :: !(IORef Int64)
+  , icPath  :: !FilePath
   }
 
 -- | Opens one connection for the lifetime of a wrapper process.
 openIpcClient :: FilePath -> IO (Either IpcError IpcClient)
 openIpcClient path = do
   res <- try $ do
-    sock <- socket AF_UNIX Stream defaultProtocol
-    connect sock (SockAddrUnix path) `onExceptionClose` sock
+    (send, cl) <- openConn path
     ref <- newIORef 0
-    pure (IpcClient sock ref path)
+    pure (IpcClient send cl ref path)
   case res of
     Left (ex :: SomeException) -> pure (Left (IpcClientConnectionFailed path (T.pack (show ex))))
     Right c -> pure (Right c)
-  where
-    onExceptionClose act sock = act `catchAny` (\e -> close sock >> throwIO e)
-    catchAny :: IO a -> (SomeException -> IO a) -> IO a
-    catchAny = catch
 
 -- | Sends an event, overwriting its seq with this connection's next number.
 sendIpcClient :: IpcClient -> Event -> IO (Either IpcError ())
 sendIpcClient c ev = do
   n <- atomicModifyIORef' (icSeq c) (\k -> (k + 1, k + 1))
-  res <- try (sendAll (icSocket c) (encodeEventLine ev { eventSeq = n }))
+  res <- try (icSend c (encodeEventLine ev { eventSeq = n }))
   case res of
     Left (ex :: SomeException) -> pure (Left (IpcClientConnectionFailed (icPath c) (T.pack (show ex))))
     Right () -> pure (Right ())
 
 closeIpcClient :: IpcClient -> IO ()
-closeIpcClient c = handle (\(_ :: SomeException) -> pure ()) (close (icSocket c))
+closeIpcClient c = handle (\(_ :: SomeException) -> pure ()) (icClose c)

@@ -34,16 +34,17 @@ module Buildr.Signal
 import Buildr.Event (BuildOutcome (..))
 import Buildr.Model (BuildLifecycle (..), BuildModel (..))
 import Buildr.View (renderSummaryBlock)
-import Control.Concurrent (myThreadId, newMVar, modifyMVar)
 #if defined(mingw32_HOST_OS)
-import Control.Exception (IOException, SomeException, bracket, bracket_, catch, onException)
+import Control.Exception (IOException, SomeException, bracket_, catch, onException)
+import Control.Monad (when)
 #else
+import Control.Concurrent (myThreadId, newMVar, modifyMVar)
 import Control.Exception (IOException, bracket, bracket_, catch, throwTo)
-#endif
 import Control.Monad (unless, when)
+import GHC.IO.Exception (IOErrorType (..), IOException (..))
+#endif
 import Data.Int (Int64)
 import Data.Text (Text)
-import GHC.IO.Exception (IOErrorType (..), IOException (..))
 import System.IO
   ( BufferMode (..)
   , hFlush
@@ -64,7 +65,7 @@ import System.Posix.Signals
 import System.Posix.Signals.Exts (sigWINCH)
 #endif
 #if defined(mingw32_HOST_OS)
-import System.Process (ProcessHandle, getPid, terminateProcess)
+import System.Process (ProcessHandle, terminateProcess)
 #else
 import System.Process (ProcessHandle, getPid)
 #endif
@@ -163,10 +164,11 @@ withProcessGroupSignals ph onAbort action = do
 
 -- | Installs a SIGWINCH listener that triggers an action whenever the terminal window is resized.
 withWindowResizeHandler :: IO () -> IO a -> IO a
-withWindowResizeHandler onResize action = do
 #if defined(mingw32_HOST_OS)
-  action
+-- Windows has no SIGWINCH; the live loop re-reads the size on every frame.
+withWindowResizeHandler _ action = action
 #else
+withWindowResizeHandler onResize action = do
   let installWinch = installHandler sigWINCH (Catch onResize) Nothing
       restoreWinch old = installHandler sigWINCH old Nothing
   bracket installWinch restoreWinch (const action)

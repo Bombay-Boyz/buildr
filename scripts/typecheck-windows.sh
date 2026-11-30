@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Type-checks the Windows (#if mingw32_HOST_OS) branches on Linux/macOS against
+# type-only stubs of Win32 (scripts/win32-stub, signatures copied from the
+# Win32-2.14 docs), with the project's own -Werror flags. Catches API and
+# type errors; it does not link or run anything. Real check: Windows CI.
+# usage: scripts/typecheck-windows.sh src/Buildr/Core.hs wrapper/Main.hs app/Main.hs
+set -e
+cd "$(dirname "$0")/.."
+W=$(sed -n '/^common warnings/,/default-language/p' buildr.cabal | grep -o '\-W[A-Za-z=-]*' | tr '\n' ' '); 
+timeout 500 cabal exec -- ghc -fno-code -fforce-recomp -XGHC2021 -XCPP -XStrictData -XBangPatterns -XLambdaCase -XOverloadedStrings $W -Dmingw32_HOST_OS=1 -iscripts/win32-stub -isrc -iwrapper -iapp -outputdir dist-newstyle/wincheck "$@"
