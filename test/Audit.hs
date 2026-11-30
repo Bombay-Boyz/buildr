@@ -18,6 +18,8 @@ import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
+import GHC.Clock (getMonotonicTimeNSec)
+import qualified Data.Set as Set
 import GHC.Stats (getRTSStats, getRTSStatsEnabled, max_live_bytes)
 import System.Mem (performMajorGC)
 import Test.QuickCheck
@@ -323,7 +325,26 @@ runGhcStdoutTests = do
         , ("[2 of 3] Linking dist/app", GhcOther)
         , ("Allocation is a word in prose, time is too", GhcOther)
         ]
+      -- Multi-line Simplifier entry exactly as GHC 9.10 prints it under -ddump-timings.
+      simpl = [ "Simplifier (SimplMode {sm_names = [SimplifierPhase 2],"
+              , "                   sm_phase = Phase 2,"
+              , "                   Consts = True,"
+              , "                   OverSatApps = False}) [Data.Foo]: alloc=2048 time=3.4" ]
+      joined = foldl (\(st, out) l -> let (st', c) = stepDumpJoin st l in (st', out <> maybe [] pure c)) (Nothing, []) simpl
+      hdr = [ "*** Simplifier (SimplMode {sm_names = [SimplifierPhase 2],", "   Consts = True,", "   OverSatApps = True}) [M]:", "plain output" ]
+      joinedHdr = foldl (\(st, out) l -> let (st', c) = stepDumpJoin st l in (st', out <> maybe [] pure c)) (Nothing, []) hdr
+      joinOk = case joined of
+                 (Nothing, [one]) -> parseGhcStdoutLine one == GhcTiming (Just "Data.Foo") "Simplifier" 3 2048
+                 _ -> False
+      hdrOk = case joinedHdr of
+                (Nothing, [h, p]) -> parseGhcStdoutLine h == GhcDumpNoise && p == "plain output"
+                _ -> False
+      -- ordinary unbalanced output is never held back
+      passOk = stepDumpJoin Nothing "warning: (unterminated" == (Nothing, Just "warning: (unterminated")
       bad = [ (l, got, want) | (l, want) <- cases, let got = parseGhcStdoutLine l, got /= want ]
+            <> [ ("simplifier join", GhcOther, GhcDumpNoise) | not joinOk ]
+            <> [ ("header join", GhcOther, GhcDumpNoise) | not hdrOk ]
+            <> [ ("passthrough", GhcOther, GhcDumpNoise) | not passOk ]
   forM_ bad $ \(l, got, want) -> putStrLn ("  wrapper stdout: " <> show l <> "\n    got  " <> show got <> "\n    want " <> show want)
   pure (null bad)
 
@@ -422,10 +443,10 @@ runCompareTests = do
       s2 = summ "cabal-default" 1500000000 (build [("B", 50)] [warnAt 9 "unused x", warnAt 2 "shadowing"])
       c = compareBuilds s1 s2
       ok1 = case c of
-        Comparison {} -> cmpCompiled c == ["demo-inplace/B"] && cmpUpToDate c == 1
-                      && length (cmpNewWarnings c) == 1 && null (cmpResolved c) && cmpUnchangedWarn c == 1
-                      && cmpWallPrevMs c == 2000 && cmpWallCurMs c == 1500
-                      && cmpBiggestDeltas c == [ModuleDelta "demo-inplace/B" 30 50]
+        Comparable c' -> cmpCompiled c' == ["demo-inplace/B"] && cmpUpToDate c' == 1
+                      && length (cmpNewWarnings c') == 1 && null (cmpResolved c') && cmpUnchangedWarn c' == 1
+                      && cmpWallPrevMs c' == 2000 && cmpWallCurMs c' == 1500
+                      && cmpBiggestDeltas c' == [ModuleDelta "demo-inplace/B" 30 50]
         _ -> False
       ok2 = case compareBuilds s1 (summ "-O2" 1 (build [] [])) of
         Incomparable [r] -> "optimisation" `T.isPrefixOf` r
@@ -437,6 +458,78 @@ runCompareTests = do
       results = [("deltas", ok1), ("incomparable opt", ok2), ("incomparable ghc", ok3), ("outcome", ok4)]
   forM_ results $ \(n, b) -> unless b (putStrLn ("  compare failed: " <> n <> "  " <> show c))
   pure (all snd results)
+
+-- ---------------------------------------------------------------------------
+-- Critical path: linear-time DP must equal brute force (perf regression found
+-- by scripts/bench-overhead.sh: the old path enumeration took 12 s at 40 modules)
+
+-- | Random module graph within one unit; edges may form cycles.
+genGraphModel :: Gen BuildModel
+genGraphModel = do
+  n <- choose (1, 9 :: Int)
+  let names = [ ModuleName ("M" <> T.pack (show i)) | i <- [1 .. n] ]
+  mods <- mapM (\nm -> do
+            deps <- sublistOf (filter (/= nm) names)
+            done <- arbitrary
+            ms <- choose (0, 500)
+            let st = if done then ModDone ms 1 else ModPending
+            pure (nm, ModuleInfo nm "u" st (Set.fromList deps) done Map.empty)) names
+  pure initialModel { bmUnits = Map.singleton "u" (UnitInfo "u" "u" UnitPlanned (Map.fromList mods)) }
+
+-- | Exhaustive: heaviest simple chain following dependency edges.
+bruteForcePath :: BuildModel -> Int64
+bruteForcePath m =
+  let mods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits m))
+      byName = Map.fromList [ (miName x, x) | x <- mods ]
+      w x = case miStatus x of ModDone d _ -> d; _ -> 0
+      go seen x = w x + maximum (0 : [ go (miName x : seen) d | dn <- Set.toList (miDependencies x)
+                                                            , dn `notElem` (miName x : seen)
+                                                            , Just d <- [Map.lookup dn byName] ])
+  in maximum (0 : map (go []) mods)
+
+prop_criticalPathMatchesBruteForceOnDags :: Property
+prop_criticalPathMatchesBruteForceOnDags = forAll genGraphModel $ \m ->
+  let acyclic = isAcyclic m
+      (path, tot) = computeWeightedCriticalPath m
+  in acyclic ==> counterexample (show (path, tot, bruteForcePath m)) (tot == bruteForcePath m && validChain m path)
+
+-- | On any graph (cycles included) the result is a real dependency chain whose
+-- tot is exactly the sum of its members' measured times.
+prop_criticalPathIsRealChain :: Property
+prop_criticalPathIsRealChain = forAll genGraphModel $ \m ->
+  let (path, tot) = computeWeightedCriticalPath m
+      byName = Map.fromList [ (unModuleName (miName x), x) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
+      w x = case miStatus x of ModDone d _ -> d; _ -> 0
+  in validChain m path && tot == sum [ w x | p <- path, Just x <- [Map.lookup p byName] ]
+
+validChain :: BuildModel -> [Text] -> Bool
+validChain m path =
+  let byName = Map.fromList [ (unModuleName (miName x), x) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
+  in and [ maybe False (Set.member (ModuleName a) . miDependencies) (Map.lookup b byName) | (a, b) <- zip path (drop 1 path) ]
+
+isAcyclic :: BuildModel -> Bool
+isAcyclic m =
+  let mods = Map.fromList [ (miName x, Set.toList (miDependencies x)) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
+      visit stack k = k `notElem` stack && all (visit (k : stack)) (Map.findWithDefault [] k mods)
+  in all (visit []) (Map.keys mods)
+
+runCriticalPathScaleTest :: IO Bool
+runCriticalPathScaleTest = do
+  -- 2,000 modules, each depending on up to 8 earlier ones: astronomically many paths.
+  let n = 2000 :: Int
+      nm i = ModuleName ("M" <> T.pack (show i))
+      mods = Map.fromList
+        [ (nm i, ModuleInfo (nm i) "u" (ModDone (fromIntegral (1 + i `mod` 7)) 1)
+                    (Set.fromList [ nm j | k <- [1, 2, 3, 5, 8, 13, 21, 34], let j = i - k, j >= 0 ]) True Map.empty)
+        | i <- [0 .. n - 1] ]
+      m = initialModel { bmUnits = Map.singleton "u" (UnitInfo "u" "u" UnitPlanned mods) }
+  t0 <- getMonotonicTimeNSec
+  let (p, w) = computeWeightedCriticalPath m
+  _ <- evaluate (sum (map T.length p) + fromIntegral w)
+  t1 <- getMonotonicTimeNSec
+  let secs = fromIntegral (t1 - t0) / 1e9 :: Double
+  putStrLn ("  critical path at 2,000 modules / ~16,000 edges: " <> show secs <> " s (bound 2 s), length " <> show (length p))
+  pure (secs < 2 && validChain m p)
 
 -- ---------------------------------------------------------------------------
 
@@ -456,10 +549,13 @@ runAuditTests = do
   rf  <- runFailedModuleTests
   rr  <- runReplayUnitTests
   rc  <- runCompareTests
+  rcp <- runCriticalPathScaleTest
+  qc1 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathMatchesBruteForceOnDags)
+  qc2 <- isSuccess <$> quickCheckResult (withNumTests 500 prop_criticalPathIsRealChain)
   qr1 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepMatchesFold)
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

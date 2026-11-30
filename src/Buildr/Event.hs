@@ -43,6 +43,9 @@ module Buildr.Event
   , parseTimingLine
   , GhcStdoutLine (..)
   , parseGhcStdoutLine
+  , DumpJoin
+  , stepDumpJoin
+  , flushDumpJoin
   , parseCabalLifecycleLine
   , parseGhcDiagnosticJson
   , formatDiagnostic
@@ -437,7 +440,7 @@ parseTimingLine line =
            (Just alloc, Just timeD) ->
              let phaseWords = takeWhile (\w -> not (T.isPrefixOf "alloc=" w)) ws
                  rawPhase = T.unwords phaseWords
-                 cleanPhase = T.dropWhileEnd (== ':') (T.takeWhile (/= '[') rawPhase)
+                 cleanPhase = T.dropWhileEnd (== ':') (fst (T.breakOn " (" (T.takeWhile (/= '[') rawPhase)))
                  phaseName = if T.null (T.strip cleanPhase) then "phase" else T.strip cleanPhase
                  timeMs = max 1 (round timeD :: Int64)
              in Just (phaseName, timeMs, alloc)
@@ -472,10 +475,12 @@ parseGhcStdoutLine raw
   | otherwise = GhcOther
   where
     line = T.strip raw
+    -- The module is the last @[...]@ before @]:@; the Simplifier's own record
+    -- (@SimplMode {sm_names = [...]}@) contains brackets too.
     bracketed l =
-      let after = T.drop 1 (T.dropWhile (/= '[') (T.takeWhile (/= ':') l))
-          m = T.takeWhile (/= ']') after
-      in if T.null after || T.null m || T.any (== ' ') m then Nothing else Just m
+      let (beforeColon, rest) = T.breakOn "]:" l
+          m = T.takeWhileEnd (/= '[') beforeColon
+      in if T.null rest || T.null m || T.any (== ' ') m || m == beforeColon then Nothing else Just m
     compiling = do
       rest0 <- T.stripPrefix "[" line
       let (kTxt, rest1) = T.breakOn " of " rest0
@@ -496,6 +501,39 @@ parseGhcStdoutLine raw
           (src : obj : _) -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) (T.unpack obj) reason)
           [src]           -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) "" reason)
           []              -> Just (GhcCompiling k n (ModuleName modName) "" "" reason)
+
+-- | Pending multi-line dump entry and its open-bracket depth.
+type DumpJoin = Maybe (Text, Int)
+
+-- | Joins GHC dump entries that span several lines. Under @-ddump-timings@
+-- the Simplifier prints @Simplifier (SimplMode {...,@ and continues the record
+-- on following lines until the brackets close (@...}) [M]: alloc=… time=…@).
+-- Only lines that /start/ a dump entry (@*** @ or @Simplifier@) can open a
+-- join, so ordinary output is never held back. Returns the next state and,
+-- when an entry is complete, the whole entry as one line.
+stepDumpJoin :: DumpJoin -> Text -> (DumpJoin, Maybe Text)
+stepDumpJoin pending line = case pending of
+  Just (acc, depth) ->
+    let acc' = acc <> " " <> T.strip line
+        depth' = depth + bracketDelta line
+    in if depth' <= 0 then (Nothing, Just acc') else (Just (acc', depth'), Nothing)
+  Nothing
+    | startsDump && d > 0 -> (Just (T.stripEnd line, d), Nothing)
+    | otherwise           -> (Nothing, Just line)
+  where
+    d = bracketDelta line
+    l = T.stripStart line
+    startsDump = "*** " `T.isPrefixOf` l || "Simplifier" `T.isPrefixOf` l
+
+-- | At end of stream: an unfinished entry is released as-is.
+flushDumpJoin :: DumpJoin -> Maybe Text
+flushDumpJoin = fmap fst
+
+bracketDelta :: Text -> Int
+bracketDelta = T.foldl' (\n c -> n + open c - close c) 0
+  where
+    open c  = if c `elem` ("([{" :: String) then 1 else 0
+    close c = if c `elem` (")]}" :: String) then 1 else 0
 
 -- | Purely parses Cabal stdout lifecycle lines to detect unit progress (§22 G5).
 parseCabalLifecycleLine :: Text -> Maybe EventPayload

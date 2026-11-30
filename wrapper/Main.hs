@@ -34,6 +34,9 @@ import Buildr.Core
   , openIpcClient
   , parseGhcDiagnosticJson
   , parseGhcStdoutLine
+  , stepDumpJoin
+  , flushDumpJoin
+  , DumpJoin
   , sendIpcClient
   )
 import Control.Concurrent.Async (async, wait)
@@ -135,8 +138,8 @@ runGhcObserved client unitId userArgs extraFlags = do
     , std_err = CreatePipe
     }
   progress <- newMVar (Progress [] Set.empty Map.empty)
-  outWorker <- async (readStdout hOut progress)
-  errWorker <- async (readStderr hErr)
+  outWorker <- async (readStdout hOut progress Nothing)
+  errWorker <- async (readStderr hErr Nothing)
   -- (the dump headers on stderr are ours unless the user asked for them)
   code <- waitForProcess ph
   wait outWorker
@@ -156,11 +159,20 @@ runGhcObserved client unitId userArgs extraFlags = do
       nowNs <- getMonotonicTimeNSec
       void (sendIpcClient client (mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc vk payload))
 
-    readStdout :: Handle -> MVar Progress -> IO ()
-    readStdout h progress = do
+    -- Multi-line dump entries are joined first (only when the dump is ours).
+    readStdout :: Handle -> MVar Progress -> DumpJoin -> IO ()
+    readStdout h progress pending = do
       eof <- hIsEOF h
-      unless eof $ do
-        line <- TIO.hGetLine h
+      if eof
+        then mapM_ (handleOut progress) (flushDumpJoin pending)
+        else do
+          raw <- TIO.hGetLine h
+          let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
+          mapM_ (handleOut progress) complete
+          readStdout h progress pending'
+
+    handleOut :: MVar Progress -> Text -> IO ()
+    handleOut progress line =
         case parseGhcStdoutLine line of
           GhcCompiling k n m src obj reason -> do
             TIO.putStrLn line >> hFlush stdout
@@ -183,7 +195,6 @@ runGhcObserved client unitId userArgs extraFlags = do
           GhcTiming Nothing _ _ _ | ownDump -> pure ()   -- link/assembler timings: not attributable to a module
           GhcDumpNoise | ownDump -> pure ()
           _ -> TIO.putStrLn line >> hFlush stdout   -- everything else, or a dump the user asked for
-        readStdout h progress
 
     -- The timing dump is ours to hide only if the user did not ask for it
     -- (their own -ddump-timings or -v2 and above).
@@ -193,11 +204,19 @@ runGhcObserved client unitId userArgs extraFlags = do
       GhcTiming {}    -> True
       _               -> False
 
-    readStderr :: Handle -> IO ()
-    readStderr h = do
+    readStderr :: Handle -> DumpJoin -> IO ()
+    readStderr h pending = do
       eof <- hIsEOF h
-      unless eof $ do
-        line <- TIO.hGetLine h
+      if eof
+        then mapM_ handleErr (flushDumpJoin pending)
+        else do
+          raw <- TIO.hGetLine h
+          let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
+          mapM_ handleErr complete
+          readStderr h pending'
+
+    handleErr :: Text -> IO ()
+    handleErr line = do
         case parseGhcDiagnosticJson line of
           Just diag -> do
             emit ValueReported (PayloadDiagnostic (Just unitId) diag)
@@ -206,4 +225,3 @@ runGhcObserved client unitId userArgs extraFlags = do
             | ownDump && isDumpNoise line -> pure ()
             | otherwise -> TIO.hPutStrLn stderr line
         hFlush stderr
-        readStderr h

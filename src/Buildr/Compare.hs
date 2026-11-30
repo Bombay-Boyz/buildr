@@ -21,6 +21,7 @@
 module Buildr.Compare
   ( BuildSummary (..)
   , Comparison (..)
+  , ComparisonDetail (..)
   , ModuleDelta (..)
   , summaryFormatVersion
   , summarizeBuild
@@ -117,7 +118,10 @@ data ModuleDelta = ModuleDelta
 
 data Comparison
   = Incomparable ![Text]          -- ^ reasons, e.g. "GHC 9.10.1 -> 9.12.2"
-  | Comparison
+  | Comparable !ComparisonDetail
+  deriving (Eq, Show)
+
+data ComparisonDetail = ComparisonDetail
       { cmpPrevOutcome   :: !Text
       , cmpWallPrevMs    :: !Int64
       , cmpWallCurMs     :: !Int64
@@ -136,7 +140,7 @@ compareBuilds :: BuildSummary -> BuildSummary -> Comparison
 compareBuilds prev cur
   | not (null reasons) = Incomparable reasons
   | otherwise =
-      Comparison
+      Comparable ComparisonDetail
         { cmpPrevOutcome   = bsOutcome prev
         , cmpWallPrevMs    = bsWallMs prev
         , cmpWallCurMs     = bsWallMs cur
@@ -166,7 +170,7 @@ compareBuilds prev cur
 renderComparison :: Comparison -> Text
 renderComparison (Incomparable rs) =
   "vs previous build: not comparable (" <> T.intercalate "; " rs <> ")\n"
-renderComparison c =
+renderComparison (Comparable c) =
   T.unlines $
     [ "vs previous build (" <> cmpPrevOutcome c <> "): wall " <> ms (cmpWallPrevMs c) <> " -> " <> ms (cmpWallCurMs c)
         <> " (" <> signed (cmpWallCurMs c - cmpWallPrevMs c) <> ")"

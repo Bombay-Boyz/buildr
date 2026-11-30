@@ -564,42 +564,55 @@ computeSlowestModule model =
        then Nothing
        else Just (maximumBy (comparing snd) doneDurations)
 
--- | Computes the weighted critical path (longest path through the dependency DAG by reported durations).
--- Unfinished modules use 1000ms estimate fallback per §10.4.
+-- | The weighted critical path: the dependency chain with the largest total
+-- of /measured/ compile time, root first (§10.4, report §6.3 A).
+--
+-- Weights are only what GHC reported: a module that was not compiled in this
+-- build (up to date, blocked, not reached) contributes 0 ms. There is no
+-- estimate (previously 1000 ms per unfinished module, which invented time).
+--
+-- Longest path in a DAG by dynamic programming over a topological order:
+-- O(V + E). Nodes are (unit, module), so equally named modules in different
+-- units do not merge. Edges that close a cycle (malformed graphs) are ignored.
+-- The previous implementation enumerated every path and took 12 s on a
+-- 40-module project.
 computeWeightedCriticalPath :: BuildModel -> ([Text], Int64)
 computeWeightedCriticalPath model =
-  let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
-      modMap = Map.fromList [ (miName m, m) | m <- allMods ]
-      nodeWeight m = case miStatus m of
-        ModDone ms _ -> max 1 ms
-        _            -> 1000
-
-      -- Successors: modules that directly depend on `name`
-      succsOf name = [ miName other | other <- allMods, name `Set.member` miDependencies other ]
-
-      -- DFS search for longest weighted dependency path
-      longestWeightedFrom name visited =
-        if name `elem` visited
-          then ([], 0)
-          else case Map.lookup name modMap of
-                 Nothing -> ([name], 0)
-                 Just m ->
-                   let w = nodeWeight m
-                       succs = succsOf name
-                       validSuccs = filter (`notElem` visited) succs
-                   in if null validSuccs
-                        then ([name], w)
-                        else
-                          let paths = map (\s -> longestWeightedFrom s (name : visited)) validSuccs
-                              (bestPath, bestWeight) = maximumBy (comparing snd) paths
-                          in (name : bestPath, w + bestWeight)
-
-      roots = [ miName m | m <- allMods, null (miDependencies m) ]
-      (pathNames, pathWeight)
-        | null allMods = ([], 0)
-        | null roots   = (map miName (take 5 allMods), sum (map nodeWeight (take 5 allMods)))
-        | otherwise    = maximumBy (comparing snd) (map (\r -> longestWeightedFrom r []) roots)
-  in (map unModuleName pathNames, pathWeight)
+  let nodes = [ ((uiId u, miName m), m) | u <- Map.elems (bmUnits model), m <- Map.elems (uiModules u) ]
+      nodeMap = Map.fromList nodes
+      weight m = case miStatus m of
+        ModDone ms _ -> max 0 ms
+        _            -> 0
+      depsOf (uid, _) m = [ k | d <- Set.toList (miDependencies m), let k = (uid, d), Map.member k nodeMap ]
+      -- Kahn's algorithm; leftovers (cycles) are appended in key order.
+      indeg0 = Map.fromList [ (k, length (depsOf k m)) | (k, m) <- nodes ]
+      dependents = Map.fromListWith (++) [ (d, [k]) | (k, m) <- nodes, d <- depsOf k m ]
+      kahn [] _ acc = reverse acc
+      kahn (k : q) deg acc =
+        let ds = Map.findWithDefault [] k dependents
+            (deg', ready) = foldl' (\(dm, r) d -> let n = Map.findWithDefault 1 d dm - 1
+                                                  in (Map.insert d n dm, if n == 0 then d : r else r)) (deg, []) ds
+        in kahn (q ++ reverse ready) deg' (k : acc)
+      ordered0 = kahn [ k | (k, n) <- Map.toList indeg0, n == 0 ] indeg0 []
+      placed = Set.fromList ordered0
+      ordered = ordered0 ++ [ k | (k, _) <- nodes, not (Set.member k placed) ]
+      -- best.(k) = (total ms of the heaviest chain ending at k, predecessor on it)
+      step acc k = case Map.lookup k nodeMap of
+        Nothing -> acc
+        Just m ->
+          let cands = [ (t, Just d) | d <- depsOf k m, Just (t, _) <- [Map.lookup d acc] ]
+              (pre, from) = case cands of
+                [] -> (0, Nothing)
+                _  -> maximumBy (comparing fst) cands
+          in Map.insert k (pre + weight m, from) acc
+      best = foldl' step Map.empty ordered
+      walk k acc = case Map.lookup k best of
+        Just (_, Just p) -> walk p (k : acc)
+        _                -> k : acc
+  in case Map.toList best of
+       [] -> ([], 0)
+       xs -> let (endK, (total, _)) = maximumBy (comparing (fst . snd)) xs
+             in (map (unModuleName . snd) (walk endK []), total)
 
 -- | Approximates the critical path (longest chain by module count and dependencies).
 computeCriticalPath :: BuildModel -> [Text]
