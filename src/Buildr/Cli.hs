@@ -30,6 +30,7 @@ module Buildr.Cli
   , partitionCliArgs
   , isCabalQueryArg
   , parseJobSlots
+  , validateTraceTargets
     -- * Execution & Routing
   , runBuildrCli
   , runCabalBuildrCli
@@ -70,6 +71,7 @@ import Buildr.Cli.Args
       isCabalQueryArg,
       parseJobSlots,
       partitionCliArgs,
+      validateTraceTargets,
       formatCliHelp,
       formatCliVersion,
       safeFirstLine )
@@ -208,7 +210,7 @@ runCommand = \case
     res <- resolveEffectiveConfig cliConfig
     case res of
       Left err -> do
-        TIO.putStrLn (describeConfigError err)
+        TIO.hPutStrLn stderr (describeConfigError err)
         exitWith (ExitFailure 2)
       Right resolved -> do
         let opts = BuildOpts

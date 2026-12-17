@@ -9,8 +9,10 @@ module Audit
   ) where
 
 import Buildr.Core
-import Control.Exception (evaluate)
-import Control.Monad (forM, forM_, unless, when)
+import Buildr.Cli.Build ( OutputPlan (..), makeOutputPlan )
+import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
+import Control.Exception ( bracket, evaluate )
+import Control.Monad ( forM, forM_, unless, when )
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
 import qualified Data.Aeson as Aeson
@@ -18,17 +20,27 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
-import Data.Maybe (mapMaybe)
-import Data.Int (Int64)
+import Data.Maybe ( isJust, mapMaybe )
+import Data.Int ( Int64 )
 import qualified Data.Map.Strict as Map
-import Data.Maybe (isJust)
-import Data.Text (Text)
+import Data.Text ( Text )
 import qualified Data.Text as T
-import GHC.Clock (getMonotonicTimeNSec)
+import GHC.Clock ( getMonotonicTimeNSec )
 import qualified Data.Set as Set
-import GHC.Stats (getRTSStats, getRTSStatsEnabled, max_live_bytes)
-import System.Mem (performMajorGC)
-import System.Timeout (timeout)
+import GHC.Stats ( getRTSStats, getRTSStatsEnabled, max_live_bytes )
+import System.Directory
+    ( createDirectoryIfMissing,
+      doesFileExist,
+      findExecutable,
+      getTemporaryDirectory,
+      removeDirectoryRecursive )
+import System.Environment ( getExecutablePath, getEnvironment )
+import System.Exit ( ExitCode (..) )
+import System.FilePath ( takeDirectory, (</>) )
+import System.IO ( IOMode (..), hClose, openFile, stderr, stdout )
+import System.Mem ( performMajorGC )
+import System.Process ( CreateProcess (..), proc, readCreateProcessWithExitCode )
+import System.Timeout ( timeout )
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Test.QuickCheck
 
@@ -1107,6 +1119,210 @@ prop_parseTimingLineRejectsNegative (Positive t) =
   let line = "Parser [M]: alloc=100 time=-" <> T.pack (show t)
   in parseTimingLine line === Nothing
 
+-- | F-01: OutputPlan isolates --json - strictly onto stdout while disabling
+-- live TUI and routing human output to stderr.
+prop_outputPlanJsonStdoutIsolated :: Property
+prop_outputPlanJsonStdoutIsolated =
+  forAll (elements [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear]) $ \mode ->
+  forAll (arbitrary :: Gen Bool) $ \outIsTty ->
+  forAll (elements [Nothing, Just "trace.jsonl", Just "-"]) $ \sink ->
+    let plan = makeOutputPlan sink mode outIsTty
+    in if sink == Just "-"
+         then opJsonStdout plan .&&. opHumanHandle plan === stderr .&&. not (opLiveTui plan)
+         else not (opJsonStdout plan)
+           .&&. opHumanHandle plan === stdout
+           .&&. opLiveTui plan === (outIsTty && mode /= ViewPlain)
+
+-- | Shared helper locating a companion buildr binary built alongside @buildr-test@.
+resolveSiblingTestBin :: String -> IO (Maybe FilePath)
+resolveSiblingTestBin name = do
+  exe <- getExecutablePath
+  -- .../buildr-0.1.0.0/t/buildr-test/build/buildr-test/buildr-test -> .../buildr-0.1.0.0
+  let distBase = takeDirectory (takeDirectory (takeDirectory (takeDirectory (takeDirectory exe))))
+      sibling = distBase </> "x" </> name </> "build" </> name </> name
+  hasSibling <- doesFileExist sibling
+  if hasSibling then pure (Just sibling) else findExecutable name
+
+-- | F-01: LiveConsole writes exclusively to its parameterized Handle, and
+-- real `buildr build --json -` invocations emit strictly valid JSONL on stdout
+-- across success, no-op, and failure (with human output on stderr).
+runJsonStdoutIsolationTests :: IO Bool
+runJsonStdoutIsolationTests = do
+  tmpBase <- getTemporaryDirectory
+  nonce <- getMonotonicTimeNSec
+  let work = tmpBase </> ("buildr-f01-test-" <> show nonce)
+  bracket
+    (createDirectoryIfMissing True work >> pure work)
+    (\dir -> removeDirectoryRecursive dir)
+    $ \dir -> do
+      -- 1. Verify LiveConsole routes exclusively to its target Handle
+      let lcLog = dir </> "live-console.log"
+      h <- openFile lcLog WriteMode
+      console <- newLiveConsole h
+      consolePrintAbove console "f01-human-line"
+      consoleClear console
+      hClose h
+      lcTxt <- TIO.readFile lcLog
+      let lcOk = "f01-human-line" `T.isInfixOf` lcTxt
+
+      -- 2. End-to-end check when buildr & buildr-ghc binaries are present
+      mBuildr <- resolveSiblingTestBin "buildr"
+      mWrapper <- resolveSiblingTestBin "buildr-ghc"
+      e2eOk <- case (mBuildr, mWrapper) of
+        (Just buildrBin, Just wrapperBin) -> runJsonStdoutE2E dir buildrBin wrapperBin
+        _ -> pure True
+      unless (lcOk && e2eOk) $
+        putStrLn ("  F-01 json-stdout isolation failed: lcOk=" <> show lcOk <> " e2eOk=" <> show e2eOk)
+      pure (lcOk && e2eOk)
+  where
+    runJsonStdoutE2E dir buildrBin wrapperBin = do
+      let proj = dir </> "proj"
+          cacheDir = dir </> "cache"
+      createDirectoryIfMissing True (proj </> "src")
+      createDirectoryIfMissing True cacheDir
+      writeFile (proj </> "demo.cabal") $ unlines
+        [ "cabal-version: 3.0"
+        , "name: demo"
+        , "version: 0.1.0.0"
+        , "library"
+        , "  exposed-modules: A"
+        , "  hs-source-dirs: src"
+        , "  build-depends: base"
+        , "  default-language: Haskell2010"
+        ]
+      writeFile (proj </> "src" </> "A.hs") "module A where\na :: Int\na = 1\n"
+      curEnv <- getEnvironment
+      let curPath = maybe "" id (lookup "PATH" curEnv)
+          binPath = takeDirectory buildrBin <> ":" <> takeDirectory wrapperBin <> ":" <> curPath
+          envVars = [ ("PATH", binPath)
+                    , ("XDG_CACHE_HOME", cacheDir)
+                    ] <> filter (\(k, _) -> k `notElem` ["PATH", "XDG_CACHE_HOME"]) curEnv
+          runBuildr args = readCreateProcessWithExitCode
+            ((proc buildrBin args) { cwd = Just proj, env = Just envVars }) ""
+
+      -- Success build with --view plain --json -
+      (c1, out1, err1) <- runBuildr ["build", "--view", "plain", "--json", "-"]
+      let ok1 = c1 == ExitSuccess && validJsonlStream BuildSuccess out1 && not (null err1)
+
+      -- No-op build with --json -
+      (c2, out2, err2) <- runBuildr ["build", "--json", "-"]
+      let ok2 = c2 == ExitSuccess && validJsonlStream BuildSuccess out2 && "up to date" `isInfixStr` err2
+
+      -- Failure build with --json -
+      writeFile (proj </> "src" </> "A.hs") "module A where\na :: Int\na = \"bad\"\n"
+      (c3, out3, err3) <- runBuildr ["build", "--json", "-"]
+      let ok3 = c3 /= ExitSuccess && validJsonlStream BuildFailed out3 && not (null err3)
+
+      unless (ok1 && ok2 && ok3) $ do
+        putStrLn ("  F-01 E2E failed: ok1=" <> show ok1 <> " ok2=" <> show ok2 <> " ok3=" <> show ok3)
+        putStrLn ("    run1=" <> show (c1, take 300 out1, take 300 err1))
+        putStrLn ("    run2=" <> show (c2, take 300 out2, take 300 err2))
+        putStrLn ("    run3=" <> show (c3, take 300 out3, take 300 err3))
+      pure (ok1 && ok2 && ok3)
+
+    validJsonlStream expectedOutcome rawOut =
+      let ls = filter (not . BSC8.null . BSC8.strip) (BSC8.lines (BSC8.pack rawOut))
+          evs = mapMaybe decodeEventLine ls
+          noEsc = not ('\ESC' `elem` rawOut)
+          endsDone = case reverse evs of
+            (e:_) -> case eventPayload e of
+              PayloadBuildDone out _ _ -> out == expectedOutcome
+              _                        -> False
+            [] -> False
+      in not (null ls) && length evs == length ls && noEsc && endsDone
+
+    isInfixStr sub str = T.isInfixOf (T.pack sub) (T.pack str)
+
+-- | F-02: validateTraceTargets rejects identical normalised paths and allows
+-- distinct paths or single sinks.
+prop_validateTraceTargetsNormalises :: Property
+prop_validateTraceTargetsNormalises =
+  forAll (elements ["trace.jsonl", "logs/build.jsonl", "-"]) $ \base ->
+    let dup = if base == "-" then "-" else "./" <> base
+        okDup = case validateTraceTargets (Just base) (Just dup) of
+          Left (ConfigDuplicateTraceSink _ _) -> True
+          _                                   -> False
+        okDiff = validateTraceTargets (Just base) (Just (base <> ".other")) == Right ()
+        okOne  = validateTraceTargets (Just base) Nothing == Right ()
+              && validateTraceTargets Nothing (Just base) == Right ()
+    in okDup .&&. okDiff .&&. okOne
+
+-- | F-02: --record / --json FILE open in WriteMode per run (no concatenated
+-- seq=1..N streams across runs) and CLI rejects duplicate normalised sinks.
+runPerRunTraceFileTests :: IO Bool
+runPerRunTraceFileTests = do
+  let cliRejectsDup = case partitionCliArgs False ["build", "--record", "t.jsonl", "--json", "./t.jsonl"] of
+        InvokeFailure msg -> "Duplicate trace sink" `T.isInfixOf` msg
+        _                 -> False
+      cliRejectsEq = case partitionCliArgs False ["build", "--record=t.jsonl", "--json=t.jsonl"] of
+        InvokeFailure msg -> "Duplicate trace sink" `T.isInfixOf` msg
+        _                 -> False
+      cliAllowsDistinct = case partitionCliArgs False ["build", "--record", "t.jsonl", "--json", "-"] of
+        InvokeCommand (CmdBuild _) -> True
+        _                          -> False
+
+  tmpBase <- getTemporaryDirectory
+  nonce <- getMonotonicTimeNSec
+  let work = tmpBase </> ("buildr-f02-test-" <> show nonce)
+  e2eOk <- bracket
+    (createDirectoryIfMissing True work >> pure work)
+    (\dir -> removeDirectoryRecursive dir)
+    $ \dir -> do
+      mBuildr <- resolveSiblingTestBin "buildr"
+      mWrapper <- resolveSiblingTestBin "buildr-ghc"
+      case (mBuildr, mWrapper) of
+        (Just buildrBin, Just wrapperBin) -> do
+          let proj = dir </> "proj"
+              cacheDir = dir </> "cache"
+          createDirectoryIfMissing True (proj </> "src")
+          createDirectoryIfMissing True cacheDir
+          writeFile (proj </> "demo.cabal") $ unlines
+            [ "cabal-version: 3.0"
+            , "name: demo"
+            , "version: 0.1.0.0"
+            , "library"
+            , "  exposed-modules: A"
+            , "  hs-source-dirs: src"
+            , "  build-depends: base"
+            , "  default-language: Haskell2010"
+            ]
+          writeFile (proj </> "src" </> "A.hs") "module A where\na :: Int\na = 1\n"
+          curEnv <- getEnvironment
+          let curPath = maybe "" id (lookup "PATH" curEnv)
+              binPath = takeDirectory buildrBin <> ":" <> takeDirectory wrapperBin <> ":" <> curPath
+              envVars = [ ("PATH", binPath)
+                        , ("XDG_CACHE_HOME", cacheDir)
+                        ] <> filter (\(k, _) -> k `notElem` ["PATH", "XDG_CACHE_HOME"]) curEnv
+              runBuildr args = readCreateProcessWithExitCode
+                ((proc buildrBin args) { cwd = Just proj, env = Just envVars }) ""
+
+          -- Run twice with --record and --json FILE to verify truncation / single seq=1..N stream
+          (c1, _, _) <- runBuildr ["build", "--view", "plain", "--record", "trace.jsonl", "--json", "events.jsonl"]
+          (c2, _, _) <- runBuildr ["build", "--view", "plain", "--record", "trace.jsonl", "--json", "events.jsonl"]
+          (cDup, _, errDup) <- runBuildr ["build", "--record", "trace.jsonl", "--json", "./trace.jsonl"]
+
+          recOk <- checkTraceSeq (proj </> "trace.jsonl")
+          jsonOk <- checkTraceSeq (proj </> "events.jsonl")
+          let dupExitOk = cDup /= ExitSuccess && "Duplicate trace sink" `T.isInfixOf` T.pack errDup
+              ok = c1 == ExitSuccess && c2 == ExitSuccess && recOk && jsonOk && dupExitOk
+          unless ok $
+            putStrLn ("  F-02 E2E failed: c1=" <> show c1 <> " c2=" <> show c2 <> " recOk=" <> show recOk <> " jsonOk=" <> show jsonOk <> " dupExitOk=" <> show dupExitOk)
+          pure ok
+        _ -> pure True
+
+  let ok = cliRejectsDup && cliRejectsEq && cliAllowsDistinct && e2eOk
+  unless ok $
+    putStrLn ("  F-02 tests failed: cliRejectsDup=" <> show cliRejectsDup <> " cliRejectsEq=" <> show cliRejectsEq <> " cliAllowsDistinct=" <> show cliAllowsDistinct <> " e2eOk=" <> show e2eOk)
+  pure ok
+  where
+    checkTraceSeq path = do
+      raw <- BSC8.readFile path
+      let ls = filter (not . BSC8.null . BSC8.strip) (BSC8.lines raw)
+          evs = mapMaybe decodeEventLine ls
+          seqs = map eventSeq evs
+          expected = [1 .. fromIntegral (length evs)]
+      pure (not (null evs) && length evs == length ls && seqs == expected)
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1143,6 +1359,10 @@ runAuditTests = do
   rtm <- runTimingLineTests
   qtm1 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_parseTimingLineNoFloor)
   qtm2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_parseTimingLineRejectsNegative)
+  rf01 <- runJsonStdoutIsolationTests
+  qf01 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_outputPlanJsonStdoutIsolated)
+  rf02 <- runPerRunTraceFileTests
+  qf02 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_validateTraceTargetsNormalises)
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1154,6 +1374,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

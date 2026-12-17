@@ -72,14 +72,14 @@ import Data.Text ( Text )
 import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import System.Environment ( lookupEnv )
-import System.IO ( stdout, stdin, hFlush, hReady )
+import System.IO ( Handle, stdout, stdin, hFlush, hReady )
 import System.Process ( createProcess, proc )
 import System.Timeout ( timeout )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map ( elems, findWithDefault )
 import qualified Data.Text as T
     ( pack, intercalate, isSuffixOf, null, unpack )
-import qualified Data.Text.IO as TIO ( putStr, putStrLn )
+import qualified Data.Text.IO as TIO ( hPutStr, putStr, putStrLn )
 
 -- | TUI state managed by background renderer and interactive input thread.
 data TuiState = TuiState
@@ -245,19 +245,20 @@ interactiveInputLoop tuiVar modelVar = forever $ do
           [] -> pure ()
       _ -> pure ()
 
--- | Owner of the in-place live frame: how many lines are painted now. Every
--- write to the terminal during a live build goes through it, so permanent
--- output (diagnostics) is printed /above/ the frame instead of being painted
--- over, and the frame can be erased before the summary (VIS-5, Rule 7).
-data LiveConsole = LiveConsole !(MVar Int) !(MVar ())
-  -- ^ lines painted now; "something changed" signal for the renderer
+-- | Owner of the in-place live frame: the target human output handle, how
+-- many lines are painted now, and the "something changed" signal for the
+-- renderer. Every write to the terminal during a live build goes through it,
+-- so permanent output (diagnostics) is printed /above/ the frame instead of
+-- being painted over, and the frame can be erased before the summary (VIS-5,
+-- Rule 7; audit F-01).
+data LiveConsole = LiveConsole !Handle !(MVar Int) !(MVar ())
 
-newLiveConsole :: IO LiveConsole
-newLiveConsole = LiveConsole <$> newMVar 0 <*> newEmptyMVar
+newLiveConsole :: Handle -> IO LiveConsole
+newLiveConsole h = LiveConsole h <$> newMVar 0 <*> newEmptyMVar
 
 -- | Wakes the renderer: the model changed. Never blocks.
 consoleNotify :: LiveConsole -> IO ()
-consoleNotify (LiveConsole _ dirty) = void (tryPutMVar dirty ())
+consoleNotify (LiveConsole _ _ dirty) = void (tryPutMVar dirty ())
 
 eraseFrame :: Int -> Text
 eraseFrame n
@@ -268,15 +269,15 @@ eraseFrame n
 -- | Erases the frame, prints @txt@ permanently, and leaves the frame to be
 -- repainted below it on the next tick.
 consolePrintAbove :: LiveConsole -> Text -> IO ()
-consolePrintAbove (LiveConsole v _) txt = modifyMVar_ v $ \n -> do
-  TIO.putStr (eraseFrame n <> txt <> (if "\n" `T.isSuffixOf` txt then "" else "\n"))
-  hFlush stdout
+consolePrintAbove (LiveConsole h v _) txt = modifyMVar_ v $ \n -> do
+  TIO.hPutStr h (eraseFrame n <> txt <> (if "\n" `T.isSuffixOf` txt then "" else "\n"))
+  hFlush h
   pure 0
 
 -- | Erases the live frame entirely (end of build).
 consoleClear :: LiveConsole -> IO ()
-consoleClear (LiveConsole v _) = modifyMVar_ v $ \n -> do
-  TIO.putStr (eraseFrame n) >> hFlush stdout
+consoleClear (LiveConsole h v _) = modifyMVar_ v $ \n -> do
+  TIO.hPutStr h (eraseFrame n) >> hFlush h
   pure 0
 
 -- | Event-driven live frame (Rule 5, pending C1): a frame is drawn as soon
@@ -285,7 +286,7 @@ consoleClear (LiveConsole v _) = modifyMVar_ v $ \n -> do
 -- Measured before: fixed 80 ms tick, p95 57 ms event-to-screen, and modules
 -- that finished within one tick never appeared at all.
 liveRenderLoop :: LiveConsole -> (UnitId -> ModuleName -> Maybe Int64) -> TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
-liveRenderLoop (LiveConsole linesVar dirty) usual caps theme modelVar tuiVar = do
+liveRenderLoop (LiveConsole h linesVar dirty) usual caps theme modelVar tuiVar = do
  lastRef <- newIORef (0 :: Word64)
  forever $ do
   _ <- timeout 250000 (takeMVar dirty)
@@ -320,7 +321,7 @@ liveRenderLoop (LiveConsole linesVar dirty) usual caps theme modelVar tuiVar = d
 
     modifyMVar_ linesVar $ \prevLines -> do
       let (paint, nowLines) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
-      unless (T.null osc9) (TIO.putStr osc9)
-      TIO.putStr paint
-      hFlush stdout
+      unless (T.null osc9) (TIO.hPutStr h osc9)
+      TIO.hPutStr h paint
+      hFlush h
       pure nowLines

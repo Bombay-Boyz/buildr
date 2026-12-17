@@ -11,7 +11,9 @@
 --
 -- Split out of "Buildr.Cli" by responsibility (audit R-10).
 module Buildr.Cli.Build
-  ( runBuild
+  ( OutputPlan (..)
+  , makeOutputPlan
+  , runBuild
   , reportIpcStats
   , attachFailedStoreLogs
   , discoverLocalUnitGraphs
@@ -27,7 +29,10 @@ import Buildr.Caps
       TerminalCaps(tcGlyphSet),
       TerminalDimensions(TerminalDimensions) )
 import Buildr.Cli.Args
-    ( buildrVersionString, parseJobSlots, BuildOpts(BuildOpts) )
+    ( buildrVersionString,
+      parseJobSlots,
+      validateTraceTargets,
+      BuildOpts(BuildOpts) )
 import Buildr.Cli.Toolchain
     ( HistoryCtx(hcOptLevel, hcProject, hcGhcVersion, hcCabalVersion),
       resolveCompanionBinary,
@@ -51,7 +56,8 @@ import Buildr.Compare
       savePreviousSummary,
       summarizeBuild,
       BuildSummary(bsOutcome) )
-import Buildr.Error ( describeError, BuildrError(BuildrIpcError) )
+import Buildr.Error
+    ( describeConfigError, describeError, BuildrError(BuildrIpcError) )
 import Buildr.Event
     ( encodeEventLine,
       mkEvent,
@@ -127,7 +133,7 @@ import Buildr.View
       renderViewWithDimsAndCaps )
 import Control.Concurrent
     ( killThread, threadDelay, forkIO, getNumCapabilities )
-import Control.Concurrent.Async ( async, cancel, wait )
+import Control.Concurrent.Async ( Async, async, cancel, wait )
 import Control.Concurrent.MVar
     ( MVar, modifyMVar, modifyMVar_, newMVar, readMVar )
 import Control.Exception
@@ -155,33 +161,82 @@ import System.Exit ( ExitCode(..), exitFailure, exitWith )
 import System.FilePath
     ( takeDirectory, (</>), takeExtension, takeFileName )
 import System.IO
-    ( Handle,
+    ( BufferMode(LineBuffering),
+      Handle,
+      IOMode(WriteMode),
       stdout,
       stdin,
       hFlush,
       hIsEOF,
       hIsTerminalDevice,
       hPutStrLn,
-      stderr )
+      hSetBuffering,
+      stderr,
+      withBinaryFile )
 import System.Process
     ( createProcess,
       proc,
       waitForProcess,
       CreateProcess(use_process_jobs, env, std_in, std_out, std_err,
                     create_group),
+      ProcessHandle,
       StdStream(Inherit, CreatePipe) )
-import qualified Data.ByteString as BS ( appendFile, putStr )
+import qualified Data.ByteString as BS ( hPut )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Text as T
     ( drop, isPrefixOf, lines, pack, unpack )
-import qualified Data.Text.IO as TIO ( hGetLine, putStr, putStrLn )
+import qualified Data.Text.IO as TIO ( hGetLine, hPutStr, hPutStrLn )
+
+-- | Output routing plan computed once per build invocation (audit F-01).
+-- When @--json -@ is active, live TUI is disabled and all human-facing output
+-- (diagnostics, summaries, comparisons, cancellation, errors) routes to
+-- 'stderr' so 'stdout' remains strictly Event Protocol v1 JSONL.
+data OutputPlan = OutputPlan
+  { opJsonStdout  :: !Bool
+  , opHumanHandle :: !Handle
+  , opLiveTui     :: !Bool
+  } deriving (Eq, Show)
+
+-- | Purely computes how JSONL events, human diagnostics/summaries, and the
+-- live TUI frame are routed for the given @--json@ sink, 'ViewMode', and
+-- @stdout@ TTY status.
+makeOutputPlan :: Maybe FilePath -> ViewMode -> Bool -> OutputPlan
+makeOutputPlan jsonSink mode stdoutIsTty =
+  let isJsonStdout = jsonSink == Just "-"
+      canLive      = stdoutIsTty && not isJsonStdout && mode /= ViewPlain
+  in OutputPlan
+       { opJsonStdout  = isJsonStdout
+       , opHumanHandle = if isJsonStdout then stderr else stdout
+       , opLiveTui     = canLive
+       }
+
+-- | Opens an optional trace/JSON sink once in 'WriteMode' (or reuses 'stdout'
+-- when @allowStdout@ is 'True' and the path is @\"-\"@) so each build emits a
+-- single self-contained stream with @seq = 1..N@ (audit F-02).
+withOptionalTraceSink :: Bool -> Maybe FilePath -> (Maybe Handle -> IO a) -> IO a
+withOptionalTraceSink _ Nothing action = action Nothing
+withOptionalTraceSink True (Just "-") action = action (Just stdout)
+withOptionalTraceSink _ (Just path) action = do
+  createDirectoryIfMissing True (takeDirectory path)
+  withBinaryFile path WriteMode $ \h -> do
+    hSetBuffering h LineBuffering
+    action (Just h)
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO ()
 runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
+  case validateTraceTargets recordFile jsonSink of
+    Left cfgErr -> do
+      TIO.hPutStrLn stderr (describeConfigError cfgErr)
+      hFlush stderr
+      exitWith (ExitFailure 2)
+    Right () -> pure ()
   startNs <- getMonotonicTimeNSec
+  outTty <- hIsTerminalDevice stdout
+  let outPlan = makeOutputPlan jsonSink viewMode outTty
+      humanH  = opHumanHandle outPlan
   let resolvedTheme = case themeNameOpt of
         Just tName -> fromMaybe rasikaTheme (getThemeByName (T.pack tName))
         Nothing    -> rasikaTheme
@@ -196,7 +251,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
   planBefore <- planModTime defaultPlanPath
   upfront <- if fresh then either (const Nothing) Just <$> loadPlanJson defaultPlanPath else pure Nothing
   let units = fromMaybe [] upfront
-  do
+  withOptionalTraceSink False recordFile $ \mRecordH ->
+    withOptionalTraceSink True jsonSink $ \mJsonH -> do
           capsCount <- getNumCapabilities
           planNs <- getMonotonicTimeNSec
           -- Real timestamps on the same monotonic clock as every later event,
@@ -221,17 +277,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                     -- spec §2: t is nanoseconds since build invocation
                     ev = ev0 { eventSeq = n, eventTimestamp = max 0 (eventTimestamp ev0 - fromIntegral startNs) }
                     enc = encodeEventLine ev   -- already newline-terminated
-                case recordFile of
-                  Just path -> do
-                    createDirectoryIfMissing True (takeDirectory path)
-                    BS.appendFile path enc
-                  Nothing -> pure ()
-                case jsonSink of
-                  Just "-"  -> BS.putStr enc >> hFlush stdout
-                  Just path -> do
-                    createDirectoryIfMissing True (takeDirectory path)
-                    BS.appendFile path enc
-                  Nothing   -> pure ()
+                mapM_ (\h -> BS.hPut h enc >> hFlush h) mRecordH
+                mapM_ (\h -> BS.hPut h enc >> hFlush h) mJsonH
                 pure n
 
           modelVar <- newMVar m1
@@ -245,7 +292,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           --    runtime directory (audit R-11): no fixed shared /tmp path, so
           --    concurrent sessions cannot collide or hijack each other's socket.
           sessDir <- createPrivateSessionDir >>= \case
-            Left ipcErr -> TIO.putStrLn (describeError (BuildrIpcError ipcErr)) >> exitFailure
+            Left ipcErr -> TIO.hPutStrLn humanH (describeError (BuildrIpcError ipcErr)) >> hFlush humanH >> exitFailure
             Right d     -> pure d
           hctx <- detectHistoryCtx cabalArgs
           -- spec §3.1: every stream opens with BuildStarted (real versions)
@@ -281,12 +328,12 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
             Nothing -> pure ()
 
-          console <- newLiveConsole
+          console <- newLiveConsole humanH
           -- typical (median) time per module from this project's history, same toolchain
           let usualTime uid mn = computeUsualTime
                 (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx))
                 initialCache
-          let handler ev = onIpcEvent hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
+          let handler ev = onIpcEvent humanH hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
           gate <- newPlanGate (isJust upfront)
           let gated = gatedEvent gate handler
               openWith us = openPlanGate gate handler $ do
@@ -304,7 +351,8 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                   openWith (either (const []) id r)
           bracket (startIpcServer sockPath gated) cleanupServer $ \case
             Left ipcErr -> do
-              TIO.putStrLn (describeError (BuildrIpcError ipcErr))
+              TIO.hPutStrLn humanH (describeError (BuildrIpcError ipcErr))
+              hFlush humanH
               exitFailure
             Right serverHandle -> do
               isTty <- hIsTerminalDevice stdin
@@ -312,23 +360,33 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
               caps <- detectTerminalCaps
               tuiVar <- newMVar (defaultTuiState initDims viewMode)
 
+              let live = opLiveTui outPlan
+                  -- setupTerminal/restoreTerminal emit cursor sequences to stdout if stdout
+                  -- is a TTY, so only enable terminal raw/cursor wrapping when live TUI is active.
+                  withTermRestoredIfLive action =
+                    if live
+                      then withTerminalRestored isTty action
+                      else action
+                  withResizeIfLive onResize action =
+                    if live
+                      then withWindowResizeHandler onResize action
+                      else action
+
               -- Guarantee terminal restoration under all exit paths (§20)
-              withTerminalRestored (isTty && viewMode /= ViewPlain) $
-                withWindowResizeHandler (do
+              withTermRestoredIfLive $
+                withResizeIfLive (do
                   d <- getTerminalDimensions
                   modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $ do
                   -- 3. Run live display loop in background
-                  -- Live in-place frames only on a real terminal and not in plain
-                  -- view; a pipe or log never receives cursor-movement sequences.
-                  outTty <- hIsTerminalDevice stdout
-                  let live = outTty && viewMode /= ViewPlain
+                  -- Live in-place frames only on a real terminal, not in plain view,
+                  -- and never when --json - owns stdout.
                   let stopLive mt = mapM_ (\t -> killThread t >> consoleClear console) mt
                   bracket (if live
                              then Just <$> forkIO (liveRenderLoop console usualTime caps resolvedTheme modelVar tuiVar)
                              else pure Nothing)
                           stopLive $ \renderThread ->
-                    -- 3b. Interactive keyboard input loop if attached to a terminal (§12.6, §14, §15)
-                    bracket (if isTty && viewMode /= ViewPlain
+                    -- 3b. Interactive keyboard input loop if attached to a live terminal (§12.6, §14, §15)
+                    bracket (if isTty && live
                                then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)
                                else pure Nothing)
                             (\mIn -> case mIn of Just inTid -> killThread inTid; Nothing -> pure ()) $ \_ -> do
@@ -358,85 +416,59 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                           nowNs <- getMonotonicTimeNSec
                           let totalWallNs = fromIntegral (nowNs - startNs) :: Int64
                           m <- readMVar modelVar
-                          TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
-                          TIO.putStr (formatCancellationSummary m totalWallNs)
-                          hFlush stdout
+                          when live (TIO.hPutStr humanH (formatOsc9Progress caps TaskbarClear 0))
+                          TIO.hPutStr humanH (formatCancellationSummary m totalWallNs)
+                          hFlush humanH
                           forwardAbortSignals ph
+
+                        finalizeAndReport :: Maybe (Async ()) -> Async () -> IO () -> ProcessHandle -> IO ()
+                        finalizeAndReport loader errWorker cabalWait ph = do
+                          let onAbort = renderCancellation ph
+                          code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
+                            onAbort
+                            exitWith (ExitFailure 130)
+                          cabalWait
+                          finalizePlan loader
+                          endNs <- getMonotonicTimeNSec
+
+                          stopIpcServer serverHandle
+                          finalModel <- readMVar modelVar
+                          finalCache <- readMVar cacheVar
+                          _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
+
+                          let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                          wait errWorker
+                          doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
+                          -- VIS-5: stop and erase the live frame before anything permanent
+                          stopLive renderThread
+                          when live (TIO.hPutStr humanH (formatOsc9Progress caps TaskbarClear 0))
+                          -- compact (zen) ends with its one-line status; it has no summary block,
+                          -- and the live frame was just erased, so this line is the result
+                          when (viewMode == ViewZen) $
+                            if isNoOpBuild doneModel
+                              then reportNoOp humanH caps hctx totalWallNs doneModel
+                              else TIO.hPutStrLn humanH (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
+                          unless (viewMode == ViewZen) $
+                            if isNoOpBuild doneModel && not fullSummary
+                              then reportNoOp humanH caps hctx totalWallNs doneModel
+                              else do
+                                summaryModel <- attachFailedStoreLogs doneModel
+                                TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
+                                reportComparison humanH (tcGlyphSet caps) hctx totalWallNs doneModel
+                          hFlush humanH
+                          exitWith code
 
                     bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
                       (_, Just hOut, mErr, ph) -> do
                         mapM_ tolerantInput (hOut : maybe [] pure mErr)
                         errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
                         loader <- startPlanLoader
-                        cabalWorker <- async (readCabalStdout gated hOut viewMode)
-                        let onAbort = renderCancellation ph
-                        code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
-                          onAbort
-                          exitWith (ExitFailure 130)
-                        wait cabalWorker
-                        finalizePlan loader
-                        endNs <- getMonotonicTimeNSec
-
-                        stopIpcServer serverHandle
-                        finalModel <- readMVar modelVar
-                        finalCache <- readMVar cacheVar
-                        _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
-
-                        let totalWallNs = fromIntegral (endNs - startNs) :: Int64
-                        wait errWorker
-                        doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
-                        -- VIS-5: stop and erase the live frame before anything permanent
-                        stopLive renderThread
-                        TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
-                        -- compact (zen) ends with its one-line status; it has no summary block,
-                        -- and the live frame was just erased, so this line is the result
-                        when (viewMode == ViewZen) $
-                          if isNoOpBuild doneModel
-                            then reportNoOp caps hctx totalWallNs doneModel
-                            else TIO.putStrLn (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
-                        unless (viewMode == ViewZen) $
-                          if isNoOpBuild doneModel && not fullSummary
-                            then reportNoOp caps hctx totalWallNs doneModel
-                            else do
-                              summaryModel <- attachFailedStoreLogs doneModel
-                              TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                              reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
-                        exitWith code
+                        cabalWorker <- async (readCabalStdout humanH gated hOut viewMode)
+                        finalizeAndReport loader errWorker (wait cabalWorker) ph
                       (_, Nothing, mErr, ph) -> do
                         errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
                         loader <- startPlanLoader
-                        let onAbort = renderCancellation ph
-                        code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
-                          onAbort
-                          exitWith (ExitFailure 130)
-                        finalizePlan loader
-                        endNs <- getMonotonicTimeNSec
-
-                        stopIpcServer serverHandle
-                        finalModel <- readMVar modelVar
-                        finalCache <- readMVar cacheVar
-                        _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
-
-                        let totalWallNs = fromIntegral (endNs - startNs) :: Int64
-                        wait errWorker
-                        doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
-                        -- VIS-5: stop and erase the live frame before anything permanent
-                        stopLive renderThread
-                        TIO.putStr (formatOsc9Progress caps TaskbarClear 0)
-                        -- compact (zen) ends with its one-line status; it has no summary block,
-                        -- and the live frame was just erased, so this line is the result
-                        when (viewMode == ViewZen) $
-                          if isNoOpBuild doneModel
-                            then reportNoOp caps hctx totalWallNs doneModel
-                            else TIO.putStrLn (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
-                        unless (viewMode == ViewZen) $
-                          if isNoOpBuild doneModel && not fullSummary
-                            then reportNoOp caps hctx totalWallNs doneModel
-                            else do
-                              summaryModel <- attachFailedStoreLogs doneModel
-                              TIO.putStr (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                              reportComparison (tcGlyphSet caps) hctx totalWallNs doneModel
-                        exitWith code
+                        finalizeAndReport loader errWorker (pure ()) ph
 
 -- | Closes the build in the model and in the trace: a 'PayloadBuildDone'
 -- derived from Cabal's real exit code and the model's own module counts.
@@ -456,24 +488,26 @@ finishBuild logEvent modelVar code wallNs m = do
 
 -- | No-op build (B3): one line instead of the summary; the build is still
 -- stored as the comparison baseline.
-reportNoOp :: TerminalCaps -> HistoryCtx -> Int64 -> BuildModel -> IO ()
-reportNoOp caps hctx wallNs m = do
+reportNoOp :: Handle -> TerminalCaps -> HistoryCtx -> Int64 -> BuildModel -> IO ()
+reportNoOp humanH caps hctx wallNs m = do
   path <- defaultSummaryPath
   prev <- loadPreviousSummary path (hcProject hctx)
   let prevFailed = maybe False ((== "failed") . bsOutcome) prev
-  TIO.putStr (renderNoOpLine caps prevFailed m wallNs)
+  TIO.hPutStr humanH (renderNoOpLine caps prevFailed m wallNs)
+  hFlush humanH
   savePreviousSummary path (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m)
 
 -- | Prints the comparison with the previous comparable build of this project,
 -- then stores this build as the new baseline. Best-effort: never fails a build.
-reportComparison :: GlyphSet -> HistoryCtx -> Int64 -> BuildModel -> IO ()
-reportComparison glyphs hctx wallNs m = do
+reportComparison :: Handle -> GlyphSet -> HistoryCtx -> Int64 -> BuildModel -> IO ()
+reportComparison humanH glyphs hctx wallNs m = do
   path <- defaultSummaryPath
   let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m
   prev <- loadPreviousSummary path (hcProject hctx)
   case prev of
-    Just p  -> TIO.putStr (asciiFor glyphs (renderComparison (compareBuilds p cur)))
-    Nothing -> TIO.putStrLn "vs previous build: none recorded for this project yet"
+    Just p  -> TIO.hPutStr humanH (asciiFor glyphs (renderComparison (compareBuilds p cur)))
+    Nothing -> TIO.hPutStrLn humanH "vs previous build: none recorded for this project yet"
+  hFlush humanH
   savePreviousSummary path cur
 
 -- | Points @link@ at @target@. Untouched if already correct; otherwise a
@@ -652,21 +686,21 @@ discoverLocalUnitGraphs units = do
         else pure [mkEvent 2 (fromIntegral tNs) SrcGraph ValueReported (PayloadGraphKnown (puId u) mods edges)]
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
-readCabalStdout :: (Event -> IO ()) -> Handle -> ViewMode -> IO ()
-readCabalStdout handler hOut viewMode = do
+readCabalStdout :: Handle -> (Event -> IO ()) -> Handle -> ViewMode -> IO ()
+readCabalStdout humanH handler hOut viewMode = do
   eof <- hIsEOF hOut
   unless eof $ do
     line <- TIO.hGetLine hOut
     when (viewMode == ViewPlain) $ do
-      TIO.putStrLn line
-      hFlush stdout
+      TIO.hPutStrLn humanH line
+      hFlush humanH
     case parseCabalLifecycleLine line of
       Just payload -> do
         nowNs <- getMonotonicTimeNSec
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
         handler ev
       Nothing -> pure ()
-    readCabalStdout handler hOut viewMode
+    readCabalStdout humanH handler hOut viewMode
 
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =
@@ -678,8 +712,8 @@ lookupModule uid modName m =
                     _    -> Nothing
 
 -- | Event sink processing incoming wrapper messages over Unix domain socket.
-onIpcEvent :: HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
-onIpcEvent hctx modelVar cacheVar record explainHoles ev = do
+onIpcEvent :: Handle -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
+onIpcEvent humanH hctx modelVar cacheVar record explainHoles ev = do
   m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
   case eventPayload ev of
     PayloadModuleFinished uid modName ->
@@ -694,9 +728,9 @@ onIpcEvent hctx modelVar cacheVar record explainHoles ev = do
     PayloadDiagnostic _ diag | explainHoles -> do
       let fits = parseHoleFits (diagMessage diag <> diagHints diag)
       unless (null fits) $ do
-        TIO.putStrLn ("\n  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
-        mapM_ (\f -> TIO.putStrLn ("    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f)) fits
-        hFlush stdout
+        TIO.hPutStrLn humanH ("\n  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
+        mapM_ (\f -> TIO.hPutStrLn humanH ("    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f)) fits
+        hFlush humanH
     _ -> pure ()
   record ev
 

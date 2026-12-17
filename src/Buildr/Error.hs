@@ -85,6 +85,8 @@ data ConfigError
   -- ^ Raised when parsing a configuration file fails at the given path.
   | ConfigFileReadError !FilePath !Text
   -- ^ Raised when reading a configuration file fails due to an I/O error.
+  | ConfigDuplicateTraceSink !FilePath !FilePath
+  -- ^ Raised when @--record@ and @--json@ point to the same output sink.
   deriving (Eq, Show)
 
 -- | The canonical top-level error type partitioning failures by pipeline stage.
@@ -151,6 +153,9 @@ describeConfigError = \case
     "Failed to parse configuration file at " <> T.pack path <> ": " <> reason
   ConfigFileReadError path reason ->
     "Failed to read configuration file at " <> T.pack path <> ": " <> reason
+  ConfigDuplicateTraceSink pathA pathB ->
+    "Duplicate trace sink: --record (" <> T.pack pathA
+      <> ") and --json (" <> T.pack pathB <> ") resolve to the same path."
 
 -- | | The top-level error describer dispatching to stage-specific describers.
 -- Guarantees complete, informative error output without stringly typing.

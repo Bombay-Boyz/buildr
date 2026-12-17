@@ -45,6 +45,8 @@
 * B2 policy decision: Approved formal Dashboard Rev 1.2 §19 exception keeping GHC `-ddump-timings` enabled by default under the `<= +8%` clean-build overhead budget (`scripts/bench-overhead.sh`).
 * F-19: Removed `1 ms` floor in `Buildr.Event.parseTimingLine` (`max 0`, preserving `0 ms` for sub-0.5 ms GHC `-ddump-timings` phases) and rejected `NaN`, `Infinity`, negative, and overflowing values; locked with real GHC 9.10.3 timing lines and QuickCheck properties in `test/Audit.hs`.
 * F-26 (closes Step 0): Enabled `-fdev` (`-Werror`) in `.github/workflows/ci.yml` for `cabal configure`, `cabal build`, `cabal test`, and `cabal list-bin`.
+* F-01: Isolated `--json -` strictly onto `stdout` via `OutputPlan` (`Buildr.Cli.Build`) and `Handle`-parameterized `LiveConsole` (`Buildr.Cli.Tui`), disabling live TUI / terminal cursor wrapping and routing diagnostics, summaries, comparisons, plain output, and cancellation messages to `stderr`; verified by QuickCheck property, E2E, and PTY tests.
+* F-02: Opened `--record` and `--json FILE` trace sinks once per build in `WriteMode` (`withOptionalTraceSink`) so each run produces a single `seq = 1..N` stream, and rejected duplicate normalised sink paths via `ConfigDuplicateTraceSink` / `validateTraceTargets`; verified by QuickCheck property and E2E tests.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

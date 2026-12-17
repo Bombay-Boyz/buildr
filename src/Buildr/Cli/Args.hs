@@ -25,16 +25,19 @@ module Buildr.Cli.Args
   , CliInvocation (..)
   , isCabalQueryArg
   , parseJobSlots
+  , validateTraceTargets
   , partitionCliArgs
   , formatCliHelp
   , formatCliVersion
   , safeFirstLine
   ) where
 
+import Buildr.Error ( ConfigError(ConfigDuplicateTraceSink), describeConfigError )
 import Buildr.Event ( ErrorStyle(..) )
 import Buildr.Grammar ( ViewMode(..) )
 import Data.List ( isPrefixOf )
 import Data.Text ( Text )
+import System.FilePath ( normalise )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Text as T ( pack )
@@ -253,7 +256,9 @@ partitionCliArgs isPlugin args = case args of
     parseAsBuild rawTokens =
       case foldTokens rawTokens defaultCliBuildOpts of
         Left err   -> InvokeFailure err
-        Right opts -> InvokeCommand (CmdBuild opts)
+        Right opts -> case validateTraceTargets (cboRecordFile opts) (cboJsonSink opts) of
+          Left cfgErr -> InvokeFailure (describeConfigError cfgErr)
+          Right ()    -> InvokeCommand (CmdBuild opts)
 
     foldTokens [] opts = Right opts
     foldTokens ("--":passthrough) opts =
@@ -323,6 +328,12 @@ partitionCliArgs isPlugin args = case args of
       "classic"  -> Right ErrorClassic
       "friendly" -> Right ErrorFriendly
       other      -> Left ("Unknown error style: '" <> T.pack other <> "'. Expected one of: classic, friendly.")
+
+-- | Rejects identical @--record@ and @--json@ sink paths (audit F-02).
+validateTraceTargets :: Maybe FilePath -> Maybe FilePath -> Either ConfigError ()
+validateTraceTargets (Just a) (Just b)
+  | normalise a == normalise b = Left (ConfigDuplicateTraceSink a b)
+validateTraceTargets _ _ = Right ()
 
 -- | Formats detailed CLI help for standalone and Cabal external command modes.
 formatCliHelp :: Bool -> Maybe String -> String
