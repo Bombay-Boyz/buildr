@@ -35,7 +35,7 @@ jobs:
           cabal-version: "3.12.1.0"
 
       - name: Configure
-        run: cabal configure --enable-tests
+        run: cabal configure --enable-tests -fdev
 
       - uses: actions/cache@v4
         with:
@@ -43,11 +43,11 @@ jobs:
           key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project') }}
           restore-keys: ${{ runner.os }}-ghc-${{ matrix.ghc }}-
 
-      - name: Build (all components, -Werror from buildr.cabal)
-        run: cabal build all --enable-tests
+      - name: Build (all components, -Werror via -fdev)
+        run: cabal build all --enable-tests -fdev
 
       - name: Test suite (properties, audit regressions, benchmarks)
-        run: cabal test --test-show-details=direct
+        run: cabal test --test-show-details=direct -fdev
 
       - name: Type-check Windows branches against Win32 stubs
         if: runner.os == 'Linux'
@@ -59,7 +59,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          export PATH="$(dirname "$(cabal list-bin buildr)"):$(dirname "$(cabal list-bin buildr-ghc)"):$PATH"
+          export PATH="$(dirname "$(cabal list-bin -fdev buildr)"):$(dirname "$(cabal list-bin -fdev buildr-ghc)"):$PATH"
           work=$(mktemp -d)
           mkdir -p "$work/src"
           cat > "$work/demo.cabal" <<'CABAL'

@@ -44,6 +44,7 @@
 * F-29: Unified live render FPS cap at `15 fps` (`targetRenderFps`, `renderMinIntervalNs`, `renderMinIntervalMs`, `estimateCpuUsageAtTargetFps` in `Buildr.Caps`, shared by `Buildr.Cli.Tui.liveRenderLoop` and `Buildr.Benchmark`), verified by `test/Audit.hs`.
 * B2 policy decision: Approved formal Dashboard Rev 1.2 §19 exception keeping GHC `-ddump-timings` enabled by default under the `<= +8%` clean-build overhead budget (`scripts/bench-overhead.sh`).
 * F-19: Removed `1 ms` floor in `Buildr.Event.parseTimingLine` (`max 0`, preserving `0 ms` for sub-0.5 ms GHC `-ddump-timings` phases) and rejected `NaN`, `Infinity`, negative, and overflowing values; locked with real GHC 9.10.3 timing lines and QuickCheck properties in `test/Audit.hs`.
+* F-26 (closes Step 0): Enabled `-fdev` (`-Werror`) in `.github/workflows/ci.yml` for `cabal configure`, `cabal build`, `cabal test`, and `cabal list-bin`.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 
