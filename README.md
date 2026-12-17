@@ -79,26 +79,26 @@ Delete `buildr.toml` from projects and `~/.config/buildr/` if you created them.
 
 ## Troubleshooting
 
-| Symptom | Check |
-|---|---|
-| `buildr-ghc` not found | It must be next to `buildr` or on `PATH`; `buildr doctor` shows where it looked. |
+| Symptom                                      | Check                                                                                                                                           |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `buildr-ghc` not found                       | It must be next to `buildr` or on `PATH`; `buildr doctor` shows where it looked.                                                                |
 | Module rows never appear, only package lines | The shim is not being used: run `buildr doctor`; if you mixed `cabal build` and `buildr build`, the first run after a switch reconfigures once. |
-| Garbled live view | Report your terminal; meanwhile use `--view plain` (append-only, no cursor movement) or `--view compact`. |
-| Terminal left without a cursor after a crash | `printf '\033[?25h'` or `reset`. buildr restores it on normal exit, Ctrl+C and SIGTERM. |
-| Want to see exactly what GHC printed | It is printed unchanged above the live view; `--record trace.jsonl` keeps every event. |
+| Garbled live view                            | Report your terminal; meanwhile use `--view plain` (append-only, no cursor movement) or `--view compact`.                                       |
+| Terminal left without a cursor after a crash | `printf '\033[?25h'` or `reset`. buildr restores it on normal exit, Ctrl+C and SIGTERM.                                                         |
+| Want to see exactly what GHC printed         | It is printed unchanged above the live view; `--record trace.jsonl` keeps every event.                                                          |
 
 ## Compatibility
 
-| | Tested | Notes |
-|---|---|---|
-| GHC 9.10.1 | **yes** (Linux aarch64) | build, test suite, real builds through buildr |
-| GHC 9.12 | no | in the CI matrix; never run yet |
-| GHC < 9.10 | not supported | needs `-fdiagnostics-as-json` |
-| cabal-install 3.12.1 | **yes** | |
-| Linux | **yes** (aarch64) | x86_64 only through CI |
-| macOS | no | in the CI matrix; never run yet |
-| Windows | no | Named Pipe code type-checks against Win32 stubs only; see Platform support |
-| Terminals | xterm-compatible emulator (`pyte`) | iTerm2, Terminal.app, Ghostty, tmux untested |
+|                      | Tested                             | Notes                                                                      |
+| -------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
+| GHC 9.10.1 / 9.10.3 | **yes** (Linux aarch64, macOS arm64) | build, test suite (`-fdev`), real builds through buildr |
+| GHC 9.12             | no                                 | in the CI matrix; never run yet                                            |
+| GHC < 9.10           | not supported                      | needs `-fdiagnostics-as-json`                                              |
+| cabal-install 3.12.1 / 3.16.1.0 | **yes**                   | tested on Linux aarch64 (`3.12.1`) and macOS arm64 (`3.16.1.0`)            |
+| Linux                | **yes** (aarch64)                  | x86_64 only through CI                                                     |
+| macOS                | **yes** (local arm64)              | local build, `cabal test -fdev`, PTY `buildr build` pass; CI `macos-latest` not yet run |
+| Windows              | no                                 | Named Pipe code type-checks against Win32 stubs only; see Platform support |
+| Terminals            | xterm-compatible emulator (`pyte`) | iTerm2, Terminal.app, Ghostty, tmux untested                               |
 
 ## Invocations
 
@@ -230,7 +230,7 @@ The test suite runs these on every `cabal test`. Figures below are one run on th
 | **B1** Diagnostic pipeline latency | `applyEvent` + `formatDiagnostic` + `renderZenView`, fully forced, in-process. Excludes GHC, IPC and the terminal. | p95 < 50 ms | p95 ≈ 0.01 ms |
 | **B2** IPC event cost | One wrapper→server round trip per event over a real Unix socket (connect, send, decode, callback), 1,000 events | mean < 1 ms | mean ≈ 0.06 ms |
 | **B4** Transparency | Real `ghc` invocations with and without buildr's flags | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
-| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × the 20 fps cap) | derived < 3 % | worst view (graph) p50 ≈ 0.49 ms ≈ 1 % derived |
+| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × the 15 fps cap) | derived < 3 % | Linux 2026-11-30: 0.49 ms; macOS 2026-12-17: 0.922 ms/frame (≈ 1.38 % derived at 15 fps) |
 
 ### Build overhead (real cabal builds, `scripts/bench-overhead.sh`)
 
@@ -255,7 +255,7 @@ A build where nothing needed compiling prints one line — `buildr: up to date �
 In a terminal without UTF-8 (`LANG=C`), buildr's output is pure ASCII: separators, arrows, box borders and bars are replaced one-for-one (`·`→`.`, `→`→`>`, `┌─│`→`+-|`), so lines keep their width.
 
 
-The graph view always fits the window: modules that are compiling, failed or blocked stay at the top, the three most recently finished follow, and everything else folds into one line (`▸ 18 done · 6 waiting`). A `Bottleneck:` line names the compiling module the most unfinished modules wait on and how long it has been compiling. GHC and cabal messages are printed above the live frame, never under it, and the frame is erased when the build ends so the scrollback holds only diagnostics and the summary. Redraw rate is 12.5 fps.
+The graph view always fits the window: modules that are compiling, failed or blocked stay at the top, the three most recently finished follow, and everything else folds into one line (`▸ 18 done · 6 waiting`). A `Bottleneck:` line names the compiling module the most unfinished modules wait on and how long it has been compiling. GHC and cabal messages are printed above the live frame, never under it, and the frame is erased when the build ends so the scrollback holds only diagnostics and the summary. Redraw rate is capped at 15 fps.
 
 ### Responsiveness, resizing and memory (2026-11-30, Linux aarch64)
 
@@ -265,7 +265,7 @@ The graph view always fits the window: modules that are compiling, failed or blo
 | Resize mid-build (30×120 → 18×70 → 30×120) | 0 frames taller than the window, 0 live-frame remnants left | `scripts/test-resize.py buildr build` (needs `pyte`) |
 | Peak live heap | 40 modules / 1,445 events: 0.6 MiB; 200 modules / 3,625 events: 2.6 MiB (process total 30–35 MiB) | `buildr +RTS -t --machine-readable -RTS build` |
 
-The live view redraws when something changes, at most 20 times a second (indicatif's default rate); a module that starts and finishes within one 50 ms frame shows up in the recently-finished rows instead. Terminals that re-wrap old lines when the window narrows (iTerm2, Terminal.app, Ghostty) are not covered by the resize test, which emulates a non-reflowing terminal.
+The live view redraws when something changes, capped at 15 times a second (~66.7 ms minimum interval via `Buildr.Caps.renderMinIntervalNs`); a module that starts and finishes within one frame shows up in the recently-finished rows instead. Terminals that re-wrap old lines when the window narrows (iTerm2, Terminal.app, Ghostty) are not covered by the resize test, which emulates a non-reflowing terminal.
 
 ### Against other displays
 

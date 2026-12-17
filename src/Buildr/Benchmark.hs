@@ -36,6 +36,7 @@ module Buildr.Benchmark
   , throttleMinIntervalMs
   ) where
 
+import Buildr.Caps ( estimateCpuUsageAtTargetFps, renderMinIntervalMs )
 import Buildr.Utf8 (writeUtf8File)
 import Buildr.Event
   ( DiagnosticPayload (..)
@@ -95,9 +96,9 @@ data BenchmarkOutcome = BenchmarkOutcome
 instance Aeson.ToJSON BenchmarkOutcome
 instance Aeson.FromJSON BenchmarkOutcome
 
--- | Minimum milliseconds interval between frames at 15 fps limit (1000 / 15 = 66.666... ms).
+-- | Minimum milliseconds interval between frames at 'targetRenderFps' (1000 / 15 = 66.666... ms).
 throttleMinIntervalMs :: Double
-throttleMinIntervalMs = 1000.0 / 15.0
+throttleMinIntervalMs = renderMinIntervalMs
 
 -- | Total percentile calculation on a non-empty list of Doubles.
 calculatePercentile :: Double -> [Double] -> Maybe Double
@@ -122,10 +123,10 @@ computeBuildOverheadPct overheadNs baselineNs
   | baselineNs <= 0 = 0.0
   | otherwise = (fromIntegral overheadNs / fromIntegral baselineNs) * 100.0
 
--- | Estimates single CPU core percentage consumed at 15 fps given average frame time in ms.
+-- | Estimates single CPU core percentage consumed at 'targetRenderFps' given average frame time in ms.
 -- 15 frames/sec * frameMs / 1000 ms = fraction of 1 core * 100%.
 estimateCpuUsageAt15Fps :: Double -> Double
-estimateCpuUsageAt15Fps frameMs = (15.0 * frameMs / 1000.0) * 100.0
+estimateCpuUsageAt15Fps = estimateCpuUsageAtTargetFps
 
 -- | Forces a strict 'Text' completely and returns its length.
 forceText :: Text -> IO Int

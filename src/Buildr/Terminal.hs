@@ -22,6 +22,10 @@ module Buildr.Terminal
   , getTerminalDimensions
   , effectiveViewMode
   , calculateDynamicBarWidth
+  , targetRenderFps
+  , renderMinIntervalNs
+  , renderMinIntervalMs
+  , estimateCpuUsageAtTargetFps
   , truncateToCols
   , visibleWidth
   , charCellWidth
@@ -54,6 +58,10 @@ import Buildr.Caps
       defaultDimensions,
       effectiveViewMode,
       calculateDynamicBarWidth,
+      targetRenderFps,
+      renderMinIntervalNs,
+      renderMinIntervalMs,
+      estimateCpuUsageAtTargetFps,
       defaultCaps,
       pureDetectColorDepth,
       pureDetectCaps,

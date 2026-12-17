@@ -325,8 +325,8 @@ runGhcStdoutTests = do
         , ("[3 of 9] Compiling Data.Foo.Bar ( src/Data/Foo/Bar.hs, d/Bar.o ) [Source file changed]"
           , GhcCompiling 3 9 "Data.Foo.Bar" "src/Data/Foo/Bar.hs" "d/Bar.o" (Just "Source file changed"))
         , ("Renamer/typechecker [Data.Foo]: alloc=15728640 time=12.6", GhcTiming (Just "Data.Foo") "Renamer/typechecker" 13 15728640)
-        , ("WriteIface [dist/A.hi]: alloc=1152016 time=0.116", GhcTiming (Just "dist/A.hi") "WriteIface" 1 1152016)
-        , ("systool:as: alloc=100240 time=0.122", GhcTiming Nothing "systool:as" 1 100240)
+        , ("WriteIface [dist/A.hi]: alloc=1152016 time=0.116", GhcTiming (Just "dist/A.hi") "WriteIface" 0 1152016)
+        , ("systool:as: alloc=100240 time=0.122", GhcTiming Nothing "systool:as" 0 100240)
         , ("*** Parser [A]:", GhcDumpNoise)
         , ("*** RenaParser [A]: alloc=84776 time=0.095", GhcDumpNoise)   -- -j interleaving
         , ("Linking dist/build/app/app ...", GhcOther)
@@ -1055,6 +1055,58 @@ runNullDataTest = do
   unless ok (putStrLn ("  null data: " <> show (st "Never.Started", st "A")))
   pure ok
 
+-- | F-29: Live render FPS cap is unified at 15 fps in Buildr.Caps and shared
+-- across Buildr.Benchmark and Buildr.Cli.Tui.liveRenderLoop.
+runFpsCapTests :: IO Bool
+runFpsCapTests = do
+  tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
+  let pureOk = targetRenderFps == 15
+            && renderMinIntervalNs == (1_000_000_000 `div` 15)
+            && throttleMinIntervalMs == renderMinIntervalMs
+      usesShared = "minGapNs = renderMinIntervalNs" `T.isInfixOf` tuiSrc
+                && not ("50000000" `T.isInfixOf` tuiSrc)
+                && not ("50_000_000" `T.isInfixOf` tuiSrc)
+      ok = pureOk && usesShared
+  unless ok $
+    putStrLn ("  F-29 fps cap mismatch: pureOk=" <> show pureOk <> " usesShared=" <> show usesShared)
+  pure ok
+
+prop_estimateCpuMatchesTargetFps :: NonNegative Double -> Property
+prop_estimateCpuMatchesTargetFps (NonNegative frameMs) =
+  estimateCpuUsageAt15Fps frameMs === estimateCpuUsageAtTargetFps frameMs
+
+-- | F-19: parseTimingLine locks real GHC 9.10.3 -ddump-timings lines (ms units),
+-- preserves 0 ms for sub-0.5 ms phases, and rejects non-finite/negative values.
+runTimingLineTests :: IO Bool
+runTimingLineTests = do
+  let cases =
+        [ parseTimingLine "Parser [T]: alloc=92232 time=0.105"
+            == Just ("Parser", 0, 92232)
+        , parseTimingLine "Renamer/typechecker [T]: alloc=13577736 time=12.595"
+            == Just ("Renamer/typechecker", 13, 13577736)
+        , parseTimingLine "CodeGen [T]: alloc=965736 time=0.503"
+            == Just ("CodeGen", 1, 965736)
+        , parseTimingLine "Parser [T]: alloc=92232 time=NaN" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=Infinity" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=-Infinity" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=-0.2" == Nothing
+        , parseTimingLine "Parser [T]: alloc=-1 time=0.2" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=1e30" == Nothing
+        ]
+      ok = and cases
+  unless ok (putStrLn ("  F-19 parseTimingLine cases failed: " <> show cases))
+  pure ok
+
+prop_parseTimingLineNoFloor :: Property
+prop_parseTimingLineNoFloor = forAll (choose (0.0 :: Double, 0.49)) $ \t ->
+  let line = "Parser [M]: alloc=100 time=" <> T.pack (show t)
+  in parseTimingLine line === Just ("Parser", 0, 100)
+
+prop_parseTimingLineRejectsNegative :: Positive Double -> Property
+prop_parseTimingLineRejectsNegative (Positive t) =
+  let line = "Parser [M]: alloc=100 time=-" <> T.pack (show t)
+  in parseTimingLine line === Nothing
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1086,6 +1138,11 @@ runAuditTests = do
   rau <- runAsciiUnitTests
   rno <- runNoOpTests
   rnd <- runNullDataTest
+  rfp <- runFpsCapTests
+  qfp <- isSuccess <$> quickCheckResult (withNumTests 200 prop_estimateCpuMatchesTargetFps)
+  rtm <- runTimingLineTests
+  qtm1 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_parseTimingLineNoFloor)
+  qtm2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_parseTimingLineRejectsNegative)
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1097,6 +1154,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

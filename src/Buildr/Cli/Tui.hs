@@ -28,6 +28,7 @@ module Buildr.Cli.Tui
 import Buildr.Caps
     ( effectiveViewMode,
       formatOsc9Progress,
+      renderMinIntervalNs,
       TaskbarState(TaskbarNormal, TaskbarError),
       TerminalCaps(tcGlyphSet),
       TerminalDimensions(tdRows, tdCols) )
@@ -279,7 +280,7 @@ consoleClear (LiveConsole v _) = modifyMVar_ v $ \n -> do
   pure 0
 
 -- | Event-driven live frame (Rule 5, pending C1): a frame is drawn as soon
--- as something changes, but never more than 20 times a second; with no
+-- as something changes, but never more than 15 times a second; with no
 -- events it still refreshes every 250 ms so elapsed times keep moving.
 -- Measured before: fixed 80 ms tick, p95 57 ms event-to-screen, and modules
 -- that finished within one tick never appeared at all.
@@ -290,7 +291,7 @@ liveRenderLoop (LiveConsole linesVar dirty) usual caps theme modelVar tuiVar = d
   _ <- timeout 250000 (takeMVar dirty)
   now <- getMonotonicTimeNSec
   lastT <- readIORef lastRef
-  let minGapNs = 50000000 :: Word64          -- 20 fps cap (indicatif's default draw rate)
+  let minGapNs = renderMinIntervalNs
       waitNs = if now - lastT < minGapNs then minGapNs - (now - lastT) else 0
   when (waitNs > 0) (threadDelay (fromIntegral (waitNs `div` 1000)))
   getMonotonicTimeNSec >>= writeIORef lastRef

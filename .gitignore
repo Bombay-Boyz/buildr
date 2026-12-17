@@ -9,6 +9,9 @@ dist-newstyle/
 *.swp
 *~
 cabal.project.local*
-# Project documentation - local drafts
+# Project documentation - local drafts / internal AI docs
 buildr-vision-v1.0.docx
 pending.md
+AI-README.md
+haskell-engineering-standard.md
+ai/*.md

@@ -41,6 +41,9 @@
 * Multi-package projects: buildr found module sources only under the project root, so no module graph existed for any multi-package project; it now uses each package's directory from `plan.json` and the component's `hs-source-dirs` from its `.cabal` file. A failing package now stops the packages that depend on it (their modules "not reached"), and the summary says how many modules in how many packages an error blocks.
 * Locale: under `LANG=C` buildr crashed on its first non-ASCII glyph and failed to read UTF-8 config, sources and logs. Output now transliterates when the locale cannot encode a character, input from GHC/cabal round-trips, and files are read as UTF-8 (`Buildr.Utf8`). CI checks it.
 * Diagnostics without a location (GHC sends some) were shown at an invented `<unknown>:1:1`; now `(no source location)`, CI annotations omit `file=`, editors skip them.
+* F-29: Unified live render FPS cap at `15 fps` (`targetRenderFps`, `renderMinIntervalNs`, `renderMinIntervalMs`, `estimateCpuUsageAtTargetFps` in `Buildr.Caps`, shared by `Buildr.Cli.Tui.liveRenderLoop` and `Buildr.Benchmark`), verified by `test/Audit.hs`.
+* B2 policy decision: Approved formal Dashboard Rev 1.2 §19 exception keeping GHC `-ddump-timings` enabled by default under the `<= +8%` clean-build overhead budget (`scripts/bench-overhead.sh`).
+* F-19: Removed `1 ms` floor in `Buildr.Event.parseTimingLine` (`max 0`, preserving `0 ms` for sub-0.5 ms GHC `-ddump-timings` phases) and rejected `NaN`, `Infinity`, negative, and overflowing values; locked with real GHC 9.10.3 timing lines and QuickCheck properties in `test/Audit.hs`.
 
 ## 0.1.0.0 -- YYYY-mm-dd
 

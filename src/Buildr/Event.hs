@@ -55,6 +55,7 @@ module Buildr.Event
   ) where
 
 import Control.Applicative ((<|>))
+import Control.Monad (guard)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=), object, withObject, encode, decodeStrict)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
@@ -481,25 +482,34 @@ encodeEventLine ev = BSL.toStrict (encode ev) <> "\n"
 decodeEventLine :: BS.ByteString -> Maybe Event
 decodeEventLine = decodeStrict
 
--- | Purely parses a GHC -ddump-timings line into (phaseName, ms, allocBytes) (§22 G4).
+parseFiniteNonNegMs :: Text -> Maybe Double
+parseFiniteNonNegMs txt = do
+  d <- readMaybe (T.unpack txt)
+  if isNaN d || isInfinite d || d < 0.0 || d > 9.0e18
+    then Nothing
+    else Just d
+
+-- | Purely parses a GHC @-ddump-timings@ line into @(phaseName, ms, allocBytes)@ (§22 G4).
+-- GHC reports @time=@ in milliseconds; sub-0.5 ms phases round to @0 ms@ honestly
+-- (never clamped to 1 ms), and non-finite or negative values are rejected.
 parseTimingLine :: Text -> Maybe (Text, Int64, Int64)
-parseTimingLine line =
-  let ws = T.words line
-      findPref pref = case filter (T.isPrefixOf pref) ws of
-        (w:_) -> Just (T.drop (T.length pref) w)
-        []    -> Nothing
-  in case (findPref "alloc=", findPref "time=") of
-       (Just allocTxt, Just timeTxt) ->
-         case (readMaybe (T.unpack allocTxt) :: Maybe Int64, readMaybe (T.unpack timeTxt) :: Maybe Double) of
-           (Just alloc, Just timeD) ->
-             let phaseWords = takeWhile (\w -> not (T.isPrefixOf "alloc=" w)) ws
-                 rawPhase = T.unwords phaseWords
-                 cleanPhase = T.dropWhileEnd (== ':') (fst (T.breakOn " (" (T.takeWhile (/= '[') rawPhase)))
-                 phaseName = if T.null (T.strip cleanPhase) then "phase" else T.strip cleanPhase
-                 timeMs = max 1 (round timeD :: Int64)
-             in Just (phaseName, timeMs, alloc)
-           _ -> Nothing
-       _ -> Nothing
+parseTimingLine line = do
+  allocTxt <- findPref "alloc="
+  timeTxt  <- findPref "time="
+  alloc    <- readMaybe (T.unpack allocTxt) :: Maybe Int64
+  timeMsD  <- parseFiniteNonNegMs timeTxt
+  guard (alloc >= 0)
+  let phaseWords = takeWhile (\w -> not (T.isPrefixOf "alloc=" w)) ws
+      rawPhase   = T.unwords phaseWords
+      cleanPhase = T.dropWhileEnd (== ':') (fst (T.breakOn " (" (T.takeWhile (/= '[') rawPhase)))
+      phaseName  = if T.null (T.strip cleanPhase) then "phase" else T.strip cleanPhase
+      timeMs     = max 0 (round timeMsD :: Int64)
+  pure (phaseName, timeMs, alloc)
+  where
+    ws = T.words line
+    findPref pref = case filter (T.isPrefixOf pref) ws of
+      (w:_) -> Just (T.drop (T.length pref) w)
+      []    -> Nothing
 
 -- | Classification of one line of GHC @--make@ stdout as seen by the wrapper.
 data GhcStdoutLine

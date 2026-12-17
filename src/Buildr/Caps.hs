@@ -16,6 +16,10 @@ module Buildr.Caps
   , defaultDimensions
   , effectiveViewMode
   , calculateDynamicBarWidth
+  , targetRenderFps
+  , renderMinIntervalNs
+  , renderMinIntervalMs
+  , estimateCpuUsageAtTargetFps
   , TerminalCaps (..)
   , defaultCaps
   , pureDetectColorDepth
@@ -46,6 +50,7 @@ import Data.Char ( isDigit )
 import Data.List ( isInfixOf )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
+import Data.Word ( Word64 )
 import Text.Read ( readMaybe )
 import qualified Data.Text as T ( pack, unlines )
 
@@ -74,6 +79,23 @@ calculateDynamicBarWidth cols
   | cols < 100 = 10
   | cols < 140 = 12
   | otherwise  = 16
+
+-- | Canonical live render frame cap (15 fps per Dashboard Rev 1.2 §14/§19).
+targetRenderFps :: Int
+targetRenderFps = 15
+
+-- | Minimum nanoseconds between live frame repaints at 'targetRenderFps'.
+renderMinIntervalNs :: Word64
+renderMinIntervalNs = 1_000_000_000 `div` fromIntegral targetRenderFps
+
+-- | Minimum milliseconds between live frame repaints at 'targetRenderFps'.
+renderMinIntervalMs :: Double
+renderMinIntervalMs = 1000.0 / fromIntegral targetRenderFps
+
+-- | Derived single-core CPU percentage consumed at 'targetRenderFps' given frame duration in ms.
+estimateCpuUsageAtTargetFps :: Double -> Double
+estimateCpuUsageAtTargetFps frameMs =
+  (fromIntegral targetRenderFps * frameMs / 1000.0) * 100.0
 
 -- | Terminal emulator feature support matrix detected from environment and TERM capabilities.
 data TerminalCaps = TerminalCaps

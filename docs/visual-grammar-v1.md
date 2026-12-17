@@ -57,7 +57,7 @@ Progress bars are slim and scale with terminal width: **6 cells** below 60 colum
 ### 4.2 Error Formatting & Scrollback Cleanliness
 1. GHC and cabal output (including errors) is printed **above** the live frame, permanently; the frame is redrawn below it.
 2. Live frames are rewritten in place: return to the frame's first row, rewrite each line clearing to end of line (`\ESC[K`), clear the rest of the screen (`\ESC[J`), inside synchronized output (`\ESC[?2026h` … `\ESC[?2026l`). Every line is cut to the terminal's width in cells (East Asian Wide and emoji = 2, combining marks = 0), so no line wraps.
-3. Redraws happen when something changes, at most 20 per second, plus a 250 ms refresh when idle.
+3. Redraws happen when something changes, at most 15 per second, plus a 250 ms refresh when idle.
 4. When the build ends the live frame is erased; the scrollback keeps only the diagnostics and the summary block.
 
 ### 4.3 Standard Views
