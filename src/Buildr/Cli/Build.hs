@@ -13,9 +13,12 @@
 module Buildr.Cli.Build
   ( OutputPlan (..)
   , makeOutputPlan
+  , BuildRunResult (..)
+  , runBuildResultToExitCode
   , runBuild
   , reportIpcStats
   , reportIpcStopReport
+  , reportIpcStopReportWith
   , attachFailedStoreLogs
   , discoverLocalUnitGraphs
   , readCabalStdout
@@ -48,7 +51,11 @@ import Buildr.Cli.Tui
       consolePrintAbove,
       consoleClear,
       liveRenderLoop )
-import Buildr.Cli.Watch ( scanSourceModTimes, hasFileChanges )
+import Buildr.Cli.Watch
+    ( WatchBuildResult (..)
+    , defaultWatcherConfig
+    , runWatchLoop
+    , scanSourceSnapshot )
 import Buildr.Compare
     ( compareBuilds,
       defaultSummaryPath,
@@ -58,13 +65,15 @@ import Buildr.Compare
       summarizeBuild,
       BuildSummary(bsOutcome) )
 import Buildr.Error
-    ( describeConfigError, describeError, BuildrError(BuildrIpcError) )
+    ( BuildrError (BuildrConfigError, BuildrIpcError)
+    , describeConfigError
+    , describeError )
 import Buildr.Event
     ( encodeEventLine,
       mkEvent,
       parseCabalLifecycleLine,
       BuildCounts(BuildCounts),
-      BuildOutcome(BuildFailed, BuildSuccess),
+      BuildOutcome(BuildCancelled, BuildFailed, BuildSuccess),
       DiagnosticPayload(diagSpan, diagMessage, diagHints),
       ErrorStyle(ErrorClassic, ErrorFriendly),
       Event(eventTimestamp, eventPayload, eventSeq),
@@ -85,10 +94,12 @@ import Buildr.Hinsight
 import Buildr.History
     ( computeUsualTime,
       defaultHistoryPath,
+      emptyHistoryCache,
       insertTiming,
       loadHistoryCache,
+      mergeHistoryCaches,
       pruneHistory,
-      saveHistoryCache,
+      updateHistoryCache,
       HistoryCache,
       HistoryKey(HistoryKey, hkProjectPath, hkGhcVersion, hkCabalVersion,
                  hkOptLevel, hkUnitId, hkModule) )
@@ -119,8 +130,8 @@ import Buildr.Plan
       loadLocalPackageDirs,
       parseHsSourceDirs )
 import Buildr.Signal
-    ( formatCancellationSummary,
-      forwardAbortSignals,
+    ( forwardAbortSignals,
+      markModelCancelled,
       withProcessGroupSignals,
       withTerminalRestored,
       withWindowResizeHandler )
@@ -142,12 +153,13 @@ import Control.Concurrent.MVar
 import Control.Exception
     ( SomeException, IOException, bracket, handle, try, catch )
 import Control.Monad ( when, forM_, filterM, foldM, unless )
-import Data.IORef ( atomicModifyIORef', newIORef )
+import Data.IORef ( atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Data.Int ( Int64 )
 import Data.Maybe ( fromMaybe, isJust )
 import Data.Text ( Text )
 import Data.Time ( UTCTime )
 import GHC.Clock ( getMonotonicTimeNSec )
+import System.Timeout ( timeout )
 import System.Directory
     ( canonicalizePath,
       createDirectoryIfMissing,
@@ -161,7 +173,7 @@ import System.Directory
       removeDirectoryRecursive,
       renamePath )
 import System.Environment ( getEnvironment )
-import System.Exit ( ExitCode(..), exitFailure, exitWith )
+import System.Exit ( ExitCode(..), exitWith )
 import System.FilePath
     ( takeDirectory, (</>), takeExtension, takeFileName )
 import System.IO
@@ -190,7 +202,7 @@ import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Text as T
-    ( drop, isPrefixOf, lines, pack, unpack )
+    ( drop, isInfixOf, isPrefixOf, lines, pack, toLower, unpack )
 import qualified Data.Text.IO as TIO ( hGetLine, hPutStr, hPutStrLn )
 
 -- | Output routing plan computed once per build invocation (audit F-01).
@@ -228,15 +240,35 @@ withOptionalTraceSink _ (Just path) action = do
     hSetBuffering h LineBuffering
     action (Just h)
 
+-- | Typed outcome of a single build invocation (audit F-05).
+-- Callers translate this to process exit codes at the CLI boundary so
+-- library/watch orchestration never calls 'exitWith' directly.
+data BuildRunResult
+  = BuildCompleted !ExitCode
+  | BuildRunCancelled
+  | BuildInfrastructureFailure !BuildrError
+  deriving (Eq, Show)
+
+-- | Maps a 'BuildRunResult' to a process 'ExitCode' at the CLI boundary.
+runBuildResultToExitCode :: BuildRunResult -> ExitCode
+runBuildResultToExitCode = \case
+  BuildCompleted ec -> ec
+  BuildRunCancelled -> ExitFailure 130
+  BuildInfrastructureFailure (BuildrConfigError _) -> ExitFailure 2
+  BuildInfrastructureFailure _ -> ExitFailure 1
+
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
-runBuild :: BuildOpts -> IO ()
-runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
+runBuild :: BuildOpts -> IO BuildRunResult
+runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) =
   case validateTraceTargets recordFile jsonSink of
     Left cfgErr -> do
       TIO.hPutStrLn stderr (describeConfigError cfgErr)
       hFlush stderr
-      exitWith (ExitFailure 2)
-    Right () -> pure ()
+      pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
+    Right () -> runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary)
+
+runBuildValidated :: BuildOpts -> IO BuildRunResult
+runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
   startNs <- getMonotonicTimeNSec
   outTty <- hIsTerminalDevice stdout
   let outPlan = makeOutputPlan jsonSink viewMode outTty
@@ -287,212 +319,246 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
 
           modelVar <- newMVar m1
 
-          -- Setup persistent history
+          -- Setup persistent history: keep read baseline for estimates and a
+          -- separate delta cache so concurrent builds merge without clobbering.
           histPath <- defaultHistoryPath
           initialCache <- loadHistoryCache histPath
-          cacheVar <- newMVar initialCache
+          cacheVar <- newMVar emptyHistoryCache
 
           -- 2. Setup IPC socket and wrapper directory in a private, per-session
           --    runtime directory (audit R-11): no fixed shared /tmp path, so
           --    concurrent sessions cannot collide or hijack each other's socket.
-          sessDir <- createPrivateSessionDir >>= \case
-            Left ipcErr -> TIO.hPutStrLn humanH (describeError (BuildrIpcError ipcErr)) >> hFlush humanH >> exitFailure
-            Right d     -> pure d
-          hctx <- detectHistoryCtx cabalArgs
-          -- spec §3.1: every stream opens with BuildStarted (real versions)
-          startedNs <- getMonotonicTimeNSec
-          logEvent (mkEvent 0 (fromIntegral startedNs) SrcBuildr ValueObserved
-                      (PayloadBuildStarted (T.pack buildrVersionString) (hcCabalVersion hctx) (hcGhcVersion hctx)
-                         (hcOptLevel hctx) (map T.pack ([ "--keep-going" | keepGoing ] <> targets <> cabalArgs))))
-          when (isJust upfront) (logEvent planEvent)
-          mapM_ logEvent graphEvents
-          -- The socket is per session; the ghc shim is per user and stable.
-          -- Cabal records the -w path in its configuration, so a fresh path on
-          -- every run made it reconfigure every local package every time.
-          let sockPath = sessionEndpoint sessDir   -- socket path, or pipe name on Windows
-              wrapBinDir = takeDirectory sessDir </> "bin"
-          reportedIpcRef <- newIORef False
-          let reportIpcOnce rep = do
-                already <- atomicModifyIORef' reportedIpcRef (\b -> (True, b))
-                unless already (reportIpcStopReport rep)
-              cleanupServer res = do
-                case res of
-                  Right h -> stopIpcServerReport h >>= reportIpcOnce
-                  Left _  -> pure ()
-                handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive sessDir)
-          createDirectoryIfMissing True wrapBinDir
-
-          -- Locate buildr-ghc with canonical absolute path
-          absWrapperPath <- resolveCompanionBinary "buildr-ghc"
-
-          let ghcLink = wrapBinDir </> "ghc"
-          ensureSymlink absWrapperPath ghcLink
-
-          -- Also link real ghc-pkg if available
-          mGhcPkgPath <- findExecutable "ghc-pkg"
-          case mGhcPkgPath of
-            Just pkgPath -> do
-              absPkgPath <- canonicalizePath pkgPath
-              ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
-            Nothing -> pure ()
-
-          console <- newLiveConsole humanH
-          -- typical (median) time per module from this project's history, same toolchain
-          let usualTime uid mn = computeUsualTime
-                (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx))
-                initialCache
-          let handler ev = onIpcEvent humanH hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
-          gate <- newPlanGate (isJust upfront)
-          let gated = gatedEvent gate handler
-              openWith us = openPlanGate gate handler $ do
-                planNow <- getMonotonicTimeNSec
-                let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
-                ges <- discoverLocalUnitGraphs us
-                forM_ (pe : ges) $ \e -> modifyMVar_ modelVar (pure . (`applyEvent` e)) >> logEvent e
-              startPlanLoader = if isJust upfront then pure Nothing
-                                else Just <$> async (deferredPlanLoader planBefore openWith)
-              finalizePlan mLoader = do
-                mapM_ cancel mLoader
-                stillClosed <- planGateClosed gate
-                when stillClosed $ do
-                  r <- loadPlanJson defaultPlanPath
-                  openWith (either (const []) id r)
-          bracket (startIpcServer sockPath gated) cleanupServer $ \case
+          eSessDir <- createPrivateSessionDir
+          case eSessDir of
             Left ipcErr -> do
               TIO.hPutStrLn humanH (describeError (BuildrIpcError ipcErr))
               hFlush humanH
-              exitFailure
-            Right serverHandle -> do
-              isTty <- hIsTerminalDevice stdin
-              initDims <- getTerminalDimensions
-              caps <- detectTerminalCaps
-              tuiVar <- newMVar (defaultTuiState initDims viewMode)
+              pure (BuildInfrastructureFailure (BuildrIpcError ipcErr))
+            Right sessDir -> do
+              hctx <- detectHistoryCtx cabalArgs
+              -- spec §3.1: every stream opens with BuildStarted (real versions)
+              startedNs <- getMonotonicTimeNSec
+              logEvent (mkEvent 0 (fromIntegral startedNs) SrcBuildr ValueObserved
+                          (PayloadBuildStarted (T.pack buildrVersionString) (hcCabalVersion hctx) (hcGhcVersion hctx)
+                             (hcOptLevel hctx) (map T.pack ([ "--keep-going" | keepGoing ] <> targets <> cabalArgs))))
+              when (isJust upfront) (logEvent planEvent)
+              mapM_ logEvent graphEvents
+              -- The socket is per session; the ghc shim is per user and stable.
+              -- Cabal records the -w path in its configuration, so a fresh path on
+              -- every run made it reconfigure every local package every time.
+              let sockPath = sessionEndpoint sessDir   -- socket path, or pipe name on Windows
+                  wrapBinDir = takeDirectory sessDir </> "bin"
+              reportedIpcRef <- newIORef False
+              let reportIpcOnce wasCancelled rep = do
+                    already <- atomicModifyIORef' reportedIpcRef (\b -> (True, b))
+                    unless already (reportIpcStopReportWith wasCancelled rep)
+                  cleanupServer res = do
+                    case res of
+                      Right h -> stopIpcServerReport h >>= reportIpcOnce False
+                      Left _  -> pure ()
+                    handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive sessDir)
+              createDirectoryIfMissing True wrapBinDir
 
-              let live = opLiveTui outPlan
-                  -- setupTerminal/restoreTerminal emit cursor sequences to stdout if stdout
-                  -- is a TTY, so only enable terminal raw/cursor wrapping when live TUI is active.
-                  withTermRestoredIfLive action =
-                    if live
-                      then withTerminalRestored isTty action
-                      else action
-                  withResizeIfLive onResize action =
-                    if live
-                      then withWindowResizeHandler onResize action
-                      else action
+              -- Locate buildr-ghc with canonical absolute path
+              absWrapperPath <- resolveCompanionBinary "buildr-ghc"
 
-              -- Guarantee terminal restoration under all exit paths (§20)
-              withTermRestoredIfLive $
-                withResizeIfLive (do
-                  d <- getTerminalDimensions
-                  modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $ do
-                  -- 3. Run live display loop in background
-                  -- Live in-place frames only on a real terminal, not in plain view,
-                  -- and never when --json - owns stdout.
-                  let stopLive mt = mapM_ (\t -> killThread t >> consoleClear console) mt
-                  bracket (if live
-                             then Just <$> forkIO (liveRenderLoop console usualTime caps resolvedTheme modelVar tuiVar)
-                             else pure Nothing)
-                          stopLive $ \renderThread ->
-                    -- 3b. Interactive keyboard input loop if attached to a live terminal (§12.6, §14, §15)
-                    bracket (if isTty && live
-                               then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)
-                               else pure Nothing)
-                            (\mIn -> case mIn of Just inTid -> killThread inTid; Nothing -> pure ()) $ \_ -> do
+              let ghcLink = wrapBinDir </> "ghc"
+              ensureSymlink absWrapperPath ghcLink
 
-                    -- 4. Invoke cabal build passing wrapper and BUILDR_SOCKET
-                    curEnv <- getEnvironment
-                    -- --errors reaches the wrapper, which formats GHC's diagnostics
-                    -- (previously parsed but never used)
-                    let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
-                        buildrEnv = ("BUILDR_SOCKET", sockPath) : ("BUILDR_ERROR_STYLE", styleName)
-                                    : filter ((/= "BUILDR_ERROR_STYLE") . fst) curEnv
-                        cabalArgsAll = [ "build", "-w", ghcLink ]
-                                    <> [ "--keep-going" | keepGoing ]
-                                    <> targets
-                                    <> cabalArgs
-                        cabalProc = (proc "cabal" cabalArgsAll)
-                          { env          = Just buildrEnv
-                          , std_in       = Inherit
-                          , std_out      = CreatePipe
-                          -- live: buildr prints cabal/GHC stderr above the frame
-                          , std_err      = if live then CreatePipe else Inherit
-                          , create_group = True
-                          , use_process_jobs = True  -- Win32 Job Object; no-op on POSIX (R-04)
-                          }
+              -- Also link real ghc-pkg if available
+              mGhcPkgPath <- findExecutable "ghc-pkg"
+              case mGhcPkgPath of
+                Just pkgPath -> do
+                  absPkgPath <- canonicalizePath pkgPath
+                  ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
+                Nothing -> pure ()
 
-                    let renderCancellation ph = do
-                          nowNs <- getMonotonicTimeNSec
-                          let totalWallNs = fromIntegral (nowNs - startNs) :: Int64
-                          m <- readMVar modelVar
-                          when live (TIO.hPutStr humanH (formatOsc9Progress caps TaskbarClear 0))
-                          TIO.hPutStr humanH (formatCancellationSummary m totalWallNs)
-                          hFlush humanH
-                          forwardAbortSignals ph
+              console <- newLiveConsole humanH
+              -- typical (median) time per module from this project's history, same toolchain
+              let usualTime uid mn = computeUsualTime
+                    (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx))
+                    initialCache
+              let handler ev = onIpcEvent humanH hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
+              gate <- newPlanGate (isJust upfront)
+              let gated = gatedEvent gate handler
+                  openWith us = openPlanGate gate handler $ do
+                    planNow <- getMonotonicTimeNSec
+                    let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
+                    ges <- discoverLocalUnitGraphs us
+                    forM_ (pe : ges) $ \e -> modifyMVar_ modelVar (pure . (`applyEvent` e)) >> logEvent e
+                  startPlanLoader = if isJust upfront then pure Nothing
+                                    else Just <$> async (deferredPlanLoader planBefore openWith)
+                  finalizePlan mLoader = do
+                    mapM_ cancel mLoader
+                    stillClosed <- planGateClosed gate
+                    when stillClosed $ do
+                      r <- loadPlanJson defaultPlanPath
+                      openWith (either (const []) id r)
+              bracket (startIpcServer sockPath gated) cleanupServer $ \case
+                Left ipcErr -> do
+                  TIO.hPutStrLn humanH (describeError (BuildrIpcError ipcErr))
+                  hFlush humanH
+                  pure (BuildInfrastructureFailure (BuildrIpcError ipcErr))
+                Right serverHandle -> do
+                  isTty <- hIsTerminalDevice stdin
+                  initDims <- getTerminalDimensions
+                  caps <- detectTerminalCaps
+                  tuiVar <- newMVar (defaultTuiState initDims viewMode)
 
-                        finalizeAndReport :: Maybe (Async ()) -> Async () -> IO () -> ProcessHandle -> IO ()
-                        finalizeAndReport loader errWorker cabalWait ph = do
-                          let onAbort = renderCancellation ph
-                          code <- (withProcessGroupSignals ph onAbort (waitForProcess ph)) `catch` \(_ :: IOException) -> do
-                            onAbort
-                            exitWith (ExitFailure 130)
-                          cabalWait
-                          finalizePlan loader
-                          endNs <- getMonotonicTimeNSec
+                  let live = opLiveTui outPlan
+                      -- setupTerminal/restoreTerminal emit cursor sequences to stdout if stdout
+                      -- is a TTY, so only enable terminal raw/cursor wrapping when live TUI is active.
+                      withTermRestoredIfLive action =
+                        if live
+                          then withTerminalRestored isTty action
+                          else action
+                      withResizeIfLive onResize action =
+                        if live
+                          then withWindowResizeHandler onResize action
+                          else action
 
-                          stopIpcServerReport serverHandle >>= reportIpcOnce
-                          finalModel <- readMVar modelVar
-                          finalCache <- readMVar cacheVar
-                          _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
+                  -- Guarantee terminal restoration under all exit paths (§20)
+                  withTermRestoredIfLive $
+                    withResizeIfLive (do
+                      d <- getTerminalDimensions
+                      modifyMVar_ tuiVar (\s -> pure s { tsDimensions = d })) $ do
+                      -- 3. Run live display loop in background
+                      -- Live in-place frames only on a real terminal, not in plain view,
+                      -- and never when --json - owns stdout.
+                      let stopLive mt = mapM_ (\t -> killThread t >> consoleClear console) mt
+                      bracket (if live
+                                 then Just <$> forkIO (liveRenderLoop console usualTime caps resolvedTheme modelVar tuiVar)
+                                 else pure Nothing)
+                              stopLive $ \renderThread ->
+                        -- 3b. Interactive keyboard input loop if attached to a live terminal (§12.6, §14, §15)
+                        bracket (if isTty && live
+                                   then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)
+                                   else pure Nothing)
+                                (\mIn -> case mIn of Just inTid -> killThread inTid; Nothing -> pure ()) $ \_ -> do
 
-                          let totalWallNs = fromIntegral (endNs - startNs) :: Int64
-                          wait errWorker
-                          doneModel <- finishBuild logEvent modelVar code totalWallNs finalModel
-                          -- VIS-5: stop and erase the live frame before anything permanent
-                          stopLive renderThread
-                          when live (TIO.hPutStr humanH (formatOsc9Progress caps TaskbarClear 0))
-                          -- compact (zen) ends with its one-line status; it has no summary block,
-                          -- and the live frame was just erased, so this line is the result
-                          when (viewMode == ViewZen) $
-                            if isNoOpBuild doneModel
-                              then reportNoOp humanH caps hctx totalWallNs doneModel
-                              else TIO.hPutStrLn humanH (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
-                          unless (viewMode == ViewZen) $
-                            if isNoOpBuild doneModel && not fullSummary
-                              then reportNoOp humanH caps hctx totalWallNs doneModel
-                              else do
-                                summaryModel <- attachFailedStoreLogs doneModel
-                                TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                                reportComparison humanH (tcGlyphSet caps) hctx totalWallNs doneModel
-                          hFlush humanH
-                          exitWith code
+                        -- 4. Invoke cabal build passing wrapper and BUILDR_SOCKET
+                        curEnv <- getEnvironment
+                        -- --errors reaches the wrapper, which formats GHC's diagnostics
+                        -- (previously parsed but never used)
+                        let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
+                            buildrEnv = ("BUILDR_SOCKET", sockPath) : ("BUILDR_ERROR_STYLE", styleName)
+                                        : filter ((/= "BUILDR_ERROR_STYLE") . fst) curEnv
+                            cabalArgsAll = [ "build", "-w", ghcLink ]
+                                        <> [ "--keep-going" | keepGoing ]
+                                        <> targets
+                                        <> cabalArgs
+                            cabalProc = (proc "cabal" cabalArgsAll)
+                              { env          = Just buildrEnv
+                              , std_in       = Inherit
+                              , std_out      = CreatePipe
+                              -- live: buildr prints cabal/GHC stderr above the frame
+                              , std_err      = if live then CreatePipe else Inherit
+                              , create_group = True
+                              , use_process_jobs = True  -- Win32 Job Object; no-op on POSIX (R-04)
+                              }
 
-                    bracket (createProcess cabalProc) (\(_, _, _, ph) -> forwardAbortSignals ph) $ \case
-                      (_, Just hOut, mErr, ph) -> do
-                        mapM_ tolerantInput (hOut : maybe [] pure mErr)
-                        errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
-                        loader <- startPlanLoader
-                        cabalWorker <- async (readCabalStdout humanH gated hOut viewMode)
-                        finalizeAndReport loader errWorker (wait cabalWorker) ph
-                      (_, Nothing, mErr, ph) -> do
-                        errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
-                        loader <- startPlanLoader
-                        finalizeAndReport loader errWorker (pure ()) ph
+                        cancelledRef <- newIORef False
+                        childDoneRef <- newIORef False
+                        let onAbort = writeIORef cancelledRef True
+
+                            awaitBounded wasCancelled act =
+                              if wasCancelled
+                                then void_ (timeout 2_000_000 act)
+                                else act
+                            void_ m = m >> pure ()
+
+                            finalizeAndReport :: Maybe (Async ()) -> Async () -> Async () -> ProcessHandle -> IO BuildRunResult
+                            finalizeAndReport loader errWorker cabalWorker ph = do
+                              eWait <- try (withProcessGroupSignals ph onAbort (waitForProcess ph))
+                              (code, wasCancelled) <- case eWait of
+                                Right ec -> do
+                                  writeIORef childDoneRef True
+                                  c <- readIORef cancelledRef
+                                  pure (ec, c)
+                                Left (_ :: IOException) -> do
+                                  -- Signal handler already forwarded the signal once (audit F-06).
+                                  _ <- timeout 2_000_000 (waitForProcess ph)
+                                  writeIORef childDoneRef True
+                                  pure (ExitFailure 130, True)
+
+                              awaitBounded wasCancelled (wait cabalWorker)
+                              when wasCancelled (cancel cabalWorker)
+                              finalizePlan loader
+                              endNs <- getMonotonicTimeNSec
+
+                              stopIpcServerReport serverHandle >>= reportIpcOnce wasCancelled
+                              awaitBounded wasCancelled (wait errWorker)
+                              when wasCancelled (cancel errWorker)
+
+                              preDoneModel <- readMVar modelVar
+                              deltaCache <- readMVar cacheVar
+                              _ <- updateHistoryCache histPath (\disk -> pruneFor hctx preDoneModel (mergeHistoryCaches disk deltaCache))
+
+                              let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                              doneModel <- finishBuild logEvent modelVar wasCancelled code totalWallNs preDoneModel
+                              -- VIS-5: stop and erase the live frame before anything permanent
+                              stopLive renderThread
+                              when live (TIO.hPutStr humanH (formatOsc9Progress caps TaskbarClear 0))
+                              -- compact (zen) ends with its one-line status; it has no summary block,
+                              -- and the live frame was just erased, so this line is the result
+                              if wasCancelled
+                                then do
+                                  TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme doneModel totalWallNs)
+                                  sumPath <- defaultSummaryPath
+                                  savePreviousSummary sumPath (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) totalWallNs doneModel)
+                                else do
+                                  when (viewMode == ViewZen) $
+                                    if isNoOpBuild doneModel
+                                      then reportNoOp humanH caps hctx totalWallNs doneModel
+                                      else TIO.hPutStrLn humanH (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
+                                  unless (viewMode == ViewZen) $
+                                    if isNoOpBuild doneModel && not fullSummary
+                                      then reportNoOp humanH caps hctx totalWallNs doneModel
+                                      else do
+                                        summaryModel <- attachFailedStoreLogs doneModel
+                                        TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
+                                        reportComparison humanH (tcGlyphSet caps) hctx totalWallNs doneModel
+                              hFlush humanH
+                              pure (if wasCancelled then BuildRunCancelled else BuildCompleted code)
+
+                            cleanupChild (_, _, _, ph) = do
+                              done <- readIORef childDoneRef
+                              unless done (forwardAbortSignals ph)
+
+                        bracket (createProcess cabalProc) cleanupChild $ \case
+                          (_, Just hOut, mErr, ph) -> do
+                            mapM_ tolerantInput (hOut : maybe [] pure mErr)
+                            errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
+                            loader <- startPlanLoader
+                            cabalWorker <- async (readCabalStdout humanH gated hOut viewMode)
+                            finalizeAndReport loader errWorker cabalWorker ph
+                          (_, Nothing, mErr, ph) -> do
+                            errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
+                            loader <- startPlanLoader
+                            noopWorker <- async (pure ())
+                            finalizeAndReport loader errWorker noopWorker ph
 
 -- | Closes the build in the model and in the trace: a 'PayloadBuildDone'
--- derived from Cabal's real exit code and the model's own module counts.
--- Before this, live builds never recorded an outcome.
-finishBuild :: (Event -> IO ()) -> MVar BuildModel -> ExitCode -> Int64 -> BuildModel -> IO BuildModel
-finishBuild logEvent modelVar code wallNs m = do
+-- derived from cancellation or Cabal's real exit code and the model's own
+-- module counts (audit F-06).
+finishBuild :: (Event -> IO ()) -> MVar BuildModel -> Bool -> ExitCode -> Int64 -> BuildModel -> IO BuildModel
+finishBuild logEvent modelVar wasCancelled code wallNs m0 = do
   nowNs <- getMonotonicTimeNSec
-  let counts = countModulesByStatus m
+  let m = if wasCancelled then markModelCancelled m0 else m0
+      counts = countModulesByStatus m
       c k = Map.findWithDefault 0 k counts
-      outcome = case code of
-        ExitSuccess   -> BuildSuccess
-        ExitFailure _ -> BuildFailed
+      outcome
+        | wasCancelled = BuildCancelled
+        | otherwise = case code of
+            ExitSuccess   -> BuildSuccess
+            ExitFailure _ -> BuildFailed
       done = mkEvent 0 (fromIntegral nowNs) SrcBuildr ValueDerived
                (PayloadBuildDone outcome (BuildCounts (c "done") (c "failed") (c "blocked") (c "not_reached") (c "skipped")) wallNs)
   logEvent done
-  modifyMVar modelVar (\cur -> let n = applyEvent cur done in pure (n, n))
+  modifyMVar modelVar $ \cur ->
+    let settled = if wasCancelled then markModelCancelled cur else cur
+        next    = applyEvent settled done
+    in pure (next, next)
 
 -- | No-op build (B3): one line instead of the summary; the build is still
 -- stored as the comparison baseline.
@@ -636,18 +702,31 @@ reportStats st =
 -- | Surfaces IPC shutdown statistics, forced worker cancellations, and worker
 -- transport/callback errors to @stderr@ (audit F-03 / F-04).
 reportIpcStopReport :: IpcStopReport -> IO ()
-reportIpcStopReport rep = do
+reportIpcStopReport = reportIpcStopReportWith False
+
+-- | Variant of 'reportIpcStopReport' that suppresses benign abrupt-disconnect
+-- transport errors (e.g., @ECONNRESET@) when the build was intentionally cancelled.
+reportIpcStopReportWith :: Bool -> IpcStopReport -> IO ()
+reportIpcStopReportWith wasCancelled rep = do
   reportStats (isrStats rep)
   when (isrForcedCancels rep > 0) $
     hPutStrLn stderr ("buildr: IPC forcefully cancelled " <> show (isrForcedCancels rep)
                       <> " hung client worker(s) on shutdown")
   forM_ (isrWorkerFailures rep) $ \case
-    WorkerTransportFailed msg ->
-      hPutStrLn stderr ("buildr: IPC transport failure: " <> T.unpack msg)
+    WorkerTransportFailed msg
+      | wasCancelled && isBenignDisconnect msg -> pure ()
+      | otherwise ->
+          hPutStrLn stderr ("buildr: IPC transport failure: " <> T.unpack msg)
     WorkerCallbackFailed msg ->
       hPutStrLn stderr ("buildr: IPC callback failure (trace health degraded): " <> T.unpack msg)
     WorkerNormalEof -> pure ()
     WorkerCancelled -> pure ()
+  where
+    isBenignDisconnect msg =
+      let low = T.toLower msg
+      in "resource vanished" `T.isInfixOf` low
+         || "connection reset" `T.isInfixOf` low
+         || "broken pipe" `T.isInfixOf` low
 
 -- | Automatically inspects failed store units and attaches the last 20 lines of their log files (§16).
 attachFailedStoreLogs :: BuildModel -> IO BuildModel
@@ -761,23 +840,24 @@ onIpcEvent humanH hctx modelVar cacheVar record explainHoles ev = do
     _ -> pure ()
   record ev
 
--- | Watch mode rebuilding targets continuously on change (§18).
+-- | Watch mode rebuilding targets continuously on change (§18, audit F-05).
+-- Uses a background content-aware polling watcher started before the initial
+-- snapshot. Compiler failures keep watching; cancellation terminates cleanly.
 runWatch :: [String] -> IO ()
 runWatch targets = do
   putStrLn "=== buildr watch: continuous rebuild mode (default: zen view) ==="
+  putStrLn "Note: using content-aware polling (no OS fsnotify backend in this build)."
   putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
-  -- Perform initial build
-  runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False)
-  initialTimes <- scanSourceModTimes "."
-  watchLoop initialTimes
-  where
-    watchLoop lastTimes = do
-      threadDelay 500000 -- 500ms debounced polling interval (§20)
-      currentTimes <- scanSourceModTimes "."
-      if hasFileChanges lastTimes currentTimes
-        then do
-          putStr "\ESC[2J\ESC[H" -- Clear terminal and reposition cursor (§19, §20)
-          putStrLn "=== Change detected. Rebuilding... ==="
-          runBuild (BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False)
-          watchLoop currentTimes
-        else watchLoop lastTimes
+  let opts = BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False
+      oneBuild = do
+        res <- runBuild opts
+        case res of
+          BuildCompleted ec -> pure (WatchBuildCompleted ec)
+          BuildRunCancelled -> pure WatchBuildCancelled
+          BuildInfrastructureFailure err -> do
+            TIO.hPutStrLn stderr (describeError err)
+            hFlush stderr
+            pure (WatchBuildCompleted (ExitFailure 1))
+      logMsg msg = TIO.hPutStrLn stdout ("=== " <> msg <> " ===") >> hFlush stdout
+  code <- runWatchLoop defaultWatcherConfig (scanSourceSnapshot ".") oneBuild logMsg
+  exitWith code

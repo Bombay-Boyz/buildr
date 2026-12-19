@@ -937,11 +937,19 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs = asciiFor (tcGlyphSet ca
         ModFailed _ -> True
         _           -> False
 
-      nextStep = if failedCount > 0
-                   then if not (null failedUnits)
-                          then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 (nubOrdText (map unPackageName failedUnits))) <> " --keep-going' to rebuild failed targets."
-                          else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
-                   else "Build completed cleanly."
+      nextStep = case bmOutcome model of
+        Just BuildCancelled ->
+          "Build was cancelled before completion."
+        Just BuildFailed ->
+          if not (null failedUnits)
+            then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 (nubOrdText (map unPackageName failedUnits))) <> " --keep-going' to rebuild failed targets."
+            else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
+        _ ->
+          if failedCount > 0
+            then if not (null failedUnits)
+                   then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 (nubOrdText (map unPackageName failedUnits))) <> " --keep-going' to rebuild failed targets."
+                   else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
+            else "Build completed cleanly."
 
       storeLogSections =
         let formatStoreLog (pkg, (path, logLines)) =

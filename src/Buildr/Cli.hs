@@ -75,7 +75,7 @@ import Buildr.Cli.Args
       formatCliHelp,
       formatCliVersion,
       safeFirstLine )
-import Buildr.Cli.Build ( runBuild, runWatch )
+import Buildr.Cli.Build ( runBuild, runBuildResultToExitCode, runWatch )
 import Buildr.Cli.Replay ( runTimedReplay )
 import Buildr.Cli.Toolchain ( resolveCompanionBinary )
 import Buildr.Cli.Tui
@@ -225,7 +225,8 @@ runCommand = \case
               , boCabalArgs    = cboCabalArgs cliOpts
               , boSummary      = cboSummary cliOpts
               }
-        runBuild opts
+        buildRes <- runBuild opts
+        exitWith (runBuildResultToExitCode buildRes)
   CmdWatch (WatchOpts targets) -> runWatch targets
   CmdWhy (WhyOpts modName maybeUnit) -> runWhy modName maybeUnit
   CmdStats (StatsOpts maybeDir) -> runStats maybeDir

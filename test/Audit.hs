@@ -9,10 +9,21 @@ module Audit
   ) where
 
 import Buildr.Core
-import Buildr.Cli.Build ( OutputPlan (..), makeOutputPlan )
+import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
+import Buildr.Cli.Watch
+  ( FileFingerprint (..)
+  , SnapshotResult (..)
+  , WatchBuildResult (..)
+  , WatcherConfig (..)
+  , WatcherState (..)
+  , readWatcherState
+  , runWatchLoop
+  , scanSourceSnapshot
+  , withWatcher
+  )
 import Control.Concurrent ( forkIO, threadDelay )
-import Control.Concurrent.MVar ( newEmptyMVar, putMVar, takeMVar )
+import Control.Concurrent.MVar ( newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar )
 import Control.Exception ( bracket, evaluate, throwIO )
 import Control.Monad ( forM, forM_, replicateM, unless, when )
 import qualified Data.ByteString.Char8 as BSC8
@@ -22,7 +33,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
-import Data.Maybe ( isJust, mapMaybe )
+import Data.Maybe ( isJust, isNothing, mapMaybe )
 import Data.Int ( Int64 )
 import qualified Data.Map.Strict as Map
 import Data.Text ( Text )
@@ -34,8 +45,11 @@ import System.Directory
     ( createDirectoryIfMissing,
       doesFileExist,
       findExecutable,
+      getModificationTime,
       getTemporaryDirectory,
-      removeDirectoryRecursive )
+      listDirectory,
+      removeDirectoryRecursive,
+      setModificationTime )
 import System.Environment ( getExecutablePath, getEnvironment )
 import System.Exit ( ExitCode (..) )
 import System.FilePath ( takeDirectory, (</>) )
@@ -1406,6 +1420,170 @@ runIpcDrainAndErrorTests = do
         Right dir ->
           bracket (pure dir) removeDirectoryRecursive (action . sessionEndpoint)
 
+-- | F-21: Atomic locked persistence for History and BuildSummary, deterministic
+-- maxHistoryEntries cap (even when sameBuild alone exceeds it), and corrupt
+-- cache warning reporting.
+runAtomicPersistenceTests :: IO Bool
+runAtomicPersistenceTests = do
+  tmp <- getTemporaryDirectory
+  let dir = tmp </> "buildr-f21-test"
+  bracket (createDirectoryIfMissing True dir >> pure dir) removeDirectoryRecursive $ \d -> do
+    let histPath = d </> "history.json"
+        sumPath  = d </> "builds.json"
+    -- 1. 8 concurrent history updates preserve all 8 keys
+    donesH <- replicateM 8 newEmptyMVar
+    forM_ (zip [1 :: Int ..] donesH) $ \(i, done) -> forkIO $ do
+      let key = HistoryKey d "u1" ("Mod" <> T.pack (show i)) "9.10.3" "3.16" "-O1"
+      _ <- updateHistoryCache histPath (insertTiming key (fromIntegral i * 10) (fromIntegral i * 100))
+      putMVar done ()
+    mapM_ takeMVar donesH
+    loadedH <- loadHistoryCache histPath
+    let okHist = Map.size (hcEntries loadedH) == 8
+
+    -- 2. 8 concurrent summary saves preserve all 8 projects
+    donesS <- replicateM 8 newEmptyMVar
+    forM_ (zip [1 :: Int ..] donesS) $ \(i, done) -> forkIO $ do
+      let proj = d </> ("proj-" <> show i)
+          s = summarizeBuild proj "9.10.3" "3.16" "-O1" 1000000 initialModel
+      savePreviousSummary sumPath s
+      putMVar done ()
+    mapM_ takeMVar donesS
+    loadedSums <- forM [1 :: Int .. 8] $ \i -> loadPreviousSummary sumPath (d </> ("proj-" <> show i))
+    let okSums = all isJust loadedSums
+
+    -- 3. Deterministic maxHistoryEntries cap even when sameBuild alone exceeds it
+    let bigEntries = Map.fromList
+          [ (HistoryKey d "u1" ("M" <> T.pack (show i)) "9.10.3" "3.16" "-O1", ModuleTimingHistory [1] [10])
+          | i <- [1 .. maxHistoryEntries + 50]
+          ]
+        pruned = pruneHistory (const True) (const True) (HistoryCache bigEntries)
+        okCap = Map.size (hcEntries pruned) == maxHistoryEntries
+
+    -- 4. Corrupt history cache reports explicit warning
+    let corruptPath = d </> "corrupt.json"
+    BSC8.writeFile corruptPath "{not valid json"
+    (emptyC, mWarn) <- loadHistoryCacheReport corruptPath
+    let okCorrupt = Map.null (hcEntries emptyC) && isJust mWarn
+
+    -- 5. No leftover temp files or lock directories
+    entries <- listDirectory d
+    let okClean = not (any (\f -> ".tmp" `T.isInfixOf` T.pack f || ".lock" `T.isInfixOf` T.pack f) entries)
+
+    let ok = okHist && okSums && okCap && okCorrupt && okClean
+    unless ok $
+      putStrLn ("  F-21 failed: hist=" <> show okHist <> " sums=" <> show okSums
+                <> " cap=" <> show okCap <> " corrupt=" <> show okCorrupt <> " clean=" <> show okClean)
+    pure ok
+
+-- | F-06: Single-layer cancellation model settlement, invariants, summary
+-- wording, and BuildRunResult exit-code mapping.
+runCancellationClosureTests :: IO Bool
+runCancellationClosureTests = do
+  let base = foldEvents initialModel
+        [ mkEvent 1 1000 SrcPlan ValueReported
+            (PayloadPlanReady [ PlanUnit "u1" "pkg1" "0.1" "lib" StyleLocal [] Nothing
+                              , PlanUnit "u2" "pkg2" "0.1" "lib" StyleLocal [] Nothing ])
+        , mkEvent 2 2000 SrcGhc ValueObserved (PayloadUnitStarted "u1")
+        , mkEvent 3 3000 SrcGhc ValueObserved (PayloadModuleStarted "u1" "A" 1 2 "src/A.hs" "A.o" (Just "not compiled"))
+        , mkEvent 4 4000 SrcGhc ValueObserved (PayloadModuleFinished "u1" "A")
+        , mkEvent 5 5000 SrcGhc ValueObserved (PayloadModuleStarted "u1" "B" 2 2 "src/B.hs" "B.o" (Just "not compiled"))
+        , mkEvent 6 6000 SrcGhc ValueObserved (PayloadUnitStarted "u2")
+        , mkEvent 7 7000 SrcGhc ValueObserved (PayloadUnitCompleted "u2" 0)
+        ]
+      cancelled = markModelCancelled base
+      summaryCancel = renderSummaryBlock cancelled 5000000000
+      failedNoMod = foldEvents initialModel
+        [ mkEvent 1 1000 SrcBuildr ValueDerived (PayloadBuildDone BuildFailed (BuildCounts 0 0 0 0 0) 1000000) ]
+      summaryFail = renderSummaryBlock failedNoMod 1000000
+      ok = bmOutcome cancelled == Just BuildCancelled
+        && bmBusySlots cancelled == 0
+        && checkModelInvariants cancelled
+        && (uiStatus <$> Map.lookup "u1" (bmUnits cancelled)) == Just UnitStopped
+        && (uiStatus <$> Map.lookup "u2" (bmUnits cancelled)) == Just (UnitCompleted 0)
+        && "CANCELLED" `T.isInfixOf` summaryCancel
+        && "Build was cancelled" `T.isInfixOf` summaryCancel
+        && not ("Build completed cleanly." `T.isInfixOf` summaryCancel)
+        && not ("Build completed cleanly." `T.isInfixOf` summaryFail)
+        && runBuildResultToExitCode (BuildCompleted ExitSuccess) == ExitSuccess
+        && runBuildResultToExitCode BuildRunCancelled == ExitFailure 130
+        && runBuildResultToExitCode (BuildInfrastructureFailure (BuildrConfigError (ConfigInvalidOption "x"))) == ExitFailure 2
+  unless ok $
+    putStrLn ("  F-06 failed: cancelled=" <> show (bmOutcome cancelled) <> " inv=" <> show (checkModelInvariants cancelled))
+  pure ok
+
+-- | F-05: Deterministic watch-mode tests covering initial-build edit,
+-- mid-rebuild edit, hand-off race, same-mtime content edit, incomplete scan
+-- recovery, compiler-failure survival, cancellation cleanup, and isSourceFile.
+runWatchRaceTests :: IO Bool
+runWatchRaceTests = do
+  let okPred = isSourceFile "src/Foo.hs-boot" && isSourceFile "cabal.project.freeze"
+  -- 1. Same-mtime content edit detected by FNV-1a content digest
+  tmp <- getTemporaryDirectory
+  let dir = tmp </> "buildr-f05-test"
+  okSameMtime <- bracket (createDirectoryIfMissing True dir >> pure dir) removeDirectoryRecursive $ \d -> do
+    let f = d </> "A.hs"
+    BSC8.writeFile f "module A where x = 1\n"
+    t0 <- getModificationTime f
+    r1 <- scanSourceSnapshot d
+    BSC8.writeFile f "module A where x = 2\n"
+    setModificationTime f t0
+    r2 <- scanSourceSnapshot d
+    pure $ case (r1, r2) of
+      (SnapshotComplete s1, SnapshotComplete s2) -> s1 /= s2
+      _                                          -> False
+
+  -- 2. Incomplete scan preserves baseline and clears error on recovery
+  let mkSnap :: Int -> Map.Map FilePath FileFingerprint
+      mkSnap r = Map.singleton "src/A.hs" (FileFingerprint 10 (read "2026-01-01 00:00:00 UTC") (fromIntegral r))
+      cfg = WatcherConfig { wcPollIntervalUs = 5_000, wcDebounceUs = 15_000, wcMaxDebounceUs = 60_000 }
+  snapVar <- newMVar (SnapshotComplete (mkSnap 1))
+  okRecover <- withWatcher cfg (takeMVar snapVar >>= \s -> putMVar snapVar s >> pure s) $ \wh -> do
+    st0 <- readWatcherState wh
+    _ <- swapMVar snapVar (SnapshotIncomplete "transient EACCES")
+    threadDelay 20_000
+    stErr <- readWatcherState wh
+    _ <- swapMVar snapVar (SnapshotComplete (mkSnap 2))
+    threadDelay 20_000
+    stRec <- readWatcherState wh
+    pure (wsLastGood st0 == Just (mkSnap 1)
+          && wsLastGood stErr == Just (mkSnap 1)
+          && isJust (wsLastError stErr)
+          && wsLastGood stRec == Just (mkSnap 2)
+          && wsGen stRec > wsGen st0
+          && isNothing (wsLastError stRec))
+
+  -- 3. Initial-build edit, mid-rebuild/hand-off edit, compiler failure survives,
+  --    and WatchBuildCancelled terminates cleanly with ExitFailure 130.
+  revRef <- newIORef (0 :: Int)
+  errRef <- newIORef False
+  buildCountRef <- newIORef (0 :: Int)
+  let scanner = do
+        injectErr <- atomicModifyIORef' errRef (\b -> (False, b))
+        if injectErr
+          then pure (SnapshotIncomplete "transient EACCES")
+          else SnapshotComplete . mkSnap <$> readIORef revRef
+      builder = do
+        n <- atomicModifyIORef' buildCountRef (\k -> (k + 1, k + 1))
+        case n of
+          1 -> do
+            writeIORef errRef True
+            threadDelay 10_000
+            writeIORef revRef 1
+            pure (WatchBuildCompleted (ExitFailure 1))
+          2 -> do
+            threadDelay 10_000
+            writeIORef revRef 2
+            pure (WatchBuildCompleted ExitSuccess)
+          _ -> pure WatchBuildCancelled
+  exitC <- runWatchLoop cfg scanner builder (\_ -> pure ())
+  builds <- readIORef buildCountRef
+  let okLoop = builds == 3 && exitC == ExitFailure 130
+      ok = okPred && okSameMtime && okRecover && okLoop
+  unless ok $
+    putStrLn ("  F-05 failed: pred=" <> show okPred <> " sameMtime=" <> show okSameMtime
+              <> " recover=" <> show okRecover <> " loop=" <> show (okLoop, builds, exitC))
+  pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1447,6 +1625,9 @@ runAuditTests = do
   rf02 <- runPerRunTraceFileTests
   qf02 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_validateTraceTargetsNormalises)
   rf03 <- runIpcDrainAndErrorTests
+  rf21 <- runAtomicPersistenceTests
+  rf06 <- runCancellationClosureTests
+  rf05 <- runWatchRaceTests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1458,6 +1639,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

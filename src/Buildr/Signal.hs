@@ -32,8 +32,16 @@ module Buildr.Signal
   ) where
 
 import Buildr.Event (BuildOutcome (..))
-import Buildr.Model (BuildLifecycle (..), BuildModel (..))
+import Buildr.Model
+  ( BuildLifecycle (..)
+  , BuildModel (..)
+  , ModuleInfo (..)
+  , ModuleStatus (..)
+  , UnitInfo (..)
+  , UnitStatus (..)
+  )
 import Buildr.View (renderSummaryBlock)
+import qualified Data.Map.Strict as Map
 #if defined(mingw32_HOST_OS)
 import Control.Exception (IOException, SomeException, bracket_, catch, onException)
 import Control.Monad (when)
@@ -206,11 +214,33 @@ withTerminalRestored :: Bool -> IO a -> IO a
 withTerminalRestored isTty =
   bracket_ (setupTerminal isTty) (restoreTerminal isTty)
 
--- | Updates the pure model to record cancellation per §20.
+-- | Updates the pure model to record cancellation per §20 (audit F-06):
+-- marks lifecycle as 'BuildCancelled', zeroes busy slots, settles any
+-- pending/compiling modules as 'ModNotReached', and stops unfinished units
+-- so model invariants hold on the cancelled state.
 markModelCancelled :: BuildModel -> BuildModel
 markModelCancelled model = model
   { bmLifecycle = BuildFinished BuildCancelled
+  , bmBusySlots = 0
+  , bmUnits     = Map.map settleUnit (bmUnits model)
   }
+  where
+    settleMod m = case miStatus m of
+      ModPending     -> m { miStatus = ModNotReached }
+      ModCompiling _ -> m { miStatus = ModNotReached }
+      _              -> m
+    isUnfinished m = case miStatus m of
+      ModPending     -> True
+      ModCompiling _ -> True
+      _              -> False
+    settleUnit u =
+      let hasUnfinished = any isUnfinished (Map.elems (uiModules u))
+      in case uiStatus u of
+           UnitPlanned | hasUnfinished ->
+             u { uiStatus = UnitStopped, uiModules = Map.map settleMod (uiModules u) }
+           UnitBuilding _ ->
+             u { uiStatus = UnitStopped, uiModules = Map.map settleMod (uiModules u) }
+           _ -> u
 
 -- | Formats an honest partial summary block documenting completed modules and elapsed time.
 formatCancellationSummary :: BuildModel -> Int64 -> Text

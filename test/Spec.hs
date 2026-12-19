@@ -583,14 +583,16 @@ prop_cancellationSummaryLabelAndCounts :: Property
 prop_cancellationSummaryLabelAndCounts = forAll (listOf genEvent) $ \evs ->
   forAll (choose (0, 1000000000000 :: Int64)) $ \wallNs ->
     let m = foldEvents initialModel evs
+        settled = markModelCancelled m
         summary = formatCancellationSummary m wallNs
-        counts = countModulesByStatus m
+        counts = countModulesByStatus settled
         done = Map.findWithDefault 0 "done" counts
         skipped = Map.findWithDefault 0 "skipped" counts
         failed = Map.findWithDefault 0 "failed" counts
         blocked = Map.findWithDefault 0 "blocked" counts
         notReached = Map.findWithDefault 0 "not_reached" counts
     in T.isInfixOf "CANCELLED" summary
+       && not (T.isInfixOf "Build completed cleanly." summary)
        && T.isInfixOf (T.pack (show done) <> " done") summary
        && T.isInfixOf (T.pack (show skipped) <> " skipped") summary
        && T.isInfixOf (T.pack (show failed) <> " failed") summary

@@ -42,11 +42,11 @@ import Buildr.Event
   , SourceSpan (..)
   , UnitId (..)
   )
+import Buildr.Utf8 (withFileLock, writeFileAtomic)
 import Buildr.Model
 import Control.Exception (SomeException, try)
 import Data.Aeson (FromJSON, ToJSON, eitherDecodeStrict, encode)
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Lazy as BSL
 import Data.Int (Int64)
 import Data.List (sortOn)
 import Data.Map.Strict (Map)
@@ -57,8 +57,9 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
-import System.Directory (XdgDirectory (..), createDirectoryIfMissing, doesFileExist, getXdgDirectory, renameFile)
-import System.FilePath (takeDirectory, (</>))
+import System.Directory (XdgDirectory (..), doesFileExist, getXdgDirectory)
+import System.FilePath ((</>))
+import System.IO (hPutStrLn, stderr)
 
 -- | Bumped whenever the stored shape changes; older files are ignored.
 summaryFormatVersion :: Int
@@ -204,21 +205,28 @@ loadAll path = do
   exists <- doesFileExist path
   if not exists then pure Map.empty else do
     r <- try (BS.readFile path) :: IO (Either SomeException BS.ByteString)
-    pure $ case r of
-      Right bytes | Right m <- eitherDecodeStrict bytes -> m
-      _ -> Map.empty   -- corrupt or older format: start over rather than guess
+    case r of
+      Left ex -> do
+        hPutStrLn stderr ("buildr: failed to read build summaries " <> path <> ": " <> show ex <> "; starting fresh")
+        pure Map.empty
+      Right bytes -> case eitherDecodeStrict bytes of
+        Right m -> pure m
+        Left err -> do
+          hPutStrLn stderr ("buildr: corrupt build summaries " <> path <> " (" <> err <> "); starting fresh")
+          pure Map.empty
 
 -- | The stored summary for this project, if any.
 loadPreviousSummary :: FilePath -> FilePath -> IO (Maybe BuildSummary)
 loadPreviousSummary path project = Map.lookup project <$> loadAll path
 
--- | Replaces this project's entry; written to a temp file then renamed.
+-- | Replaces this project's entry atomically under a cross-process lock so
+-- concurrent builds never lose each other's summaries (audit F-21).
 savePreviousSummary :: FilePath -> BuildSummary -> IO ()
 savePreviousSummary path s = do
-  allS <- loadAll path
-  createDirectoryIfMissing True (takeDirectory path)
-  let tmp = path <> ".tmp"
-  r <- try (BSL.writeFile tmp (encode (Map.insert (bsProject s) s allS)) >> renameFile tmp path)
+  r <- try $ withFileLock path $ do
+    allS <- loadAll path
+    writeFileAtomic path (encode (Map.insert (bsProject s) s allS))
   case r of
-    Left (_ :: SomeException) -> pure ()   -- history is best-effort; never fail a build over it
+    Left (ex :: SomeException) ->
+      hPutStrLn stderr ("buildr: failed to save build summary " <> path <> ": " <> show ex)
     Right () -> pure ()

@@ -33,13 +33,18 @@ module Buildr.History
     -- * Persistence
   , defaultHistoryPath
   , loadHistoryCache
+  , loadHistoryCacheReport
   , saveHistoryCache
+  , updateHistoryCache
+  , mergeHistoryCaches
+  , withFileLock
+  , writeFileAtomic
   ) where
 
+import Buildr.Utf8 (withFileLock, writeFileAtomic)
 import Control.Exception (SomeException, try)
 import Data.Aeson (FromJSON, ToJSON, ToJSONKey, FromJSONKey, eitherDecodeStrict, encode)
 import qualified Data.ByteString as BS
-import qualified Data.ByteString.Lazy as BSL
 import Data.Int (Int64)
 import Data.List (sort, sortBy)
 import Data.Map.Strict (Map)
@@ -48,8 +53,9 @@ import Data.Ord (Down (..), comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
-import System.Directory (XdgDirectory (..), createDirectoryIfMissing, doesFileExist, getXdgDirectory)
-import System.FilePath (takeDirectory, (</>))
+import System.Directory (XdgDirectory (..), doesFileExist, getXdgDirectory)
+import System.FilePath ((</>))
+import System.IO (hPutStrLn, stderr)
 
 -- | Composite key uniquely indexing build history per §10.3.
 data HistoryKey = HistoryKey
@@ -99,16 +105,22 @@ insertTiming key durationMs allocBytes (HistoryCache m) =
           in Just (ModuleTimingHistory newDs newAs)
   in HistoryCache (Map.alter updateHistory key m)
 
--- | Keeps the history bounded (audit E3). For the project and toolchain just
--- built, entries for modules that no longer exist are dropped; then, if the
--- cache still holds more than 'maxHistoryEntries' keys, only this project's
--- entries are kept. Samples per key are already capped at 10.
+-- | Keeps the history bounded (audit E3, F-21). For the project and toolchain
+-- just built, entries for modules that no longer exist are dropped; then, if
+-- the cache still holds more than 'maxHistoryEntries' keys, @sameBuild@ entries
+-- are prioritized and the total is strictly capped at 'maxHistoryEntries'.
+-- Samples per key are already capped at 10.
 pruneHistory :: (HistoryKey -> Bool) -> (HistoryKey -> Bool) -> HistoryCache -> HistoryCache
 pruneHistory sameBuild stillExists (HistoryCache m) =
   let kept = Map.filterWithKey (\k _ -> not (sameBuild k) || stillExists k) m
-      capped = if Map.size kept > maxHistoryEntries
-                 then Map.filterWithKey (\k _ -> sameBuild k) kept
-                 else kept
+      capped
+        | Map.size kept <= maxHistoryEntries = kept
+        | otherwise =
+            let (curr, others) = Map.partitionWithKey (\k _ -> sameBuild k) kept
+                keepCurr = Map.fromList (take maxHistoryEntries (Map.toAscList curr))
+                room = max 0 (maxHistoryEntries - Map.size keepCurr)
+                keepOthers = Map.fromList (take room (Map.toAscList others))
+            in Map.union keepCurr keepOthers
   in HistoryCache capped
 
 maxHistoryEntries :: Int
@@ -223,26 +235,57 @@ defaultHistoryPath = do
   dir <- getXdgDirectory XdgCache "buildr"
   pure (dir </> "history.json")
 
--- | Loads the history cache from disk safely, returning an empty cache if not present or corrupt.
-loadHistoryCache :: FilePath -> IO HistoryCache
-loadHistoryCache path = do
+-- | Combines two history caches, keeping up to 10 most recent samples per key
+-- with samples from @delta@ placed ahead of @base@.
+mergeHistoryCaches :: HistoryCache -> HistoryCache -> HistoryCache
+mergeHistoryCaches (HistoryCache base) (HistoryCache delta) =
+  let combine (ModuleTimingHistory dsNew asNew) (ModuleTimingHistory dsOld asOld) =
+        ModuleTimingHistory (take 10 (dsNew <> dsOld)) (take 10 (asNew <> asOld))
+  in HistoryCache (Map.unionWith combine delta base)
+
+-- | Loads the history cache from disk, returning any corruption/read warning
+-- explicitly so callers never silently discard corrupt caches (audit F-21).
+loadHistoryCacheReport :: FilePath -> IO (HistoryCache, Maybe Text)
+loadHistoryCacheReport path = do
   exists <- doesFileExist path
   if not exists
-    then pure emptyHistoryCache
+    then pure (emptyHistoryCache, Nothing)
     else do
       res <- try (BS.readFile path) :: IO (Either SomeException BS.ByteString)
       case res of
-        Left _ -> pure emptyHistoryCache
+        Left ex ->
+          pure (emptyHistoryCache, Just ("failed to read history cache " <> T.pack path <> ": " <> T.pack (show ex) <> "; starting fresh"))
         Right content -> case eitherDecodeStrict content of
-          Left _      -> pure emptyHistoryCache
-          Right cache -> pure cache
+          Left err ->
+            pure (emptyHistoryCache, Just ("corrupt history cache " <> T.pack path <> " (" <> T.pack err <> "); starting fresh"))
+          Right cache ->
+            pure (cache, Nothing)
 
--- | Persists the history cache atomically to disk.
+-- | Loads the history cache from disk, reporting corruption warnings to @stderr@.
+loadHistoryCache :: FilePath -> IO HistoryCache
+loadHistoryCache path = do
+  (cache, mWarn) <- loadHistoryCacheReport path
+  case mWarn of
+    Just w  -> hPutStrLn stderr ("buildr: " <> T.unpack w)
+    Nothing -> pure ()
+  pure cache
+
+-- | Persists the history cache atomically under a cross-process lock (audit F-21).
 saveHistoryCache :: FilePath -> HistoryCache -> IO (Either Text ())
 saveHistoryCache path cache = do
-  let dir = takeDirectory path
-  createDirectoryIfMissing True dir
-  res <- try (BSL.writeFile path (encode cache)) :: IO (Either SomeException ())
+  res <- try $ withFileLock path (writeFileAtomic path (encode cache))
   case res of
-    Left ex -> pure (Left (T.pack (show ex)))
+    Left (ex :: SomeException) -> pure (Left (T.pack (show ex)))
+    Right () -> pure (Right ())
+
+-- | Atomically reads the latest history cache from disk, applies @transform@,
+-- and writes the result back under a cross-process lock so concurrent builds
+-- never clobber each other's timings (audit F-21).
+updateHistoryCache :: FilePath -> (HistoryCache -> HistoryCache) -> IO (Either Text ())
+updateHistoryCache path transform = do
+  res <- try $ withFileLock path $ do
+    existing <- loadHistoryCache path
+    writeFileAtomic path (encode (transform existing))
+  case res of
+    Left (ex :: SomeException) -> pure (Left (T.pack (show ex)))
     Right () -> pure (Right ())
