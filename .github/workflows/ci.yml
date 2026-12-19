@@ -89,7 +89,7 @@ jobs:
           if buildr build --view plain > fail.txt 2>&1; then echo "expected failure"; exit 1; fi
           grep -q "1 failed" fail.txt
           # ASCII-only locale (common on CI): must not crash on any glyph
-          for v in graph zen mosaic plain linear; do
+          for v in dashboard graph zen mosaic plain linear; do
             LANG=C LC_ALL=C buildr replay trace.jsonl --view $v --final > /dev/null
           done
           LANG=C LC_ALL=C buildr build --view plain > c-locale.txt 2>&1 || true

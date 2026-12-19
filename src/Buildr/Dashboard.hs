@@ -333,34 +333,28 @@ computeDashboardCriticalPath opts model =
               else if length topo /= length nodes
                 then CpCyclic
                 else
-                  let step dp n =
+                  let pickBest [] = (0, [], 0, False)
+                      pickBest (x : xs) = foldl' (\acc cur -> if better cur acc then cur else acc) x xs
+                      better (c1, p1, _, _) (c2, p2, _, _)
+                        | c1 /= c2  = c1 > c2
+                        | otherwise = case (p1, p2) of
+                            (h1 : _, h2 : _) -> h1 < h2
+                            _                -> False
+                      step dp n =
                         let mi = modMap Map.! n
                             (w, isEst, isMiss) = nodeWeight n mi
                             preds = Map.findWithDefault [] n predsMap
-                            bestPred =
-                              case sortBy (\(c1, p1, _, _) (c2, p2, _, _) -> compare (Down c1, p1) (Down c2, p2))
-                                     [ dp Map.! p | p <- preds ] of
-                                (x : _) -> x
-                                []      -> (0, [], 0, False)
-                            (pc, pp, pest, pmiss) = bestPred
+                            (pc, pp, pest, pmiss) = pickBest [ dp Map.! p | p <- preds ]
                         in Map.insert n (pc + w, n : pp, pest + if isEst then 1 else 0, pmiss || isMiss) dp
                       dpFinal = foldl' step Map.empty topo
-                      best =
-                        maximumByDet
-                          [ (c, reverse p, estN, miss) | (c, p, estN, miss) <- Map.elems dpFinal ]
-                  in case best of
-                       (dur, pathNodes, estN, miss) ->
-                         CpPath CriticalPathInfo
-                           { cpDurationMs     = dur
-                           , cpNodes          = pathNodes
-                           , cpPartialGraph   = not isGraphComplete
-                           , cpIncompleteTime = miss
-                           , cpEstimatedNodes = estN
-                           }
-  where
-    maximumByDet xs = case sortBy (\(c1, p1, _, _) (c2, p2, _, _) -> compare (Down c1, p1) (Down c2, p2)) xs of
-      (x : _) -> x
-      []      -> (0, [], 0, False)
+                      (dur, revPath, estN, miss) = pickBest (Map.elems dpFinal)
+                  in CpPath CriticalPathInfo
+                       { cpDurationMs     = dur
+                       , cpNodes          = reverse revPath
+                       , cpPartialGraph   = not isGraphComplete
+                       , cpIncompleteTime = miss
+                       , cpEstimatedNodes = estN
+                       }
 
 -- | Compute the pure 'DashboardProjection' for a model, options, and finality.
 projectDashboard :: DashboardOptions -> BuildFinality -> BuildModel -> DashboardProjection

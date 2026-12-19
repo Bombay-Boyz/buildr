@@ -155,7 +155,7 @@ import Control.Concurrent.MVar
 import Control.Exception
     ( SomeException, IOException, bracket, handle, try, catch )
 import Control.Monad ( when, forM_, filterM, foldM, unless )
-import Data.IORef ( atomicModifyIORef', newIORef, readIORef, writeIORef )
+import Data.IORef ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Data.Int ( Int64 )
 import Data.Maybe ( fromMaybe, isJust )
 import Data.Text ( Text )
@@ -205,7 +205,7 @@ import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Set as Set
 import qualified Data.Text as T
-    ( drop, isInfixOf, isPrefixOf, lines, pack, toLower, unlines, unpack )
+    ( drop, isInfixOf, isPrefixOf, lines, null, pack, strip, toLower, unlines, unpack )
 import qualified Data.Text.IO as TIO ( hGetLine, hPutStr, hPutStrLn )
 
 -- | Output routing plan computed once per build invocation (audit F-01).
@@ -274,12 +274,9 @@ runBuildValidated :: BuildOpts -> IO BuildRunResult
 runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
   startNs <- getMonotonicTimeNSec
   outTty <- hIsTerminalDevice stdout
-  viewMode <-
-    if not outTty && jsonSink /= Just "-" && reqViewMode /= ViewPlain && reqViewMode /= ViewLinear
-      then do
-        TIO.hPutStrLn stderr "buildr: stdout is not a TTY; falling back to --view plain"
-        pure ViewPlain
-      else pure reqViewMode
+  let nonTtyFallback = not outTty && jsonSink /= Just "-" && reqViewMode /= ViewPlain && reqViewMode /= ViewLinear
+      viewMode = if nonTtyFallback then ViewPlain else reqViewMode
+  nonTtyNoteRef <- if nonTtyFallback then Just <$> newIORef False else pure Nothing
   let outPlan = makeOutputPlan jsonSink viewMode outTty
       humanH  = opHumanHandle outPlan
   let resolvedTheme = case themeNameOpt of
@@ -539,7 +536,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                             mapM_ tolerantInput (hOut : maybe [] pure mErr)
                             errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
                             loader <- startPlanLoader
-                            cabalWorker <- async (readCabalStdout humanH gated hOut viewMode)
+                            cabalWorker <- async (readCabalStdout humanH gated hOut viewMode nonTtyNoteRef)
                             finalizeAndReport loader errWorker cabalWorker ph
                           (_, Nothing, mErr, ph) -> do
                             errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
@@ -826,21 +823,35 @@ discoverLocalUnitGraphs units = do
         else pure [mkEvent 2 (fromIntegral tNs) SrcGraph ValueReported (PayloadGraphKnown (puId u) mods edges)]
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
-readCabalStdout :: Handle -> (Event -> IO ()) -> Handle -> ViewMode -> IO ()
-readCabalStdout humanH handler hOut viewMode = do
+-- When @nonTtyNoteRef@ is @Just ref@, Cabal's bare @"Up to date"@ line is held back
+-- (so Vision B3 no-op builds stay a single line) and the non-TTY fallback note is
+-- emitted once to @stderr@ on the first substantive output line.
+readCabalStdout :: Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
+readCabalStdout humanH handler hOut viewMode nonTtyNoteRef = do
   eof <- hIsEOF hOut
   unless eof $ do
     line <- TIO.hGetLine hOut
-    when (viewMode == ViewPlain) $ do
-      TIO.hPutStrLn humanH line
-      hFlush humanH
+    when (viewMode == ViewPlain) $ case nonTtyNoteRef of
+      Nothing -> do
+        TIO.hPutStrLn humanH line
+        hFlush humanH
+      Just ref
+        | T.null (T.strip line) || T.strip line == "Up to date" -> pure ()
+        | otherwise -> do
+            noted <- readIORef ref
+            unless noted $ do
+              writeIORef ref True
+              TIO.hPutStrLn stderr "buildr: stdout is not a TTY; falling back to --view plain"
+              hFlush stderr
+            TIO.hPutStrLn humanH line
+            hFlush humanH
     case parseCabalLifecycleLine line of
       Just payload -> do
         nowNs <- getMonotonicTimeNSec
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
         handler ev
       Nothing -> pure ()
-    readCabalStdout humanH handler hOut viewMode
+    readCabalStdout humanH handler hOut viewMode nonTtyNoteRef
 
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =
