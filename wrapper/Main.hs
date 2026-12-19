@@ -20,29 +20,35 @@
 --     (see 'Buildr.Ipc' ordering policy).
 module Main (main) where
 
-import Buildr.Core
-  ( EventPayload (..)
+import Buildr.Event
+  ( ErrorStyle (..)
+  , EventPayload (..)
   , EventSource (..)
   , GhcStdoutLine (..)
-  , IpcClient
   , ModuleName (..)
   , UnitId (..)
   , ValueKind (..)
-  , closeIpcClient
-  , ErrorStyle (..)
+  , DumpJoin
+  , flushDumpJoin
   , formatDiagnosticWithStyle
-  , GlyphSet
-  , asciiFor
-  , pureDetectGlyphSet
   , mkEvent
-  , openIpcClient
   , parseGhcDiagnosticJson
   , parseGhcStdoutLine
   , stepDumpJoin
-  , flushDumpJoin
-  , DumpJoin
+  )
+import Buildr.Grammar
+  ( GlyphSet
+  , asciiFor
+  , pureDetectGlyphSet
+  )
+import Buildr.Ipc
+  ( IpcClient
+  , closeIpcClient
+  , openIpcClient
   , sendIpcClient
-  , configureLocaleSafeIO
+  )
+import Buildr.Terminal
+  ( configureLocaleSafeIO
   , tolerantInput
   )
 import Control.Concurrent.Async (async, wait)
@@ -97,18 +103,19 @@ main = do
     else do
       socketEnv <- lookupEnv "BUILDR_SOCKET"
       whyMode <- lookupEnv "BUILDR_WHY"
-      let extraFlags =
-            [ "-fdiagnostics-as-json"
-            , "-ddump-timings"
-            ] <> [ "-ddump-hi-diffs" | whyMode == Just "1" ]
       case socketEnv of
-        Nothing -> runGhc (args <> extraFlags)
+        -- No IPC socket configured: invoke real GHC completely unmodified (audit F-27).
+        Nothing -> runGhc args
         Just sockPath -> do
           eClient <- openIpcClient sockPath
           case eClient of
             -- buildr is not listening: behave exactly like plain ghc.
             Left _ -> runGhc args
             Right client -> do
+              let extraFlags =
+                    [ "-fdiagnostics-as-json"
+                    , "-ddump-timings"
+                    ] <> [ "-ddump-hi-diffs" | whyMode == Just "1" ]
               glyphs <- pureDetectGlyphSet <$> getEnvironment
               styleEnv <- lookupEnv "BUILDR_ERROR_STYLE"
               let style = if styleEnv == Just "friendly" then ErrorFriendly else ErrorClassic
@@ -142,28 +149,34 @@ resolveModule p name
 -- | Runs GHC with stdout and stderr piped, translating both into events.
 runGhcObserved :: IpcClient -> GlyphSet -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
 runGhcObserved client glyphs style unitId userArgs extraFlags = do
-  (_, Just hOut, Just hErr, ph) <- createProcess (proc "ghc" (userArgs <> extraFlags))
+  handles <- createProcess (proc "ghc" (userArgs <> extraFlags))
     { std_in  = Inherit
     , std_out = CreatePipe
     , std_err = CreatePipe
     }
-  mapM_ tolerantInput [hOut, hErr]
-  progress <- newMVar (Progress [] Set.empty Map.empty)
-  outWorker <- async (readStdout hOut progress Nothing)
-  errWorker <- async (readStderr hErr Nothing)
-  -- (the dump headers on stderr are ours unless the user asked for them)
-  code <- waitForProcess ph
-  wait outWorker
-  wait errWorker
-  Progress started _ _ <- readMVar progress
-  case code of
-    ExitSuccess ->
-      -- Re-report every module so the model totals include phases that
-      -- arrived after its first WriteIface (e.g. the -dynamic-too pass).
-      forM_ (reverse started) $ \m -> emit ValueReported (PayloadModuleFinished unitId m)
-    ExitFailure c ->
-      unless (null started) $ emit ValueObserved (PayloadUnitFailed unitId c Nothing)
-  pure code
+  case handles of
+    (_, Just hOut, Just hErr, ph) -> do
+      mapM_ tolerantInput [hOut, hErr]
+      progress <- newMVar (Progress [] Set.empty Map.empty)
+      outWorker <- async (readStdout hOut progress Nothing)
+      errWorker <- async (readStderr hErr Nothing)
+      -- (the dump headers on stderr are ours unless the user asked for them)
+      code <- waitForProcess ph
+      wait outWorker
+      wait errWorker
+      Progress started _ _ <- readMVar progress
+      case code of
+        ExitSuccess ->
+          -- Re-report every module so the model totals include phases that
+          -- arrived after its first WriteIface (e.g. the -dynamic-too pass).
+          forM_ (reverse started) $ \m -> emit ValueReported (PayloadModuleFinished unitId m)
+        ExitFailure c ->
+          unless (null started) $ emit ValueObserved (PayloadUnitFailed unitId c Nothing)
+      pure code
+    (_, _, _, ph) -> do
+      TIO.hPutStrLn stderr "buildr-ghc: failed to open stdout/stderr pipes to ghc"
+      hFlush stderr
+      waitForProcess ph
   where
     emit :: ValueKind -> EventPayload -> IO ()
     emit vk payload = do

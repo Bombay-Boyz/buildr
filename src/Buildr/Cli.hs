@@ -51,11 +51,15 @@ module Buildr.Cli
   , scanSourceModTimes
   , hasFileChanges
     -- * Informational Formatting
+  , DoctorStatus (..)
+  , checkCabalVersionRange
+  , checkGhcVersionRange
+  , updateThemeInToml
   , formatCliHelp
   , formatCliVersion
   ) where
 
-import Buildr.Utf8 (readUtf8File, writeUtf8File)
+import Buildr.Utf8 (readUtf8File, writeFileAtomic)
 import Buildr.Cli.Args
     ( CliInvocation(..),
       Command(..),
@@ -90,7 +94,7 @@ import Buildr.Config
       ResolvedBuildConfig(..),
       resolveEffectiveConfig )
 import Buildr.Dashboard ( dashboardOptionsFromEvents, renderDashboard )
-import Buildr.Error ( describeConfigError )
+import Buildr.Error (ConfigError (..), describeConfigError)
 import Buildr.Event ( StreamFinality (..), StreamValidationResult (..), validateEventLines )
 import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
 import Buildr.History
@@ -128,7 +132,7 @@ import Buildr.Theme
 import Buildr.View ( ViewMode (ViewDashboard), renderViewWithDimsAndCaps )
 import Control.Exception ( SomeException, try )
 import Data.Char ( isDigit )
-import Data.List ( intercalate, isPrefixOf )
+import Data.List ( intercalate )
 import Data.Maybe ( fromMaybe )
 import System.Directory ( doesFileExist )
 import System.Environment ( getEnvironment )
@@ -146,10 +150,13 @@ import System.Process
       waitForProcess )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString as BS ( getContents, readFile )
+import qualified Data.ByteString.Lazy as BSL ( fromStrict )
 import qualified Data.ByteString.Char8 as BSC8 ( lines )
 import Control.Monad ( when )
 import qualified Data.Map.Strict as Map ( toList )
-import qualified Data.Text as T ( pack, unpack )
+import Data.Text ( Text )
+import qualified Data.Text as T ( breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines, unpack )
+import qualified Data.Text.Encoding as TE ( encodeUtf8 )
 import qualified Data.Text.IO as TIO
     ( hPutStrLn, putStr, putStrLn )
 
@@ -233,6 +240,58 @@ runCommand = \case
   CmdStats (StatsOpts maybeDir) -> runStats maybeDir
   CmdTheme (ThemeOpts subargs) -> runTheme subargs
 
+-- | Severity for an individual @buildr doctor@ environment check (audit F-22).
+data DoctorStatus
+  = DocPass
+  | DocWarning
+  | DocBlocker
+  deriving (Eq, Show)
+
+-- | Parse @(major, minor)@ from a numeric version string like @"3.16.1.0"@.
+parseMajorMinor :: String -> Maybe (Int, Int)
+parseMajorMinor str =
+  let (majS, rest) = span isDigit str
+  in case (readMaybe majS, rest) of
+       (Just maj, '.' : r) ->
+         let minS = takeWhile isDigit r
+         in (\mn -> (maj, mn)) <$> readMaybe minS
+       (Just maj, _) -> Just (maj, 0)
+       _ -> Nothing
+
+-- | Validate Cabal version falls in supported range @3.12@ through @3.16@ (audit F-22).
+checkCabalVersionRange :: String -> Either ConfigError Text
+checkCabalVersionRange verStr = case parseMajorMinor verStr of
+  Just (3, mn) | mn >= 12 && mn <= 16 -> Right (T.pack verStr)
+  _ -> Left (ConfigUnsupportedCabalVersion (T.pack verStr))
+
+-- | Validate GHC version is @>= 9.10@ (audit F-22).
+checkGhcVersionRange :: String -> Either ConfigError Text
+checkGhcVersionRange verStr = case parseMajorMinor verStr of
+  Just (maj, mn) | maj > 9 || (maj == 9 && mn >= 10) -> Right (T.pack verStr)
+  _ -> Left (ConfigUnsupportedGhcVersion (T.pack verStr))
+
+-- | Updates or inserts top-level @theme = "<name>"@ in a TOML file without
+-- appending inside an unrelated @[section]@ (audit F-23).
+updateThemeInToml :: Text -> Text -> Text
+updateThemeInToml newTheme content =
+  let rawLines = T.lines content
+      isThemeLine l =
+        let stripped = T.stripStart l
+            (k, rest) = T.breakOn "=" stripped
+        in T.strip k == "theme" && not (T.null rest)
+      isSectionHeader l =
+        let s = T.strip l
+        in T.isPrefixOf "[" s && T.isSuffixOf "]" s
+      (topPart, secPart) = break isSectionHeader rawLines
+      cleanedTop = filter (not . isThemeLine) topPart
+      themeLine = "theme = \"" <> newTheme <> "\""
+      -- Trim trailing blank lines in top section before inserting, preserving separation.
+      trimmedTop = reverse (dropWhile (T.null . T.strip) (reverse cleanedTop))
+      updated = if null secPart
+                  then trimmedTop <> [themeLine]
+                  else trimmedTop <> [themeLine, ""] <> secPart
+  in T.unlines updated
+
 -- | Environment diagnostic and compatibility validator per §7, §8.3, §15, §18, and §19.
 runDoctor :: IO ()
 runDoctor = do
@@ -245,28 +304,41 @@ runDoctor = do
       ghcVer = case resGhc of
         Right (ExitSuccess, out, _) -> safeFirstLine out
         _                           -> "not found"
-  putStrLn ("  cabal-install: " <> cabalVer)
-  putStrLn ("  GHC:           " <> ghcVer)
 
-  -- Check Cabal version compatibility for native external commands (§18)
-  let cabalMajor = parseMajorVersion cabalVer
-  if cabalMajor >= 3
-    then putStrLn "  Cabal support: >= 3.0 (native external command discovery supported)"
-    else putStrLn "  Cabal support: < 3.0 (cabal external commands require Cabal 3.0+)"
+  let cabalCheck = case resCabal of
+        Right (ExitSuccess, _, _) -> case checkCabalVersionRange cabalVer of
+          Right _  -> (DocPass, "cabal-install", T.pack cabalVer <> " (supported range: 3.12-3.16)")
+          Left err -> (DocBlocker, "cabal-install", describeConfigError err)
+        _ -> (DocBlocker, "cabal-install", "not found on PATH (required: 3.12-3.16)")
+
+      ghcCheck = case resGhc of
+        Right (ExitSuccess, _, _) -> case checkGhcVersionRange ghcVer of
+          Right _  -> (DocPass, "GHC", T.pack ghcVer <> " (supported: >= 9.10)")
+          Left err -> (DocBlocker, "GHC", describeConfigError err)
+        _ -> (DocBlocker, "GHC", "not found on PATH (required: >= 9.10)")
 
   -- Check cabal-buildr discovery on PATH or companion directory (§18)
   cabalBuildrCandidate <- resolveCompanionBinary "cabal-buildr"
   cabalBuildrExists <- doesFileExist cabalBuildrCandidate
-  if cabalBuildrExists
-    then putStrLn ("  cabal-buildr:  available at " <> cabalBuildrCandidate <> " ('cabal buildr' ready)")
-    else putStrLn "  cabal-buildr:  not found on PATH (run 'cabal install' to enable 'cabal buildr')"
+  let pluginCheck = if cabalBuildrExists
+        then (DocPass, "cabal-buildr", T.pack cabalBuildrCandidate <> " ('cabal buildr' ready)")
+        else (DocWarning, "cabal-buildr", "not found on PATH (run 'cabal install' to enable 'cabal buildr')")
 
   -- Check buildr-ghc transparent compiler wrapper on PATH or companion directory (§8.1)
   wrapperPath <- resolveCompanionBinary "buildr-ghc"
   wrapperExists <- doesFileExist wrapperPath
-  if wrapperExists
-    then putStrLn ("  buildr-ghc:    available at " <> wrapperPath <> " (compiler wrapper ready)")
-    else putStrLn "  buildr-ghc:    not found on PATH (run 'cabal install' or put buildr-ghc on PATH)"
+  let wrapperCheck = if wrapperExists
+        then (DocPass, "buildr-ghc", T.pack wrapperPath <> " (compiler wrapper ready)")
+        else (DocBlocker, "buildr-ghc", "not found on PATH or beside buildr (run 'cabal install' or add buildr-ghc to PATH)")
+
+  let checks = [cabalCheck, ghcCheck, pluginCheck, wrapperCheck]
+      statusTag = \case
+        DocPass    -> "PASS"
+        DocWarning -> "WARN"
+        DocBlocker -> "BLOCKER"
+  mapM_ (\(st, name, detail) ->
+    TIO.putStrLn ("  [" <> statusTag st <> "] " <> name <> ": " <> detail)
+    ) checks
 
   -- Check IPC transport abstraction (§7, §23, §24)
   let sampleIpcPath = resolveIpcPath "health-check"
@@ -297,11 +369,16 @@ runDoctor = do
   -- §15 hinsight exact version gate verification
   gate <- checkHinsightGate (T.pack ghcVer)
   TIO.putStrLn ("  hinsight:      " <> formatGateNote gate)
-  putStrLn "Environment is ready for buildr."
-  where
-    parseMajorVersion str =
-      let digits = takeWhile isDigit str
-      in fromMaybe 0 (readMaybe digits :: Maybe Int)
+
+  let blockers = length [ () | (DocBlocker, _, _) <- checks ]
+      warnings = length [ () | (DocWarning, _, _) <- checks ]
+  if blockers > 0
+    then do
+      hPutStrLn stderr ("buildr doctor: " <> show blockers <> " blocker(s), " <> show warnings <> " warning(s).")
+      exitFailure
+    else if warnings > 0
+      then putStrLn ("Environment usable with " <> show warnings <> " warning(s).")
+      else putStrLn "Environment is ready for buildr."
 
 -- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
 runReplay :: ReplayOpts -> IO ()
@@ -334,7 +411,9 @@ runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = 
         Right resolved -> case resThemeName resolved of
           Just t  -> pure (fromMaybe rasikaTheme (getThemeByName (T.pack t)))
           Nothing -> pure rasikaTheme
-        Left _ -> pure rasikaTheme
+        Left err -> do
+          TIO.hPutStrLn stderr (describeConfigError err)
+          exitWith (ExitFailure 2)
 
       dims <- getTerminalDimensions
       caps <- detectTerminalCaps
@@ -430,11 +509,15 @@ runTheme = \case
       then do
         content <- readUtf8File name
         case parseThemeToml content of
-          Left err -> putStrLn ("Failed to parse theme TOML file '" <> name <> "': " <> T.unpack err)
+          Left err -> do
+            TIO.hPutStrLn stderr ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+            exitFailure
           Right t  -> TIO.putStr (previewTheme t)
       else case getThemeByName (T.pack name) of
         Just t  -> TIO.putStr (previewTheme t)
-        Nothing -> putStrLn ("Unknown theme or file not found: " <> name)
+        Nothing -> do
+          TIO.hPutStrLn stderr ("Unknown theme or file not found: " <> T.pack name)
+          exitFailure
   ("preview":[]) ->
     TIO.putStr (previewTheme rasikaTheme)
   ("check":name:_) -> do
@@ -443,7 +526,9 @@ runTheme = \case
       then do
         content <- readUtf8File name
         case parseThemeToml content of
-          Left err -> putStrLn ("Failed to parse theme TOML file '" <> name <> "': " <> T.unpack err)
+          Left err -> do
+            TIO.hPutStrLn stderr ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+            exitFailure
           Right t -> do
             putStrLn ("Checking contrast ratios for theme file '" <> name <> "' against WCAG 2.1 (minimum 4.5:1):")
             let results = checkThemeContrast t
@@ -463,7 +548,9 @@ runTheme = \case
                 ratioStr = show ratioVal <> ":1"
             in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
             ) results
-        Nothing -> putStrLn ("Unknown theme or file not found: " <> name)
+        Nothing -> do
+          TIO.hPutStrLn stderr ("Unknown theme or file not found: " <> T.pack name)
+          exitFailure
   ("check":[]) ->
     runTheme ["check", "rasika"]
   ("use":name:_) ->
@@ -471,14 +558,15 @@ runTheme = \case
       Just _ -> do
         let projectConfPath = "buildr.toml"
         exists <- doesFileExist projectConfPath
-        if exists
-          then do
-            content <- T.unpack <$> readUtf8File projectConfPath
-            let newLines = filter (not . isPrefixOf "theme =") (lines content)
-                updatedContent = unlines (newLines ++ ["theme = \"" <> name <> "\""])
-            writeUtf8File projectConfPath (T.pack updatedContent)
-          else writeUtf8File projectConfPath (T.pack ("# buildr project configuration\ntheme = \"" <> name <> "\"\n"))
+        updated <- if exists
+          then updateThemeInToml (T.pack name) <$> readUtf8File projectConfPath
+          else pure ("# buildr project configuration\ntheme = \"" <> T.pack name <> "\"\n")
+        writeFileAtomic projectConfPath (BSL.fromStrict (TE.encodeUtf8 updated))
         putStrLn ("Active theme set to: " <> name <> " (persisted to " <> projectConfPath <> ")")
-      Nothing -> putStrLn ("Unknown theme: " <> name <> ". Available themes: rasika, solarized-dark, monokai, high-contrast, linear-accessible")
-  (other:_) ->
-    putStrLn ("Unknown theme command: " <> other <> ". Use 'list', 'preview', 'check', or 'use'.")
+      Nothing -> do
+        let accepted = T.intercalate ", " (map themeName builtinThemes)
+        TIO.hPutStrLn stderr ("Unknown theme: " <> T.pack name <> ". Available themes: " <> accepted)
+        exitFailure
+  (other:_) -> do
+    hPutStrLn stderr ("Unknown theme command: " <> other <> ". Use 'list', 'preview', 'check', or 'use'.")
+    exitFailure

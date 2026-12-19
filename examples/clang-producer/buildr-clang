@@ -65,6 +65,9 @@ def main():
     cc = os.environ.get("CC", "clang")
     p = Producer()
     profile = next((f for f in reversed(flags) if f.startswith("-O")), "")
+    # Event Protocol v1 compatibility (audit F-28): v1 uses the field name
+    # "ghcVersion" for the primary compiler version string regardless of front-end.
+    # A future v2 schema should introduce a generic toolchain metadata object.
     p.emit("BuildStarted", {"buildrVersion": "buildr-clang prototype", "cabalVersion": "none",
                             "ghcVersion": compiler_version(cc), "profile": profile, "userFlags": flags}, src="buildr")
     p.emit("PlanReady", {"units": [{"puId": p.unit_id, "puPackage": "c-project", "puVersion": "0",

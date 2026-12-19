@@ -24,7 +24,8 @@ while True:
         except OSError: break
         if not d: break
         out += d
-os.waitpid(pid, 0)
+_, status = os.waitpid(pid, 0)
+child_ok = os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
 scr = pyte.HistoryScreen(120, 30, history=10000); st = pyte.ByteStream(scr)
 rows = 30; pos = 0; worst = []
 frames = [m.start() for m in re.finditer(rb'\x1b\[\?2026h', out)]
@@ -44,4 +45,7 @@ remnants = [l for l in text if 'Graph Frontier' in l or l.startswith('Overall:')
 print(f"resizes at byte offsets {[(o, r, c) for o, r, c in marks]}, frames {len(frames)}")
 print(f"frames taller than their window: {len(worst)} {worst[:3]}")
 print(f"live-frame remnants left on screen/scrollback: {len(remnants)}")
-print("RESULT", "PASS" if not worst and not remnants and marks and frames else "FAIL")
+print(f"child exit status: {status} (ok={child_ok})")
+passed = not worst and not remnants and bool(marks) and bool(frames) and child_ok
+print("RESULT", "PASS" if passed else "FAIL")
+sys.exit(0 if passed else 1)

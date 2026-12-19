@@ -8,22 +8,20 @@ module Audit
   ( runAuditTests
   ) where
 
+import Buildr.Benchmark
+import Buildr.Cli
+import Buildr.Compare
+import Buildr.Config
 import Buildr.Core
-import Buildr.Dashboard
-  ( CriticalPathInfo (..)
-  , CriticalPathResult (..)
-  , DashboardOptions (..)
-  , DashboardProjection (..)
-  , PhaseShare (..)
-  , computeDashboardCriticalPath
-  , dashboardOptionsFromEvents
-  , deduplicateDiagnostics
-  , defaultDashboardOptions
-  , finalityLabel
-  , phaseDistributionLargestRemainder
-  , projectDashboard
-  , renderDashboard
-  )
+import Buildr.Estimate
+import Buildr.Graph
+import Buildr.Hinsight
+import Buildr.History
+import Buildr.Ipc
+import Buildr.Plan
+import Buildr.Replay
+import Buildr.Signal
+import Buildr.Terminal
 import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, planIsFresh, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
 import Buildr.Cli.Watch
@@ -2176,6 +2174,70 @@ runStep4DashboardTests = do
             <> " (1000-mod render: " <> show (round ms1k :: Int) <> " ms)")
   pure (null bad)
 
+-- | Step 5.1 regression tests (F-22 doctor ranges, F-23 fail-closed theme & TOML updater, F-27 wrapper fallback).
+runStep5Tests :: IO Bool
+runStep5Tests = do
+  -- F-22: Exact Cabal range (3.12-3.16) and GHC (>= 9.10) checks
+  let cabalOk = all (isRightE . checkCabalVersionRange) ["3.12.0.0", "3.14.1.0", "3.16.1.0"]
+        && all (isLeftE . checkCabalVersionRange) ["3.10.3.0", "3.17.0.0", "2.4.1.0", "not found"]
+      ghcOk = all (isRightE . checkGhcVersionRange) ["9.10.1", "9.10.3", "9.12.2", "10.0.1"]
+        && all (isLeftE . checkGhcVersionRange) ["9.8.4", "9.6.7", "not found"]
+
+      -- F-23: parseTomlLine rejects unknown theme and generates accepted list from builtinThemes
+      cfgThemeOk = case parseTomlLine "theme" "\"rasika\"" of
+        Right f -> cfgThemeName (f (BuildConfig Nothing Nothing Nothing Nothing Nothing)) == Just "rasika"
+        Left _  -> False
+      cfgThemeReject = case parseTomlLine "theme" "\"nonexistent-theme\"" of
+        Left msg -> all (\t -> themeName t `T.isInfixOf` msg) builtinThemes
+        Right _  -> False
+
+      -- F-23: updateThemeInToml handles leading whitespace and inserts BEFORE first [section]
+      sampleToml = T.unlines
+        [ "# comment"
+        , "  theme = \"rasika\""
+        , "view = \"graph\""
+        , ""
+        , "[custom]"
+        , "foo = \"bar\""
+        ]
+      updatedToml = updateThemeInToml "monokai" sampleToml
+      updatedLines = T.lines updatedToml
+      (beforeSec, afterSec) = break (== "[custom]") updatedLines
+      tomlUpdateOk =
+        ("theme = \"monokai\"" `elem` beforeSec)
+        && not (any ("rasika" `T.isInfixOf`) updatedLines)
+        && ("foo = \"bar\"" `elem` afterSec)
+
+  -- F-27: buildr-ghc with BUILDR_SOCKET unset does not inject -ddump-timings/-fdiagnostics-as-json
+  mWrapper <- resolveSiblingTestBin "buildr-ghc"
+  wrapperOk <- case mWrapper of
+    Nothing -> pure True
+    Just wb -> do
+      curEnv <- getEnvironment
+      let cleanEnv = filter (\(k, _) -> k /= "BUILDR_SOCKET" && k /= "BUILDR_WHY") curEnv
+      (ec, out, _) <- readCreateProcessWithExitCode ((proc wb ["--numeric-version"]) { env = Just cleanEnv }) ""
+      pure (ec == ExitSuccess && not (null out))
+
+  -- F-24: narrow Buildr.Core exports core API (checked at compile time by Audit importing internals directly)
+  let checks :: [(String, Bool)]
+      checks =
+        [ ("cabalOk", cabalOk)
+        , ("ghcOk", ghcOk)
+        , ("cfgThemeOk", cfgThemeOk)
+        , ("cfgThemeReject", cfgThemeReject)
+        , ("tomlUpdateOk", tomlUpdateOk)
+        , ("wrapperOk", wrapperOk)
+        ]
+      bad = [ k | (k, v) <- checks, not v ]
+  unless (null bad) $ putStrLn ("  Step 5 failures: " <> show bad)
+  putStrLn ("  Step 5 packaging/CLI tests: " <> (if null bad then "PASS" else "FAIL"))
+  pure (null bad)
+  where
+    isRightE (Right _) = True
+    isRightE (Left _)  = False
+    isLeftE (Left _)   = True
+    isLeftE (Right _)  = False
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2224,6 +2286,7 @@ runAuditTests = do
   r3a  <- runStep3ATests
   r3b  <- runStep3BTests
   r4   <- runStep4DashboardTests
+  r5   <- runStep5Tests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -2235,6 +2298,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

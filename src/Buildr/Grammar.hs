@@ -16,6 +16,9 @@
 module Buildr.Grammar
   ( -- * View Modes
     ViewMode (..)
+  , allViewModes
+  , viewModeName
+  , parseViewModeText
     -- * Glyph Sets & Fallbacks
   , GlyphSet (..)
   , pureDetectGlyphSet
@@ -78,6 +81,34 @@ data ViewMode
 
 instance ToJSON ViewMode
 instance FromJSON ViewMode
+
+-- | Exhaustive list of user-selectable view modes (single source of truth).
+allViewModes :: [ViewMode]
+allViewModes = [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
+
+-- | Canonical CLI/config name for a 'ViewMode'.
+viewModeName :: ViewMode -> Text
+viewModeName = \case
+  ViewGraph     -> "graph"
+  ViewDashboard -> "dashboard"
+  ViewZen       -> "zen"
+  ViewMosaic    -> "mosaic"
+  ViewPlain     -> "plain"
+  ViewLinear    -> "linear"
+
+-- | Fail-closed parser for view mode names (accepts @compact@ as an alias for @zen@).
+parseViewModeText :: Text -> Either Text ViewMode
+parseViewModeText raw = case T.toLower (T.strip raw) of
+  "graph"     -> Right ViewGraph
+  "dashboard" -> Right ViewDashboard
+  "zen"       -> Right ViewZen
+  "compact"   -> Right ViewZen
+  "mosaic"    -> Right ViewMosaic
+  "plain"     -> Right ViewPlain
+  "linear"    -> Right ViewLinear
+  other       ->
+    let accepted = T.intercalate ", " (map viewModeName allViewModes)
+    in Left ("Unknown view mode: '" <> other <> "'. Expected one of: " <> accepted <> " (alias: compact for zen).")
 
 -- | Semantic visual states recognized in Visual Grammar v1.
 data VisualState

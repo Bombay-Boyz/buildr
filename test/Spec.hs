@@ -18,7 +18,17 @@
 module Main (main) where
 
 import Audit (runAuditTests)
+import Buildr.Benchmark
+import Buildr.Cli
+import Buildr.Config
 import Buildr.Core
+import Buildr.Graph
+import Buildr.Hinsight
+import Buildr.History
+import Buildr.Ipc
+import Buildr.Plan
+import Buildr.Signal
+import Buildr.Terminal
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (SomeException, bracket, throwIO, try)
 import Control.Monad (forM_)

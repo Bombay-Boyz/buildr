@@ -30,7 +30,8 @@ module Buildr.Config
 import Buildr.Utf8 (readUtf8File)
 import Buildr.Error (ConfigError (..))
 import Buildr.Event (ErrorStyle (..))
-import Buildr.View (ViewMode (..))
+import Buildr.Grammar (ViewMode (..), parseViewModeText)
+import Buildr.Theme (Theme (themeName), builtinThemes, getThemeByName)
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, catch)
 import Data.Maybe (fromMaybe)
@@ -144,15 +145,9 @@ parseTomlLine rawKey rawVal =
       val = T.strip (unquote (T.strip rawVal))
       valLower = T.toLower val
   in case key of
-    "view" -> case valLower of
-      "graph"     -> Right (\c -> c { cfgViewMode = Just ViewGraph })
-      "dashboard" -> Right (\c -> c { cfgViewMode = Just ViewDashboard })
-      "zen"       -> Right (\c -> c { cfgViewMode = Just ViewZen })
-      "compact"   -> Right (\c -> c { cfgViewMode = Just ViewZen })
-      "mosaic"    -> Right (\c -> c { cfgViewMode = Just ViewMosaic })
-      "plain"     -> Right (\c -> c { cfgViewMode = Just ViewPlain })
-      "linear"    -> Right (\c -> c { cfgViewMode = Just ViewLinear })
-      other       -> Left ("Unknown view: " <> other <> ". Expected one of: graph, dashboard, zen (alias: compact), mosaic, plain, linear.")
+    "view" -> case parseViewModeText valLower of
+      Right vm -> Right (\c -> c { cfgViewMode = Just vm })
+      Left err -> Left err
     "errors" -> case valLower of
       "classic"  -> Right (\c -> c { cfgErrorStyle = Just ErrorClassic })
       "friendly" -> Right (\c -> c { cfgErrorStyle = Just ErrorFriendly })
@@ -165,8 +160,11 @@ parseTomlLine rawKey rawVal =
       "true"  -> Right (\c -> c { cfgExplainHoles = Just True })
       "false" -> Right (\c -> c { cfgExplainHoles = Just False })
       other   -> Left ("Expected boolean for explain-holes, got: " <> other)
-    "theme" ->
-      Right (\c -> c { cfgThemeName = Just (T.unpack val) })
+    "theme" -> case getThemeByName val of
+      Just _  -> Right (\c -> c { cfgThemeName = Just (T.unpack val) })
+      Nothing ->
+        let accepted = T.intercalate ", " (map themeName builtinThemes)
+        in Left ("Unknown theme: '" <> val <> "'. Expected one of: " <> accepted <> ".")
     _ ->
       -- Unrecognized keys are ignored for forward-compatibility
       Right id
@@ -289,4 +287,10 @@ resolveEffectiveConfig cliCfg = do
       case mUserCfg of
         Left err -> pure (Left err)
         Right userCfg ->
-          pure (Right (resolveBuildConfig cliCfg projCfg userCfg))
+          let resolved = resolveBuildConfig cliCfg projCfg userCfg
+          in case resThemeName resolved of
+               Just tName
+                 | Nothing <- getThemeByName (T.pack tName) ->
+                     let accepted = T.intercalate ", " (map themeName builtinThemes)
+                     in pure (Left (ConfigInvalidOption ("Unknown theme: '" <> T.pack tName <> "'. Expected one of: " <> accepted <> ".")))
+               _ -> pure (Right resolved)

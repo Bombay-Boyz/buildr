@@ -34,13 +34,13 @@ module Buildr.Cli.Args
 
 import Buildr.Error ( ConfigError(ConfigDuplicateTraceSink), describeConfigError )
 import Buildr.Event ( ErrorStyle(..) )
-import Buildr.Grammar ( ViewMode(..) )
+import Buildr.Grammar ( ViewMode(..), allViewModes, parseViewModeText, viewModeName )
 import Data.List ( isPrefixOf )
 import Data.Text ( Text )
 import System.FilePath ( normalise )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString.Char8 as BSC8 ()
-import qualified Data.Text as T ( pack )
+import qualified Data.Text as T ( intercalate, pack, unpack )
 
 -- | Current buildr library release version string.
 buildrVersionString :: String
@@ -309,15 +309,7 @@ partitionCliArgs isPlugin args = case args of
 
     isPrefix p s = take (length p) s == p
 
-    parseViewModeE = \case
-      "graph"     -> Right ViewGraph
-      "dashboard" -> Right ViewDashboard
-      "zen"       -> Right ViewZen
-      "compact"   -> Right ViewZen
-      "mosaic"    -> Right ViewMosaic
-      "plain"     -> Right ViewPlain
-      "linear"    -> Right ViewLinear
-      other       -> Left ("Unknown view mode: '" <> T.pack other <> "'. Expected one of: graph, dashboard, zen (alias: compact), mosaic, plain, linear.")
+    parseViewModeE = parseViewModeText . T.pack
 
     parseErrorStyleE = \case
       "classic"  -> Right ErrorClassic
@@ -360,7 +352,7 @@ formatCliHelp isPlugin maybeTopic = case maybeTopic of
     , "  doctor   Verify environment, compiler, terminal features, and hinsight gate"
     , ""
     , "Build Options:"
-    , "  --view VIEW            Select view: graph (default), dashboard, zen, mosaic, plain, linear"
+    , "  --view VIEW            Select view: " <> T.unpack (T.intercalate ", " (map viewModeName allViewModes)) <> " (default: graph)"
     , "  --errors STYLE         Select diagnostic layout: classic, friendly"
     , "  --keep-going           Continue compiling unaffected modules after an error"
     , "  --no-keep-going        Halt compilation immediately on first error"

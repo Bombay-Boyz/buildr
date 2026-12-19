@@ -39,7 +39,7 @@ Governed strictly by the [Haskell Engineering Standard](haskell-engineering-stan
   * Byte-identical object files and interfaces compared with plain GHC (benchmark B4). Switching between `buildr build` and plain `cabal build` makes cabal reconfigure once, because the compiler path differs.
 * **Native Cabal External Command Integration**:
   * Symlinked or installed as `cabal-buildr` on `PATH`, enabling `cabal buildr [TARGETS]`.
-  * Preserves all Cabal informational query flags (`--numeric-version`, `--info`, `--dry-run`, `--version`).
+  * Preserves Cabal informational query flags (`--numeric-version`, `--dry-run`, `--list-sources`, `--only-configure`, `--only-download`). `--version` / `-v` reports the `buildr` version; pass `--numeric-version` to query Cabal.
 * **Hierarchical Configuration Resolution**:
   * Strict precedence: `CLI Flags > Project buildr.toml > User config.toml > Defaults`.
 * **Process Group Signal Safety**:
