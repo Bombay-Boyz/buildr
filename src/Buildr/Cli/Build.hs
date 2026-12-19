@@ -142,7 +142,7 @@ import Buildr.Terminal
 import Buildr.Theme ( getThemeByName, rasikaTheme )
 import Buildr.Utf8 ( readUtf8File )
 import Buildr.View
-    ( ViewMode(ViewZen, ViewPlain),
+    ( ViewMode(ViewZen, ViewPlain, ViewLinear),
       isNoOpBuild,
       renderNoOpLine,
       renderSummaryBlockWithCaps,
@@ -271,9 +271,15 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
     Right () -> runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary)
 
 runBuildValidated :: BuildOpts -> IO BuildRunResult
-runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
+runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
   startNs <- getMonotonicTimeNSec
   outTty <- hIsTerminalDevice stdout
+  viewMode <-
+    if not outTty && jsonSink /= Just "-" && reqViewMode /= ViewPlain && reqViewMode /= ViewLinear
+      then do
+        TIO.hPutStrLn stderr "buildr: stdout is not a TTY; falling back to --view plain"
+        pure ViewPlain
+      else pure reqViewMode
   let outPlan = makeOutputPlan jsonSink viewMode outTty
       humanH  = opHumanHandle outPlan
   let resolvedTheme = case themeNameOpt of

@@ -468,7 +468,7 @@ runGoldenReplayTests = do
 
 -- | Generator for ViewMode
 genViewMode :: Gen ViewMode
-genViewMode = elements [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
+genViewMode = elements [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
 
 -- | Generator for ErrorStyle
 genErrorStyle :: Gen ErrorStyle
@@ -717,11 +717,12 @@ prop_partitionCliArgsRecognizesBuildrOptions =
   forAll genViewMode $ \vMode ->
     forAll genErrorStyle $ \eStyle ->
       let vStr = case vMode of
-            ViewGraph  -> "graph"
-            ViewZen    -> "zen"
-            ViewMosaic -> "mosaic"
-            ViewPlain  -> "plain"
-            ViewLinear -> "linear"
+            ViewGraph     -> "graph"
+            ViewDashboard -> "dashboard"
+            ViewZen       -> "zen"
+            ViewMosaic    -> "mosaic"
+            ViewPlain     -> "plain"
+            ViewLinear    -> "linear"
           eStr = case eStyle of
             ErrorClassic  -> "classic"
             ErrorFriendly -> "friendly"
@@ -886,7 +887,7 @@ runTerminalAndResizeTests = do
         ]
       allDepths = [DepthTrueColor24, DepthPalette256, DepthAnsi16, DepthMonochrome]
       allGlyphs = [GlyphRichUnicode, GlyphBasicUtf8, GlyphAscii7]
-      allModes = [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
+      allModes = [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
       allCapsCombos = [ defaultCaps { tcColorDepth = d, tcGlyphSet = g } | d <- allDepths, g <- allGlyphs ]
       combosRenderOk = and
         [ not (T.null (renderViewWithDimsAndCaps c rasikaTheme (TerminalDimensions 24 80) m Nothing testModel))

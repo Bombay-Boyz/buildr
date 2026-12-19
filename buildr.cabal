@@ -68,6 +68,7 @@ library
         Buildr.Compare
         Buildr.Config
         Buildr.Core
+        Buildr.Dashboard
         Buildr.Editor
         Buildr.Error
         Buildr.Estimate

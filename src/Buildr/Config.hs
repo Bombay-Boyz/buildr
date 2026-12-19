@@ -145,13 +145,14 @@ parseTomlLine rawKey rawVal =
       valLower = T.toLower val
   in case key of
     "view" -> case valLower of
-      "graph"  -> Right (\c -> c { cfgViewMode = Just ViewGraph })
-      "zen"    -> Right (\c -> c { cfgViewMode = Just ViewZen })
-      "compact" -> Right (\c -> c { cfgViewMode = Just ViewZen })
-      "mosaic" -> Right (\c -> c { cfgViewMode = Just ViewMosaic })
-      "plain"  -> Right (\c -> c { cfgViewMode = Just ViewPlain })
-      "linear" -> Right (\c -> c { cfgViewMode = Just ViewLinear })
-      other    -> Left ("Unknown view: " <> other)
+      "graph"     -> Right (\c -> c { cfgViewMode = Just ViewGraph })
+      "dashboard" -> Right (\c -> c { cfgViewMode = Just ViewDashboard })
+      "zen"       -> Right (\c -> c { cfgViewMode = Just ViewZen })
+      "compact"   -> Right (\c -> c { cfgViewMode = Just ViewZen })
+      "mosaic"    -> Right (\c -> c { cfgViewMode = Just ViewMosaic })
+      "plain"     -> Right (\c -> c { cfgViewMode = Just ViewPlain })
+      "linear"    -> Right (\c -> c { cfgViewMode = Just ViewLinear })
+      other       -> Left ("Unknown view: " <> other <> ". Expected one of: graph, dashboard, zen (alias: compact), mosaic, plain, linear.")
     "errors" -> case valLower of
       "classic"  -> Right (\c -> c { cfgErrorStyle = Just ErrorClassic })
       "friendly" -> Right (\c -> c { cfgErrorStyle = Just ErrorFriendly })

@@ -218,12 +218,14 @@ partitionCliArgs isPlugin args = case args of
 
     parseAsReplay = \case
       (file:remA) ->
-        let mode = extractViewMode remA ViewGraph
-            mTheme = extractThemeOpt remA Nothing
-            speed = case dropWhile (/= "--speed") remA of
-              (_ : v : _) | Just x <- readMaybe v -> x
-              _                                   -> 1
-        in InvokeCommand (CmdReplay (ReplayOpts file mode mTheme speed ("--paused" `elem` remA) ("--final" `elem` remA)))
+        case extractViewModeE remA ViewGraph of
+          Left err -> InvokeFailure err
+          Right mode ->
+            let mTheme = extractThemeOpt remA Nothing
+                speed = case dropWhile (/= "--speed") remA of
+                  (_ : v : _) | Just x <- readMaybe v -> x
+                  _                                   -> 1
+            in InvokeCommand (CmdReplay (ReplayOpts file mode mTheme speed ("--paused" `elem` remA) ("--final" `elem` remA)))
       [] -> InvokeFailure "Error: 'replay' command requires a FILE.jsonl path."
 
     extractThemeOpt [] acc = acc
@@ -232,21 +234,13 @@ partitionCliArgs isPlugin args = case args of
       | "--theme=" `isPrefixOf` arg = Just (drop 8 arg)
       | otherwise = extractThemeOpt xs acc
 
-    extractViewMode [] def = def
-    extractViewMode (arg:remA) def
+    extractViewModeE [] def = Right def
+    extractViewModeE (arg:remA) def
       | arg == "--view" = case remA of
-          (v:_) -> parseViewModeStr v
-          []    -> def
-      | "--view=" `isPrefixOf` arg = parseViewModeStr (drop 7 arg)
-      | otherwise = extractViewMode remA def
-
-    parseViewModeStr = \case
-      "zen"    -> ViewZen
-      "compact" -> ViewZen
-      "mosaic" -> ViewMosaic
-      "plain"  -> ViewPlain
-      "linear" -> ViewLinear
-      _        -> ViewGraph
+          (v:_) -> parseViewModeE v
+          []    -> Left "Missing argument for '--view' flag."
+      | "--view=" `isPrefixOf` arg = parseViewModeE (drop 7 arg)
+      | otherwise = extractViewModeE remA def
 
     parseAsStats = \case
       ("--project":d:_) -> InvokeCommand (CmdStats (StatsOpts (Just d)))
@@ -316,13 +310,14 @@ partitionCliArgs isPlugin args = case args of
     isPrefix p s = take (length p) s == p
 
     parseViewModeE = \case
-      "graph"  -> Right ViewGraph
-      "zen"    -> Right ViewZen
-      "compact" -> Right ViewZen
-      "mosaic" -> Right ViewMosaic
-      "plain"  -> Right ViewPlain
-      "linear" -> Right ViewLinear
-      other    -> Left ("Unknown view mode: '" <> T.pack other <> "'. Expected one of: graph, zen (alias: compact), mosaic, plain, linear.")
+      "graph"     -> Right ViewGraph
+      "dashboard" -> Right ViewDashboard
+      "zen"       -> Right ViewZen
+      "compact"   -> Right ViewZen
+      "mosaic"    -> Right ViewMosaic
+      "plain"     -> Right ViewPlain
+      "linear"    -> Right ViewLinear
+      other       -> Left ("Unknown view mode: '" <> T.pack other <> "'. Expected one of: graph, dashboard, zen (alias: compact), mosaic, plain, linear.")
 
     parseErrorStyleE = \case
       "classic"  -> Right ErrorClassic
@@ -365,7 +360,7 @@ formatCliHelp isPlugin maybeTopic = case maybeTopic of
     , "  doctor   Verify environment, compiler, terminal features, and hinsight gate"
     , ""
     , "Build Options:"
-    , "  --view VIEW            Select view: graph (default), zen, mosaic, plain, linear"
+    , "  --view VIEW            Select view: graph (default), dashboard, zen, mosaic, plain, linear"
     , "  --errors STYLE         Select diagnostic layout: classic, friendly"
     , "  --keep-going           Continue compiling unaffected modules after an error"
     , "  --no-keep-going        Halt compilation immediately on first error"

@@ -78,6 +78,9 @@ import Buildr.Caps
       defaultCaps,
       defaultDimensions,
       effectiveViewMode )
+import Buildr.Dashboard
+    ( defaultDashboardOptions,
+      renderDashboard )
 import Buildr.Event
     ( BuildOutcome(..),
       DiagnosticPayload(..),
@@ -102,7 +105,8 @@ import Buildr.Grammar
       ViewMode(..),
       VisualState(..) )
 import Buildr.Model
-    ( bmOutcome,
+    ( bmFinality,
+      bmOutcome,
       countModulesByStatus,
       isModuleDone,
       transitiveDependents,
@@ -279,11 +283,12 @@ renderViewWithDimsAndCaps caps theme dims mode mSel model =
   in case effectiveViewMode mode dims of
        -- Apply asciiFor both before truncateToCols (so expanded ASCII widths are respected)
        -- and after (so truncateToCols's ellipsis '…' stays pure ASCII under GlyphAscii7; audit F-17)
-       ViewZen    -> cut (renderZenViewWithCaps caps theme model)
-       ViewGraph  -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
-       ViewMosaic -> asciiFor gs (renderMosaicViewWithDimsAndCaps caps theme dims model)
-       ViewPlain  -> asciiFor gs (renderPlainView model)
-       ViewLinear -> asciiFor gs (renderLinearView model)
+       ViewZen       -> cut (renderZenViewWithCaps caps theme model)
+       ViewGraph     -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
+       ViewDashboard -> asciiFor gs (renderDashboard caps theme dims defaultDashboardOptions (bmFinality model) model)
+       ViewMosaic    -> asciiFor gs (renderMosaicViewWithDimsAndCaps caps theme dims model)
+       ViewPlain     -> asciiFor gs (renderPlainView model)
+       ViewLinear    -> asciiFor gs (renderLinearView model)
 
 -- | Formats the default Graph Frontier view with optional keyboard selection cursor (§12.1, §12.6).
 renderGraphViewSelected :: Maybe Int -> BuildModel -> Text

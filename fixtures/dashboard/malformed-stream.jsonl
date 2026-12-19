@@ -1,0 +1,5 @@
+{"v":1,"seq":1,"t":1000000,"src":"buildr","kind":"BuildStarted","valueKind":"reported","buildrVersion":"0.1.0.0","cabalVersion":"3.16.1.0","ghcVersion":"9.10.3","profile":"-O1","userFlags":[]}
+not-valid-json
+{"v":1,"seq":2,"t":2000000,"src":"plan","kind":"PlanReady","valueKind":"reported","units":[{"puId":"demo-0.1.0-inplace","puPackage":"demo","puVersion":"0.1.0","puComponent":"lib","puStyle":"local","puDependencies":[],"puRebuildReason":null}]}
+{"v":1,"seq":3,"t":3000000,"src":"ghc","kind":"FutureUnknownKind","valueKind":"reported"}
+{"v":1,"seq":4,"t":50000000,"src":"cabal","kind":"UnitStarted","valueKind":"observed","unit":"demo-0.1.0-inplace"}

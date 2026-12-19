@@ -69,6 +69,7 @@ pureDetectGlyphSet env
 -- | Closed sum of user-selectable viewing modes (§18).
 data ViewMode
   = ViewGraph
+  | ViewDashboard
   | ViewZen
   | ViewMosaic
   | ViewPlain

@@ -89,6 +89,7 @@ import Buildr.Config
     ( BuildConfig(..),
       ResolvedBuildConfig(..),
       resolveEffectiveConfig )
+import Buildr.Dashboard ( dashboardOptionsFromEvents, renderDashboard )
 import Buildr.Error ( describeConfigError )
 import Buildr.Event ( StreamFinality (..), StreamValidationResult (..), validateEventLines )
 import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
@@ -106,7 +107,7 @@ import Buildr.Ipc
     ( detectIpcTransport,
       resolveIpcPath,
       IpcTransportKind(TransportUnixSocket, TransportWindowsNamedPipe) )
-import Buildr.Model ( foldEvents, initialModel )
+import Buildr.Model ( BuildFinality (FinalInterrupted), bmFinality, foldEvents, initialModel )
 import Buildr.Plan ( formatRebuildDiff, parseHiDiffs )
 import Buildr.Terminal
     ( detectTerminalCaps,
@@ -124,7 +125,7 @@ import Buildr.Theme
       parseThemeToml,
       previewTheme,
       rasikaTheme )
-import Buildr.View ( renderViewWithDimsAndCaps )
+import Buildr.View ( ViewMode (ViewDashboard), renderViewWithDimsAndCaps )
 import Control.Exception ( SomeException, try )
 import Data.Char ( isDigit )
 import Data.List ( intercalate, isPrefixOf )
@@ -342,7 +343,15 @@ runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = 
       if finalOnly || not outTty || not inTty
         then do
           let finalModel = foldEvents initialModel events
-          TIO.putStr (renderViewWithDimsAndCaps caps theme dims (effectiveViewMode viewMode dims) Nothing finalModel)
+              effMode = effectiveViewMode viewMode dims
+          if effMode == ViewDashboard
+            then do
+              let opts = dashboardOptionsFromEvents events
+                  finality = case svrFinality vr of
+                    StreamIncomplete _ -> FinalInterrupted
+                    StreamComplete     -> bmFinality finalModel
+              TIO.putStr (renderDashboard caps theme dims opts finality finalModel)
+            else TIO.putStr (renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel)
         else runTimedReplay caps theme viewMode speed startPaused events
       exitSuccess
 

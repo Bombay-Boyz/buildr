@@ -9,6 +9,21 @@ module Audit
   ) where
 
 import Buildr.Core
+import Buildr.Dashboard
+  ( CriticalPathInfo (..)
+  , CriticalPathResult (..)
+  , DashboardOptions (..)
+  , DashboardProjection (..)
+  , PhaseShare (..)
+  , computeDashboardCriticalPath
+  , dashboardOptionsFromEvents
+  , deduplicateDiagnostics
+  , defaultDashboardOptions
+  , finalityLabel
+  , phaseDistributionLargestRemainder
+  , projectDashboard
+  , renderDashboard
+  )
 import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, planIsFresh, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
 import Buildr.Cli.Watch
@@ -842,7 +857,7 @@ runMultiPackageTests = do
 -- have no IO in their signatures. Compare is pure except its persistence.
 runArchitectureTest :: IO Bool
 runArchitectureTest = do
-  let pureMods = ["Event", "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "View", "Editor", "Caps", "Width", "Compare"]
+  let pureMods = ["Event", "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "View", "Dashboard", "Editor", "Caps", "Width", "Compare"]
       adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
       ioAllowed = ["Compare"]
   bad <- fmap concat $ forM pureMods $ \m -> do
@@ -885,7 +900,7 @@ prop_asciiGlyphSetRendersOnlyAscii = forAll genModelWithDiags $ \m ->
   forAll (choose (4, 60)) $ \rows -> forAll (choose (20, 200)) $ \cols ->
     let dims = TerminalDimensions rows cols
         views = [ renderViewWithDimsAndCaps asciiCaps rasikaTheme dims v (Just 0) m
-                | v <- [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
+                | v <- [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
         summary = renderSummaryBlockWithCaps asciiCaps rasikaTheme m 1234567890
         diags = [ formatDiagnosticWithCaps asciiCaps st d | d <- bmDiagnostics m, st <- [ErrorClassic, ErrorFriendly] ]
         estimate = maybe "" (asciiFor GlyphAscii7) (renderEstimate (NoHistory 3))
@@ -1020,7 +1035,7 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
       evs = evs0 <> [mkEvent 9999 (lastT + 1) SrcBuildr ValueDerived (PayloadBuildDone outcome (BuildCounts 0 0 0 0 0) wallNs)]
       m = foldEvents initialModel evs
       dims = TerminalDimensions 80 400
-      rendered = [ stripAnsi (renderViewWithDimsAndCaps defaultCaps rasikaTheme dims v Nothing m) | v <- [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
+      rendered = [ stripAnsi (renderViewWithDimsAndCaps defaultCaps rasikaTheme dims v Nothing m) | v <- [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
               <> [ stripAnsi (renderSummaryBlockWithCaps defaultCaps rasikaTheme m wallNs) ]
       toks = concatMap numberTokens rendered
       -- what the events actually contain
@@ -1033,14 +1048,36 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
       alOf _ = 0
       stamps = map eventTimestamp evs
       diffsMs = [ (a - b) `div` 1000000 | a <- stamps, b <- stamps, a >= b ]
+      round10Diffs = [ ((a - b + 5000000) `div` 10000000) * 10 | a <- stamps, b <- stamps, a >= b ]
       -- independent critical path: brute force within each unit (modules are keyed by unit)
       perUnitPath = [ bruteForcePath m { bmUnits = Map.singleton k u } | (k, u) <- Map.toList (bmUnits m) ]
-      timeCands = phaseMs <> perModule msOf <> diffsMs <> perUnitPath <> [wallNs `div` 1000000, 0]
+      -- Dashboard Rev 1.2 §11 also weights compiling/incomplete modules by reported phase sum or elapsed ms.
+      bruteForceMeasuredPath um =
+        let mods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits um))
+            byName = Map.fromList [ (miName x, x) | x <- mods ]
+            w x =
+              let psum = sum (map fst (Map.elems (miPhases x)))
+              in if psum > 0
+                   then psum
+                   else case miTiming x of
+                          Just t | Just d <- mtDurationMs t, d > 0 -> d
+                          _ -> case miStatus x of
+                                 ModDone d _ | d > 0 -> d
+                                 ModCompiling _ | Just s <- miStartNs x, bmClockNs um > s -> (bmClockNs um - s) `div` 1000000
+                                 _ -> 0
+            go seen x = w x + maximum (0 : [ go (miName x : seen) d | dn <- Set.toList (miDependencies x)
+                                                                   , dn `notElem` (miName x : seen)
+                                                                   , Just d <- [Map.lookup dn byName] ])
+        in maximum (0 : map (go []) mods)
+      perUnitMeasuredPath = [ bruteForceMeasuredPath m { bmUnits = Map.singleton k u } | (k, u) <- Map.toList (bmUnits m) ]
+      timeCands = phaseMs <> perModule msOf <> diffsMs <> round10Diffs <> perUnitPath <> perUnitMeasuredPath <> [wallNs `div` 1000000, 0]
       sizeCands = allocs <> perModule alOf <> [0]
       rawInts = [ read (T.unpack d) :: Integer | d <- digitRuns (T.pack (concatMap (BSC8.unpack . encodeEventLine) evs)) ]
       nMods = sum [ Map.size (uiModules u) | u <- Map.elems (bmUnits m) ]
       bound = toInteger (nMods + Map.size (bmUnits m) + length (bmDiagnostics m))
-      percents = [ (100 * a) `div` b | a <- [0 .. bound], b <- [1 .. bound], a <= b ]
+      phasePercents = map (toInteger . psPercent)
+        (phaseDistributionLargestRemainder (Map.fromListWith (+) [ (ph, ms) | e <- evs, PayloadModulePhase _ _ ph ms _ <- [eventPayload e], ms > 0 ]))
+      percents = [ (100 * a) `div` b | a <- [0 .. bound], b <- [1 .. bound], a <= b ] <> phasePercents
       secOf ms = formatDurationMs ms
       okTok t = case t of
         TokMs v   -> v `elem` timeCands
@@ -1123,7 +1160,7 @@ prop_parseTimingLineRejectsNegative (Positive t) =
 -- live TUI and routing human output to stderr.
 prop_outputPlanJsonStdoutIsolated :: Property
 prop_outputPlanJsonStdoutIsolated =
-  forAll (elements [ViewGraph, ViewZen, ViewMosaic, ViewPlain, ViewLinear]) $ \mode ->
+  forAll (elements [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]) $ \mode ->
   forAll (arbitrary :: Gen Bool) $ \outIsTty ->
   forAll (elements [Nothing, Just "trace.jsonl", Just "-"]) $ \sink ->
     let plan = makeOutputPlan sink mode outIsTty
@@ -1906,6 +1943,239 @@ runStep3BTests = do
 
 -- ---------------------------------------------------------------------------
 
+-- | Step 4 · Dashboard Rev 1.2 behind @--view dashboard@ (DASH-01..DASH-14).
+runStep4DashboardTests :: IO Bool
+runStep4DashboardTests = do
+  let uid = UnitId "pkg-0.1.0-inplace"
+      mkPU u pkg ver comp style = PlanUnit u pkg ver comp style [] Nothing
+      mkMod name st deps srcDeps phases =
+        let base = mkModuleInfo (ModuleName name) uid st (Set.fromList (map ModuleName deps)) False phases
+        in base { miSourceDeps = Set.fromList (map ModuleName srcDeps) }
+
+      -- DASH-01: CLI & Config dispatch accepts dashboard, rejects default/mockup/unknown
+      cliBuildOk = case partitionCliArgs True ["--view", "dashboard"] of
+        InvokeCommand (CmdBuild opts) -> cboViewMode opts == Just ViewDashboard
+        _ -> False
+      cliBuildRejects = all (\bad -> case partitionCliArgs True ["--view", bad] of
+        InvokeFailure _ -> True; _ -> False) ["default", "mockup", "bogus"]
+      cliReplayOk = case partitionCliArgs True ["replay", "a.jsonl", "--view", "dashboard"] of
+        InvokeCommand (CmdReplay opts) -> roView opts == ViewDashboard
+        _ -> False
+      cliReplayRejects = all (\bad -> case partitionCliArgs True ["replay", "a.jsonl", "--view", bad] of
+        InvokeFailure _ -> True; _ -> False) ["default", "mockup", "bogus"]
+      cfgOk = case parseTomlLine "view" "\"dashboard\"" of
+        Right f -> cfgViewMode (f (BuildConfig Nothing Nothing Nothing Nothing Nothing)) == Just ViewDashboard
+        Left _  -> False
+      cfgRejects = all (\bad -> case parseTomlLine "view" bad of
+        Left _ -> True; Right _ -> False) ["\"default\"", "\"mockup\"", "\"unknown\""]
+
+      -- DASH-02: Zero excluded mockup fields in Dashboard output
+      mSample = foldEvents initialModel
+        [ mkEvent 1 1000000 SrcBuildr ValueReported (PayloadBuildStarted "0.1.0" "3.16" "9.10.3" "-O1" [])
+        , mkEvent 2 2000000 SrcPlan ValueReported (PayloadPlanReady [mkPU uid "pkg" "0.1.0" "lib" StyleLocal])
+        , mkEvent 3 3000000 SrcGhc ValueObserved (PayloadModuleStarted uid "Main" 1 1 "src/Main.hs" "Main.o" Nothing)
+        , mkEvent 4 50000000 SrcGhc ValueReported (PayloadModulePhase uid "Main" "Parser" 20 1000)
+        , mkEvent 5 90000000 SrcGhc ValueObserved (PayloadModuleFinished uid "Main")
+        , mkEvent 6 100000000 SrcCabal ValueObserved (PayloadUnitCompleted uid 0)
+        , mkEvent 7 110000000 SrcBuildr ValueDerived (PayloadBuildDone BuildSuccess (BuildCounts 1 0 0 0 0) 110000000)
+        ]
+      optsSample = defaultDashboardOptions
+        { doWallNs = Just 110000000
+        , doUnitMeta = Map.singleton uid (mkPU uid "pkg" "0.1.0" "lib" StyleLocal)
+        }
+      fullFrame = T.toLower (stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 30 120) optsSample FinalSuccess mSample))
+      excludedTerms =
+        [ "cpu core", "per-core", "peak memory", "gc %", "exports", "changed symbols"
+        , "behaviour sample", "release suggestion", "patch suggestion", "pure-function"
+        , "space-leak", "fusion result", "artifact path", "reproducibility", "vs 1.4.0"
+        ]
+      noMockupFieldsOk = all (\term -> not (term `T.isInfixOf` fullFrame)) excludedTerms
+
+      -- DASH-03: Breakpoints and frame height budget <= H - 1
+      dimsList = [TerminalDimensions 8 80, TerminalDimensions 24 50, TerminalDimensions 24 70, TerminalDimensions 20 90, TerminalDimensions 24 120]
+      budgetOk = all (\d ->
+        let ls = T.lines (renderDashboard defaultCaps rasikaTheme d optsSample FinalSuccess mSample)
+        in length ls <= max 1 (tdRows d - 1) || tdRows d < 10 && length ls <= 1
+        ) dimsList
+      -- Narrow height drops analytics, never crashes; 60-79 omits analytics
+      frame70 = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 24 70) optsSample FinalSuccess mSample)
+      breakpoint70Ok = not ("reported compiler phase work:" `T.isInfixOf` frame70)
+      frame90 = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 20 90) optsSample FinalSuccess mSample)
+      breakpoint90Ok = "reported compiler phase work:" `T.isInfixOf` frame90 && not ("slots:" `T.isInfixOf` frame90)
+      frame120 = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 24 120) optsSample FinalSuccess mSample)
+      breakpoint120Ok = "slots:" `T.isInfixOf` frame120 && "top timings:" `T.isInfixOf` frame120
+      -- Pinned overflow keeps all pinned rows and prints explicit warning
+      manyCompiling = Map.fromList
+        [ (ModuleName ("M" <> T.pack (show i)), mkMod ("M" <> T.pack (show i)) (ModCompiling 100) [] [] Map.empty)
+        | i <- [1 :: Int .. 10]
+        ]
+      mPinned = initialModel { bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" (UnitBuilding 0) manyCompiling) }
+      pinnedFrame = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 10 100) defaultDashboardOptions FinalRunning mPinned)
+      pinnedOverflowOk = "window too short for pinned rows" `T.isInfixOf` pinnedFrame
+        && all (\i -> ("M" <> T.pack (show i)) `T.isInfixOf` pinnedFrame) [1 :: Int .. 10]
+
+      -- DASH-04: Version dropped when hierW < 24 (cols < 54 -> zen; test at cols=60 -> hierW=30 keeps version)
+      verFrame60 = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 24 60) optsSample FinalSuccess mSample)
+      verOk = "pkg-0.1.0" `T.isInfixOf` verFrame60
+
+      -- DASH-05: Folding pins compiling/failed/blocked + 3 recent done, folds rest
+      foldMods = Map.fromList $
+        [ (ModuleName "C1", mkMod "C1" (ModCompiling 100) [] [] Map.empty)
+        , (ModuleName "F1", mkMod "F1" (ModFailed 1) [] [] Map.empty)
+        , (ModuleName "B1", mkMod "B1" (ModBlocked "F1") [] [] Map.empty)
+        , (ModuleName "S1", mkMod "S1" (ModSkipped "unchanged") [] [] Map.empty)
+        ] <> [ (ModuleName ("D" <> T.pack (show i)), mkMod ("D" <> T.pack (show i)) (ModDone (fromIntegral i * 10) 0) [] [] Map.empty)
+             | i <- [1 :: Int .. 6] ]
+      mFold = initialModel
+        { bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" (UnitBuilding 0) foldMods)
+        , bmRecentDone = [(uid, "D6"), (uid, "D5"), (uid, "D4")]
+        }
+      foldFrame = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 30 120) defaultDashboardOptions FinalRunning mFold)
+      foldOk = all (`T.isInfixOf` foldFrame) ["C1", "F1", "B1", "D6", "D5", "D4", "3 done", "1 skipped"]
+        && not (" D1 " `T.isInfixOf` foldFrame)
+
+      -- DASH-06: Largest-remainder phase distribution sums to 100; top 4 + Other; empty -> []
+      ps = phaseDistributionLargestRemainder (Map.fromList [("P1", 1), ("P2", 1), ("P3", 1), ("P4", 1), ("P5", 1), ("P6", 1)])
+      phasesOk = sum (map psPercent ps) == 100
+        && length ps == 5
+        && psLabel (last ps) == "Other"
+        && null (phaseDistributionLargestRemainder Map.empty)
+        && null (phaseDistributionLargestRemainder (Map.fromList [("Zero", 0)]))
+
+      -- DASH-07: Top timings caps at 4 + "+N others" only when omitted > 0
+      projFold = projectDashboard defaultDashboardOptions FinalRunning mFold
+      topOk = length (dpTopTimings projFold) == 4 && dpOmittedTimings projFold == 2
+      projSample = projectDashboard optsSample FinalSuccess mSample
+      topNoMoreOk = length (dpTopTimings projSample) == 1 && dpOmittedTimings projSample == 0
+
+      -- DASH-08: Strict overrun check (el * 2 > med * 3) & ETA omitted when any remaining untimed
+      overrunEq = dpOverrunText (projectDashboard (defaultDashboardOptions { doWallNs = Just 15000000000, doUsualTime = Just 10000 }) FinalSuccess mSample)
+      overrunOver = dpOverrunText (projectDashboard (defaultDashboardOptions { doWallNs = Just 15010000000, doUsualTime = Just 10000 }) FinalSuccess mSample)
+      overrunOk = isNothing overrunEq && isJust overrunOver
+      mEta = initialModel { bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" UnitPlanned (Map.fromList
+        [ ("A", mkMod "A" ModPending [] [] Map.empty)
+        , ("B", mkMod "B" ModPending [] [] Map.empty)
+        ])) }
+      etaPartial = projectDashboard (defaultDashboardOptions { doHistoryLoaded = Map.singleton (uid, "A") 100 }) FinalRunning mEta
+      etaFull = projectDashboard (defaultDashboardOptions { doHistoryLoaded = Map.fromList [((uid, "A"), 100), ((uid, "B"), 250)] }) FinalRunning mEta
+      etaOk = isNothing (dpOverallEtaMs etaPartial)
+        && dpRemainingTimed etaPartial == 1 && dpRemainingUntimed etaPartial == 1
+        && dpOverallEtaMs etaFull == Just 350
+
+      -- DASH-09: Diagnostic deduplication preserves arrival order
+      mkDiag ln msg = DiagnosticPayload SeverityWarning (Just 123) (SourceSpan "src/A.hs" ln 1 ln 5) [msg] [] Nothing
+      dRecs =
+        [ DiagnosticRecord (Just uid) (mkDiag 10 "dup") 1
+        , DiagnosticRecord (Just uid) (mkDiag 20 "second") 2
+        , DiagnosticRecord (Just uid) (mkDiag 10 "dup") 3
+        ]
+      deduped = deduplicateDiagnostics dRecs
+      dedupOk = map drArrivalIndex deduped == [1, 2]
+
+      -- DASH-10: Critical path (SOURCE excluded, cyclic, partial, no-edges, estimated)
+      mSrcCycle = initialModel
+        { bmLocalUnits = Set.singleton uid
+        , bmGraphCoverage = Map.singleton uid GraphComplete
+        , bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" (UnitCompleted 0) (Map.fromList
+            [ ("A", mkMod "A" (ModDone 100 0) [] ["B"] (Map.singleton "P" (100, 0)))
+            , ("B", mkMod "B" (ModDone 200 0) ["A"] [] (Map.singleton "P" (200, 0)))
+            ]))
+        }
+      cpSrcOk = case computeDashboardCriticalPath defaultDashboardOptions mSrcCycle of
+        CpPath info -> cpDurationMs info == 300 && not (cpPartialGraph info) && not (cpIncompleteTime info)
+        _ -> False
+      mRealCycle = initialModel
+        { bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" (UnitCompleted 0) (Map.fromList
+            [ ("A", mkMod "A" (ModDone 100 0) ["B"] [] Map.empty)
+            , ("B", mkMod "B" (ModDone 200 0) ["A"] [] Map.empty)
+            ]))
+        }
+      cpCyclicOk = computeDashboardCriticalPath defaultDashboardOptions mRealCycle == CpCyclic
+      mNoEdges = initialModel
+        { bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" (UnitCompleted 0) (Map.fromList
+            [ ("A", mkMod "A" (ModDone 100 0) [] [] Map.empty)
+            , ("B", mkMod "B" (ModDone 250 0) [] [] Map.empty)
+            ]))
+        }
+      cpNoEdgesOk = computeDashboardCriticalPath defaultDashboardOptions mNoEdges == CpNoEdges (Just ((uid, "B"), 250))
+
+      -- DASH-11: Finality labels & elapsed before interruption
+      finalityOk = map finalityLabel [FinalSuccess, FinalFailure, FinalCancelled, FinalInterrupted, FinalBuildrError, FinalRunning]
+        == ["SUCCESS", "FAILED", "CANCELLED", "INTERRUPTED / INCOMPLETE", "BUILDR ERROR", "BUILDING"]
+      interruptedFrame = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 24 120)
+        (defaultDashboardOptions { doElapsedNs = Just 250000000 }) FinalInterrupted mSample)
+      elapsedLabelOk = "INTERRUPTED / INCOMPLETE" `T.isInfixOf` interruptedFrame
+        && "elapsed before interruption" `T.isInfixOf` interruptedFrame
+
+      -- DASH-12: Pure-ASCII safety under GlyphAscii7
+      dashAsciiCaps = defaultCaps { tcGlyphSet = GlyphAscii7, tcColorDepth = DepthMonochrome }
+      asciiFrame = renderDashboard dashAsciiCaps rasikaTheme (TerminalDimensions 24 120) optsSample FinalSuccess mSample
+      asciiOk = T.all (< '\x80') asciiFrame
+
+      -- DASH-13: Checked-in fixtures decode cleanly (and malformed reports incomplete)
+      loadFixture p = do
+        raw <- BSC8.lines <$> BSC8.readFile ("fixtures/dashboard" </> p)
+        pure (validateEventLines raw)
+  vrOk <- loadFixture "complete-success.jsonl"
+  vrWarn <- loadFixture "partial-warnings.jsonl"
+  vrFail <- loadFixture "failure-keep-going.jsonl"
+  vrCancel <- loadFixture "cancelled.jsonl"
+  vrMal <- loadFixture "malformed-stream.jsonl"
+  let fixturesOk =
+        svrFinality vrOk == StreamComplete
+          && svrFinality vrWarn == StreamComplete
+          && svrFinality vrFail == StreamComplete
+          && svrFinality vrCancel == StreamComplete
+          && (case svrFinality vrMal of StreamIncomplete _ -> True; _ -> False)
+          && not (null (svrAnomalies vrMal))
+          && doWallNs (dashboardOptionsFromEvents (svrAcceptedEvents vrOk)) == Just 210000000
+          && dpWarnings (projectDashboard (dashboardOptionsFromEvents (svrAcceptedEvents vrWarn)) FinalSuccess (foldEvents initialModel (svrAcceptedEvents vrWarn))) == 1
+
+      -- DASH-14: Scale / stress render timing (1,000 modules / 8,000 edges / 120x40)
+      mkGraphModel :: Int -> Int -> BuildModel
+      mkGraphModel nMods deg =
+        let mods = Map.fromList
+              [ (ModuleName ("M" <> T.pack (show i)),
+                 mkMod ("M" <> T.pack (show i)) (ModDone (fromIntegral ((i `mod` 50) + 1)) 0)
+                   [ "M" <> T.pack (show j) | j <- [max 0 (i - deg) .. i - 1] ]
+                   [] (Map.singleton "CodeGen" (fromIntegral ((i `mod` 50) + 1), 0)))
+              | i <- [0 .. nMods - 1]
+              ]
+        in initialModel { bmUnits = Map.singleton uid (mkUnitInfo uid "big" (UnitCompleted 0) mods) }
+      m1k = mkGraphModel 1000 8
+      m2k = mkGraphModel 2000 8
+  t0 <- getMonotonicTimeNSec
+  let out1k = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalSuccess m1k
+  _ <- evaluate (T.length out1k)
+  t1 <- getMonotonicTimeNSec
+  let out2k = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalSuccess m2k
+  _ <- evaluate (T.length out2k)
+  let ms1k = fromIntegral (t1 - t0) / (1_000_000 :: Double)
+      perfOk = not (T.null out1k) && not (T.null out2k)
+
+  let checks :: [(String, Bool)]
+      checks =
+        [ ("cliBuildOk", cliBuildOk), ("cliBuildRejects", cliBuildRejects)
+        , ("cliReplayOk", cliReplayOk), ("cliReplayRejects", cliReplayRejects)
+        , ("cfgOk", cfgOk), ("cfgRejects", cfgRejects)
+        , ("noMockupFieldsOk", noMockupFieldsOk)
+        , ("budgetOk", budgetOk), ("breakpoint70Ok", breakpoint70Ok)
+        , ("breakpoint90Ok", breakpoint90Ok), ("breakpoint120Ok", breakpoint120Ok)
+        , ("pinnedOverflowOk", pinnedOverflowOk), ("verOk", verOk)
+        , ("foldOk", foldOk), ("phasesOk", phasesOk)
+        , ("topOk", topOk), ("topNoMoreOk", topNoMoreOk)
+        , ("overrunOk", overrunOk), ("etaOk", etaOk), ("dedupOk", dedupOk)
+        , ("cpSrcOk", cpSrcOk), ("cpCyclicOk", cpCyclicOk), ("cpNoEdgesOk", cpNoEdgesOk)
+        , ("finalityOk", finalityOk), ("elapsedLabelOk", elapsedLabelOk)
+        , ("asciiOk", asciiOk), ("fixturesOk", fixturesOk), ("perfOk", perfOk)
+        ]
+      bad = [ k | (k, v) <- checks, not v ]
+  when (not (null bad)) $
+    putStrLn ("  Step 4 Dashboard failures: " <> show bad)
+  putStrLn ("  Step 4 Dashboard tests: " <> (if null bad then "PASS" else "FAIL")
+            <> " (1000-mod render: " <> show (round ms1k :: Int) <> " ms)")
+  pure (null bad)
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -1953,6 +2223,7 @@ runAuditTests = do
   r2c  <- runStep2CTests
   r3a  <- runStep3ATests
   r3b  <- runStep3BTests
+  r4   <- runStep4DashboardTests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1964,6 +2235,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

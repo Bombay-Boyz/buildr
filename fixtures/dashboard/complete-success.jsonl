@@ -1,0 +1,13 @@
+{"v":1,"seq":1,"t":1000000,"src":"buildr","kind":"BuildStarted","valueKind":"reported","buildrVersion":"0.1.0.0","cabalVersion":"3.16.1.0","ghcVersion":"9.10.3","profile":"-O1","userFlags":[]}
+{"v":1,"seq":2,"t":2000000,"src":"plan","kind":"PlanReady","valueKind":"reported","units":[{"puId":"demo-0.1.0-inplace","puPackage":"demo","puVersion":"0.1.0","puComponent":"lib","puStyle":"local","puDependencies":[],"puRebuildReason":null}]}
+{"v":1,"seq":3,"t":3000000,"src":"graph","kind":"GraphKnown","valueKind":"reported","unit":"demo-0.1.0-inplace","modules":[{"name":"A","sourcePath":"src/A.hs","isBoot":false},{"name":"B","sourcePath":"src/B.hs","isBoot":false}],"edges":[{"source":"B","target":"A","isSourceImport":false}],"origin":"source-scan","coverage":"partial","unreadableFiles":0}
+{"v":1,"seq":4,"t":4000000,"src":"cabal","kind":"UnitStarted","valueKind":"observed","unit":"demo-0.1.0-inplace"}
+{"v":1,"seq":5,"t":5000000,"src":"ghc","kind":"ModuleStarted","valueKind":"observed","unit":"demo-0.1.0-inplace","module":"A","k":1,"n":2,"sourcePath":"src/A.hs","obj":"dist/A.o","reason":null}
+{"v":1,"seq":6,"t":50000000,"src":"ghc","kind":"ModulePhase","valueKind":"reported","unit":"demo-0.1.0-inplace","module":"A","phase":"Parser","ms":12,"alloc":1024}
+{"v":1,"seq":7,"t":90000000,"src":"ghc","kind":"ModulePhase","valueKind":"reported","unit":"demo-0.1.0-inplace","module":"A","phase":"Simplifier","ms":38,"alloc":4096}
+{"v":1,"seq":8,"t":95000000,"src":"ghc","kind":"ModuleFinished","valueKind":"observed","unit":"demo-0.1.0-inplace","module":"A"}
+{"v":1,"seq":9,"t":100000000,"src":"ghc","kind":"ModuleStarted","valueKind":"observed","unit":"demo-0.1.0-inplace","module":"B","k":2,"n":2,"sourcePath":"src/B.hs","obj":"dist/B.o","reason":null}
+{"v":1,"seq":10,"t":180000000,"src":"ghc","kind":"ModulePhase","valueKind":"reported","unit":"demo-0.1.0-inplace","module":"B","phase":"CodeGen","ms":70,"alloc":8192}
+{"v":1,"seq":11,"t":185000000,"src":"ghc","kind":"ModuleFinished","valueKind":"observed","unit":"demo-0.1.0-inplace","module":"B"}
+{"v":1,"seq":12,"t":200000000,"src":"cabal","kind":"UnitCompleted","valueKind":"observed","unit":"demo-0.1.0-inplace","exitCode":0}
+{"v":1,"seq":13,"t":210000000,"src":"buildr","kind":"BuildDone","valueKind":"derived","outcome":"BuildSuccess","counts":{"bcDone":2,"bcFailed":0,"bcBlocked":0,"bcNotReached":0,"bcSkipped":0},"wallNs":210000000}

@@ -42,7 +42,7 @@ import Buildr.Event
       spanKnown,
       UnitId )
 import Buildr.Grammar
-    ( asciiFor, ViewMode(ViewGraph, ViewMosaic, ViewZen) )
+    ( asciiFor, ViewMode(ViewDashboard, ViewGraph, ViewMosaic, ViewZen) )
 import Buildr.Hinsight
     ( applyHoleFitToFile,
       checkHinsightGate,
@@ -115,6 +115,7 @@ data KeyEvent
 handleTuiKey :: KeyEvent -> TuiState -> TuiState
 handleTuiKey ev s = case ev of
   KeyChar 'g' -> s { tsViewMode = ViewGraph }
+  KeyChar 'd' -> s { tsViewMode = ViewDashboard }
   KeyChar 'm' -> s { tsViewMode = ViewMosaic }
   KeyChar 'z' -> s { tsViewMode = ViewZen }
   KeyChar 't' -> s { tsShowWarnings = not (tsShowWarnings s) }
