@@ -465,7 +465,7 @@ runCompareTests = do
                     | (i, (m, ms)) <- zip [0 ..] compiled ]
           <> [ ev 50 (PayloadDiagnostic (Just u) w) | w <- warns ]
           <> [ ev 60 (PayloadBuildDone BuildSuccess (BuildCounts 0 0 0 0 0) 1) ]
-      summ opt = summarizeBuild "/p" "9.10.1" "3.12.1.0" opt
+      summ opt = summarizeBuild "/p" "9.10.1" "3.12.1.0" opt (Just 4)
       s1 = summ "cabal-default" 2000000000 (build [("A", 40), ("B", 30)] [warnAt 4 "unused x"])
       -- line moved 4 -> 9 but same warning: must count as unchanged, not new+resolved
       s2 = summ "cabal-default" 1500000000 (build [("B", 50)] [warnAt 9 "unused x", warnAt 2 "shadowing"])
@@ -662,8 +662,8 @@ runSmallDefectTests = do
       plain = stripAnsi (renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 120) Nothing m)
       e1 = "(last: Renamer/typechecker)" `T.isInfixOf` plain
       e2 = "Units: 1 local · 1 deps" `T.isInfixOf` plain
-      key mo = HistoryKey "/p" "app-inplace" mo "9.10.1" "3.12" "cabal-default"
-      other = HistoryKey "/other" "x" "Gone" "9.10.1" "3.12" "cabal-default"
+      key mo = HistoryKey "/p" "app-inplace" mo "9.10.1" "3.12" "cabal-default" Nothing
+      other = HistoryKey "/other" "x" "Gone" "9.10.1" "3.12" "cabal-default" Nothing
       cache = foldl (\c k -> insertTiming k 10 1 c) emptyHistoryCache [key "A", key "Deleted", other]
       HistoryCache pruned = pruneHistory (\k -> hkProjectPath k == "/p") (\k -> hkModule k == "A") cache
       e3 = Set.fromList (Map.keys pruned) == Set.fromList [key "A", other]   -- deleted module dropped, other project kept
@@ -1434,7 +1434,7 @@ runAtomicPersistenceTests = do
     -- 1. 8 concurrent history updates preserve all 8 keys
     donesH <- replicateM 8 newEmptyMVar
     forM_ (zip [1 :: Int ..] donesH) $ \(i, done) -> forkIO $ do
-      let key = HistoryKey d "u1" ("Mod" <> T.pack (show i)) "9.10.3" "3.16" "-O1"
+      let key = HistoryKey d "u1" ("Mod" <> T.pack (show i)) "9.10.3" "3.16" "-O1" (Just 4)
       _ <- updateHistoryCache histPath (insertTiming key (fromIntegral i * 10) (fromIntegral i * 100))
       putMVar done ()
     mapM_ takeMVar donesH
@@ -1445,7 +1445,7 @@ runAtomicPersistenceTests = do
     donesS <- replicateM 8 newEmptyMVar
     forM_ (zip [1 :: Int ..] donesS) $ \(i, done) -> forkIO $ do
       let proj = d </> ("proj-" <> show i)
-          s = summarizeBuild proj "9.10.3" "3.16" "-O1" 1000000 initialModel
+          s = summarizeBuild proj "9.10.3" "3.16" "-O1" (Just 4) 1000000 initialModel
       savePreviousSummary sumPath s
       putMVar done ()
     mapM_ takeMVar donesS
@@ -1454,7 +1454,7 @@ runAtomicPersistenceTests = do
 
     -- 3. Deterministic maxHistoryEntries cap even when sameBuild alone exceeds it
     let bigEntries = Map.fromList
-          [ (HistoryKey d "u1" ("M" <> T.pack (show i)) "9.10.3" "3.16" "-O1", ModuleTimingHistory [1] [10])
+          [ (HistoryKey d "u1" ("M" <> T.pack (show i)) "9.10.3" "3.16" "-O1" (Just 4), ModuleTimingHistory [1] [10])
           | i <- [1 .. maxHistoryEntries + 50]
           ]
         pruned = pruneHistory (const True) (const True) (HistoryCache bigEntries)
@@ -1589,7 +1589,7 @@ runWatchRaceTests = do
 runStep2ATests :: IO Bool
 runStep2ATests = do
   -- F-07: rolling-origin forecast error (predict strictly from prior runs)
-  let k1 = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1"
+  let k1 = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1" Nothing
       -- newest-first: chronological [100, 100, 200] -> errors |100-100|=0, |200-100|=100
       cStep = HistoryCache (Map.singleton k1 (ModuleTimingHistory [200, 100, 100] [0, 0, 0]))
       okF07 = computeMedianAbsoluteError cStep == Just 100.0
@@ -1669,6 +1669,61 @@ runStep2ATests = do
               <> " cycle=" <> show (okCycle, okSourceOk) <> " F10=" <> show okF10)
   pure ok
 
+-- | Step 2B regression tests: F-18 shared validator & History/BuildSummary v2.
+runStep2BTests :: IO Bool
+runStep2BTests = do
+  -- 1. RawGhcDiagnostic rejects unexpected JSON type for "message"
+  let badDiag = "{\"severity\":\"Error\",\"message\":123}"
+      okBadDiag = isNothing (parseGhcDiagnosticJson badDiag)
+
+  -- 2. Stream validator: seq monotonicity, trailing after BuildDone, unknown kind, malformed JSON
+  let evStart = encodeEventLine (mkEvent 1 10 SrcBuildr ValueObserved (PayloadBuildStarted "0.1" "3.16" "9.10" "-O1" []))
+      evWork  = encodeEventLine (mkEvent 2 20 SrcGhc ValueObserved (PayloadUnitStarted "u1"))
+      evDupS  = encodeEventLine (mkEvent 3 30 SrcBuildr ValueObserved (PayloadBuildStarted "0.1" "3.16" "9.10" "-O1" []))
+      evOoo   = encodeEventLine (mkEvent 2 40 SrcGhc ValueObserved (PayloadUnitCompleted "u1" 0))
+      evDone  = encodeEventLine (mkEvent 4 50 SrcBuildr ValueDerived (PayloadBuildDone BuildSuccess (BuildCounts 0 0 0 0 0) 40))
+      evTrail = encodeEventLine (mkEvent 5 60 SrcGhc ValueObserved (PayloadUnitStarted "late"))
+      evUnk   = "{\"v\":1,\"seq\":6,\"t\":70,\"src\":\"buildr\",\"valueKind\":\"observed\",\"kind\":\"FutureKind\"}\n"
+      vr = validateEventLines [evStart, evWork, evDupS, evOoo, evDone, evTrail, evUnk]
+      vrBad = validateEventLines [evStart, "{bad json\n", evDone]
+      okVal = length (svrAcceptedEvents vr) == 3 -- start, work, done
+           && length (svrAllEvents vr) == 6      -- includes dup/ooo/trailing
+           && svrSkippedUnknown vr == 1
+           && not (null (svrAnomalies vr))
+           && svrFinality vr == StreamComplete
+           && (case svrFinality vrBad of StreamIncomplete _ -> True; _ -> False)
+
+  -- 3. History v2 isolates hkJobs (Nothing /= Just 4 /= Just 8) and resets v1 cache
+  let kNone = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1" Nothing
+      k4    = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1" (Just 4)
+      k8    = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1" (Just 8)
+      hc    = insertTiming k4 100 10 (insertTiming k8 50 10 (insertTiming kNone 200 10 emptyHistoryCache))
+      okJobs = computeUsualTime kNone hc == Just 200
+            && computeUsualTime k4 hc == Just 100
+            && computeUsualTime k8 hc == Just 50
+
+  tmp <- getTemporaryDirectory
+  okV1Reset <- bracket (createDirectoryIfMissing True (tmp </> "buildr-f21-v2") >> pure (tmp </> "buildr-f21-v2")) removeDirectoryRecursive $ \d -> do
+    let v1Path = d </> "history-v1.json"
+    BSC8.writeFile v1Path "{\"hcEntries\":[]}"
+    (loaded, mWarn) <- loadHistoryCacheReport v1Path
+    pure (Map.null (hcEntries loaded) && isJust mWarn)
+
+  -- 4. BuildSummary v2 marks differing jobs (incl. Nothing vs Just 4) Incomparable
+  let s4 = summarizeBuild "/p" "9.10" "3.16" "-O1" (Just 4) 1000 initialModel
+      s8 = summarizeBuild "/p" "9.10" "3.16" "-O1" (Just 8) 1000 initialModel
+      sU = summarizeBuild "/p" "9.10" "3.16" "-O1" Nothing 1000 initialModel
+      okCmp = case (compareBuilds s4 s8, compareBuilds sU s4) of
+                (Incomparable r1, Incomparable r2) ->
+                  any ("jobs" `T.isInfixOf`) r1 && any ("unknown" `T.isInfixOf`) r2
+                _ -> False
+
+  let ok = okBadDiag && okVal && okJobs && okV1Reset && okCmp
+  unless ok $
+    putStrLn ("  Step2B failed: badDiag=" <> show okBadDiag <> " val=" <> show okVal
+              <> " jobs=" <> show okJobs <> " v1Reset=" <> show okV1Reset <> " cmp=" <> show okCmp)
+  pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1714,6 +1769,7 @@ runAuditTests = do
   rf06 <- runCancellationClosureTests
   rf05 <- runWatchRaceTests
   r2a  <- runStep2ATests
+  r2b  <- runStep2BTests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1725,6 +1781,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

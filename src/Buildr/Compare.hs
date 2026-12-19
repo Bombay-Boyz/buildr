@@ -61,9 +61,9 @@ import System.Directory (XdgDirectory (..), doesFileExist, getXdgDirectory)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
--- | Bumped whenever the stored shape changes; older files are ignored.
+-- | Bumped whenever the stored shape changes; older files are ignored (v2 adds 'bsJobs').
 summaryFormatVersion :: Int
-summaryFormatVersion = 1
+summaryFormatVersion = 2
 
 data BuildSummary = BuildSummary
   { bsFormat       :: !Int
@@ -71,6 +71,7 @@ data BuildSummary = BuildSummary
   , bsGhcVersion   :: !Text
   , bsCabalVersion :: !Text
   , bsOptLevel     :: !Text
+  , bsJobs         :: !(Maybe Int)           -- ^ effective -j slot count, Nothing if implicit/unknown
   , bsOutcome      :: !Text                  -- ^ success | failed | cancelled
   , bsWallMs       :: !Int64
   , bsCompiled     :: !(Map Text Int64)      -- ^ "unit/Module" -> ms, modules GHC compiled
@@ -95,9 +96,10 @@ warningFingerprint d =
         []      -> ""
     ]
 
--- | Builds a summary purely from the final model and the measured wall time.
-summarizeBuild :: FilePath -> Text -> Text -> Text -> Int64 -> BuildModel -> BuildSummary
-summarizeBuild project ghcV cabalV opt wallNs m =
+-- | Builds a summary purely from the final model, measured wall time, and
+-- effective job slot count ('Nothing' when implicit/unknown).
+summarizeBuild :: FilePath -> Text -> Text -> Text -> Maybe Int -> Int64 -> BuildModel -> BuildSummary
+summarizeBuild project ghcV cabalV opt jobs wallNs m =
   let mods = [ (u, mi) | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u) ]
       key u mi = unUnitId (uiId u) <> "/" <> unModuleName (miName mi)
       compiled = Map.fromList [ (key u mi, ms) | (u, mi) <- mods, ModDone ms _ <- [miStatus mi] ]
@@ -108,7 +110,7 @@ summarizeBuild project ghcV cabalV opt wallNs m =
         Just BuildFailed    -> "failed"
         Just BuildCancelled -> "cancelled"
         Nothing             -> "unfinished"
-  in BuildSummary summaryFormatVersion project ghcV cabalV opt outcome
+  in BuildSummary summaryFormatVersion project ghcV cabalV opt jobs outcome
        (wallNs `div` 1000000) compiled upToDate (diags SeverityWarning) (diags SeverityError)
 
 data ModuleDelta = ModuleDelta
@@ -159,8 +161,10 @@ compareBuilds prev cur
       , [ "GHC " <> bsGhcVersion prev <> " -> " <> bsGhcVersion cur | bsGhcVersion prev /= bsGhcVersion cur ]
       , [ "cabal " <> bsCabalVersion prev <> " -> " <> bsCabalVersion cur | bsCabalVersion prev /= bsCabalVersion cur ]
       , [ "optimisation " <> bsOptLevel prev <> " -> " <> bsOptLevel cur | bsOptLevel prev /= bsOptLevel cur ]
+      , [ "jobs " <> fmtJobs (bsJobs prev) <> " -> " <> fmtJobs (bsJobs cur) | bsJobs prev /= bsJobs cur ]
       , [ "stored summary format " <> T.pack (show (bsFormat prev)) | bsFormat prev /= summaryFormatVersion ]
       ]
+    fmtJobs = maybe "unknown" (T.pack . show)
     deltas =
       [ ModuleDelta k p c
       | (k, c) <- Map.toList (bsCompiled cur)
@@ -210,7 +214,13 @@ loadAll path = do
         hPutStrLn stderr ("buildr: failed to read build summaries " <> path <> ": " <> show ex <> "; starting fresh")
         pure Map.empty
       Right bytes -> case eitherDecodeStrict bytes of
-        Right m -> pure m
+        Right m -> do
+          let current = Map.filter (\s -> bsFormat s == summaryFormatVersion) m
+              dropped = Map.size m - Map.size current
+          if dropped > 0
+            then hPutStrLn stderr ("buildr: ignoring " <> show dropped <> " legacy build summary entry(ies); expected format v" <> show summaryFormatVersion)
+            else pure ()
+          pure current
         Left err -> do
           hPutStrLn stderr ("buildr: corrupt build summaries " <> path <> " (" <> err <> "); starting fresh")
           pure Map.empty

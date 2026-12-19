@@ -39,7 +39,7 @@ import Buildr.Cli.Args
       validateTraceTargets,
       BuildOpts(BuildOpts) )
 import Buildr.Cli.Toolchain
-    ( HistoryCtx(hcOptLevel, hcProject, hcGhcVersion, hcCabalVersion),
+    ( HistoryCtx(hcOptLevel, hcJobs, hcProject, hcGhcVersion, hcCabalVersion),
       resolveCompanionBinary,
       detectHistoryCtx )
 import Buildr.Cli.Tui
@@ -103,7 +103,7 @@ import Buildr.History
       updateHistoryCache,
       HistoryCache,
       HistoryKey(HistoryKey, hkProjectPath, hkGhcVersion, hkCabalVersion,
-                 hkOptLevel, hkUnitId, hkModule) )
+                 hkOptLevel, hkJobs, hkUnitId, hkModule) )
 import Buildr.Ipc
     ( createPrivateSessionDir,
       ipcServerStats,
@@ -378,7 +378,7 @@ runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink r
               console <- newLiveConsole humanH
               -- typical (median) time per module from this project's history, same toolchain
               let usualTime uid mn = computeUsualTime
-                    (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx))
+                    (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx))
                     initialCache
               let handler ev = onIpcEvent humanH hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
               gate <- newPlanGate (isJust upfront)
@@ -507,7 +507,7 @@ runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink r
                                 then do
                                   TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme doneModel totalWallNs)
                                   sumPath <- defaultSummaryPath
-                                  savePreviousSummary sumPath (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) totalWallNs doneModel)
+                                  savePreviousSummary sumPath (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) totalWallNs doneModel)
                                 else do
                                   when (viewMode == ViewZen) $
                                     if isNoOpBuild doneModel
@@ -571,14 +571,14 @@ reportNoOp humanH caps hctx wallNs m = do
   let prevFailed = maybe False ((== "failed") . bsOutcome) prev
   TIO.hPutStr humanH (renderNoOpLine caps prevFailed m wallNs)
   hFlush humanH
-  savePreviousSummary path (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m)
+  savePreviousSummary path (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) wallNs m)
 
 -- | Prints the comparison with the previous comparable build of this project,
 -- then stores this build as the new baseline. Best-effort: never fails a build.
 reportComparison :: Handle -> GlyphSet -> HistoryCtx -> Int64 -> BuildModel -> IO ()
 reportComparison humanH glyphs hctx wallNs m = do
   path <- defaultSummaryPath
-  let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) wallNs m
+  let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) wallNs m
   prev <- loadPreviousSummary path (hcProject hctx)
   case prev of
     Just p  -> TIO.hPutStr humanH (asciiFor glyphs (renderComparison (compareBuilds p cur)))
@@ -659,6 +659,7 @@ pruneFor hctx m = pruneHistory same exists
   where
     same k = hkProjectPath k == hcProject hctx && hkGhcVersion k == hcGhcVersion hctx
           && hkCabalVersion k == hcCabalVersion hctx && hkOptLevel k == hcOptLevel hctx
+          && hkJobs k == hcJobs hctx
     exists k = case Map.lookup (UnitId (hkUnitId k)) (bmUnits m) of
       Nothing -> True
       Just u  -> Map.member (ModuleName (hkModule k)) (uiModules u)
@@ -854,7 +855,7 @@ onIpcEvent humanH hctx modelVar cacheVar record explainHoles ev = do
       -- module is not in a Done state (no fabricated values).
       case lookupModule uid modName m' of
         Just (ModDone ms alloc) -> do
-          let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx)
+          let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx)
           modifyMVar_ cacheVar (\c -> pure (insertTiming key ms alloc c))
         _ -> pure ()
     PayloadDiagnostic _ diag | explainHoles -> do

@@ -130,7 +130,7 @@ prop_foldDeterminism = forAll (listOf genEvent) $ \evs ->
 prop_historyMedianBounded :: [Positive Int64] -> Property
 prop_historyMedianBounded rawList = not (null rawList) ==>
   let ds = map getPositive (take 10 rawList)
-      key = HistoryKey "proj" "unit" "Mod" "9.10.3" "3.16.1.0" "-O1"
+      key = HistoryKey "proj" "unit" "Mod" "9.10.3" "3.16.1.0" "-O1" Nothing
       cache = foldr (\d acc -> insertTiming key d 1000 acc) emptyHistoryCache ds
   in case computeUsualTime key cache of
        Nothing -> False
@@ -162,7 +162,7 @@ prop_summaryBlockCountsMatchModel = forAll (listOf genEvent) $ \evs ->
 prop_historyCacheJsonRoundTrip :: [Positive Int64] -> Property
 prop_historyCacheJsonRoundTrip rawList = not (null rawList) ==>
   let ds = map getPositive (take 10 rawList)
-      key = HistoryKey "p" "u" "M" "9.10" "3.16" "-O1"
+      key = HistoryKey "p" "u" "M" "9.10" "3.16" "-O1" Nothing
       cache = foldr (\d acc -> insertTiming key d 1024 acc) emptyHistoryCache ds
   in Aeson.decode (Aeson.encode cache) == Just cache
 
@@ -1139,8 +1139,8 @@ prop_summaryBlockRendersStoreLogTail = property $
 -- | Property 48: Estimate quality MAE/MAPE is non-negative and bounded (§5 B6, §10.3).
 prop_computeMedianAbsoluteErrorBounded :: Property
 prop_computeMedianAbsoluteErrorBounded = property $
-  let key1 = HistoryKey "/proj" "lib:test" "Module.A" "9.10.3" "3.16.1.0" "-O1"
-      key2 = HistoryKey "/proj" "lib:test" "Module.B" "9.10.3" "3.16.1.0" "-O1"
+  let key1 = HistoryKey "/proj" "lib:test" "Module.A" "9.10.3" "3.16.1.0" "-O1" Nothing
+      key2 = HistoryKey "/proj" "lib:test" "Module.B" "9.10.3" "3.16.1.0" "-O1" Nothing
       c1 = insertTiming key1 100 1000
          $ insertTiming key1 105 1000
          $ insertTiming key1 110 1000

@@ -18,6 +18,7 @@ module Buildr.Cli.Toolchain
   , optLevelFromArgs
   ) where
 
+import Buildr.Cli.Args ( parseJobSlots )
 import Control.Concurrent.Async ( concurrently )
 import Control.Exception ( IOException, try )
 import Data.Text ( Text )
@@ -82,6 +83,7 @@ data HistoryCtx = HistoryCtx
   , hcGhcVersion   :: !Text
   , hcCabalVersion :: !Text
   , hcOptLevel     :: !Text   -- ^ from the user's own flags, else "cabal-default"
+  , hcJobs         :: !(Maybe Int) -- ^ explicit -j slots, Nothing if implicit/unknown
   }
 
 -- | Asks the tools themselves; "unknown" if a tool cannot be queried.
@@ -90,7 +92,7 @@ detectHistoryCtx cabalArgs = do
   pwd <- getCurrentDirectory
   -- both tools are asked at once; this sits on the critical path of every build
   (g, c) <- concurrently (toolVersion "ghc") (toolVersion "cabal")
-  pure (HistoryCtx pwd g c (optLevelFromArgs cabalArgs))
+  pure (HistoryCtx pwd g c (optLevelFromArgs cabalArgs) (parseJobSlots cabalArgs))
 
 toolVersion :: String -> IO Text
 toolVersion tool = do

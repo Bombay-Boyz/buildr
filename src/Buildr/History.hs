@@ -14,7 +14,8 @@
 --   * Persistent XDG cache loading and saving.
 module Buildr.History
   ( -- * Keys and Cache Entries
-    HistoryKey (..)
+    historyCacheFormatVersion
+  , HistoryKey (..)
   , ModuleTimingHistory (..)
   , HistoryCache (..)
     -- * Pure Computations
@@ -43,7 +44,7 @@ module Buildr.History
 
 import Buildr.Utf8 (withFileLock, writeFileAtomic)
 import Control.Exception (SomeException, try)
-import Data.Aeson (FromJSON, ToJSON, ToJSONKey, FromJSONKey, eitherDecodeStrict, encode)
+import Data.Aeson (FromJSON (..), ToJSON (..), ToJSONKey, FromJSONKey, (.:), (.=), eitherDecodeStrict, encode, object, withObject)
 import qualified Data.ByteString as BS
 import Data.Int (Int64)
 import Data.List (sort, sortBy)
@@ -57,7 +58,12 @@ import System.Directory (XdgDirectory (..), doesFileExist, getXdgDirectory)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
--- | Composite key uniquely indexing build history per §10.3.
+-- | Bumped when the key/schema shape changes; older caches are ignored (v2 adds 'hkJobs').
+historyCacheFormatVersion :: Int
+historyCacheFormatVersion = 2
+
+-- | Composite key uniquely indexing build history per §10.3 & Dashboard Rev 1.2.
+-- 'hkJobs' isolates concurrency contexts; 'Nothing' never matches 'Just'.
 data HistoryKey = HistoryKey
   { hkProjectPath  :: !FilePath
   , hkUnitId       :: !Text
@@ -65,6 +71,7 @@ data HistoryKey = HistoryKey
   , hkGhcVersion   :: !Text
   , hkCabalVersion :: !Text
   , hkOptLevel     :: !Text
+  , hkJobs         :: !(Maybe Int)
   } deriving (Eq, Ord, Show, Generic)
 
 instance ToJSON HistoryKey
@@ -86,8 +93,18 @@ newtype HistoryCache = HistoryCache
   { hcEntries :: Map HistoryKey ModuleTimingHistory
   } deriving (Eq, Show, Generic)
 
-instance ToJSON HistoryCache
-instance FromJSON HistoryCache
+instance ToJSON HistoryCache where
+  toJSON (HistoryCache m) = object
+    [ "formatVersion" .= historyCacheFormatVersion
+    , "entries"       .= m
+    ]
+
+instance FromJSON HistoryCache where
+  parseJSON = withObject "HistoryCache" $ \o -> do
+    ver <- o .: "formatVersion"
+    if (ver :: Int) /= historyCacheFormatVersion
+      then fail ("unsupported history cache formatVersion " <> show ver <> " (expected " <> show historyCacheFormatVersion <> ")")
+      else HistoryCache <$> o .: "entries"
 
 -- | Creates an empty history cache.
 emptyHistoryCache :: HistoryCache

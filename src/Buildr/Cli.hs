@@ -90,7 +90,7 @@ import Buildr.Config
       ResolvedBuildConfig(..),
       resolveEffectiveConfig )
 import Buildr.Error ( describeConfigError )
-import Buildr.Event ( decodeEventLine )
+import Buildr.Event ( StreamFinality (..), StreamValidationResult (..), validateEventLines )
 import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
 import Buildr.History
     ( computeMedianAbsoluteError,
@@ -128,7 +128,7 @@ import Buildr.View ( renderViewWithDimsAndCaps )
 import Control.Exception ( SomeException, try )
 import Data.Char ( isDigit )
 import Data.List ( intercalate, isPrefixOf )
-import Data.Maybe ( fromMaybe, mapMaybe )
+import Data.Maybe ( fromMaybe )
 import System.Directory ( doesFileExist )
 import System.Environment ( getEnvironment )
 import System.Exit
@@ -145,7 +145,7 @@ import System.Process
       waitForProcess )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString as BS ( getContents, readFile )
-import qualified Data.ByteString.Char8 as BSC8 ( lines, null, strip )
+import qualified Data.ByteString.Char8 as BSC8 ( lines )
 import Control.Monad ( when )
 import qualified Data.Map.Strict as Map ( toList )
 import qualified Data.Text as T ( pack, unpack )
@@ -307,12 +307,15 @@ runReplay :: ReplayOpts -> IO ()
 runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
-      events = mapMaybe decodeEventLine rawLines
-      undecoded = length [ () | l <- rawLines, not (BSC8.null (BSC8.strip l)), Nothing <- [decodeEventLine l] ]
-  -- no silent loss: say how many lines were not valid events
-  when (undecoded > 0) $
-    hPutStrLn stderr ("buildr replay: " <> show undecoded <> " of " <> show (length rawLines)
-                      <> " lines are not valid Event Protocol v1 events and were skipped")
+      vr = validateEventLines rawLines
+      events = svrAcceptedEvents vr
+  -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies (audit F-18)
+  mapM_ (\a -> TIO.hPutStrLn stderr ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
+  when (length (svrAnomalies vr) > 10) $
+    hPutStrLn stderr ("buildr replay: ... and " <> show (length (svrAnomalies vr) - 10) <> " more protocol anomaly(ies)")
+  case svrFinality vr of
+    StreamIncomplete msg -> hPutStrLn stderr ("buildr replay: trace incomplete (" <> T.unpack msg <> ")")
+    StreamComplete       -> pure ()
   if null events && not (null rawLines)
     then do
       TIO.putStrLn "Warning: no valid Event Protocol v1 events decoded from log."
