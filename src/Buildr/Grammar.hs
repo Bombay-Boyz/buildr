@@ -53,6 +53,7 @@ instance ToJSON GlyphSet
 instance FromJSON GlyphSet
 
 -- | Pure detection of glyph capability from locale and environment.
+-- Respects POSIX precedence: @LC_ALL@ (if non-empty) > @LC_CTYPE@ > @LANG@ (audit F-17).
 pureDetectGlyphSet :: [(String, String)] -> GlyphSet
 pureDetectGlyphSet env
   | not isUtf8Locale = GlyphAscii7
@@ -60,7 +61,9 @@ pureDetectGlyphSet env
   | otherwise = GlyphRichUnicode
   where
     getEnv k = fromMaybe "" (lookup k env)
-    localeStr = getEnv "LC_ALL" <> getEnv "LC_CTYPE" <> getEnv "LANG"
+    firstNonEmpty [] = ""
+    firstNonEmpty (x:xs) = if null x then firstNonEmpty xs else x
+    localeStr = firstNonEmpty [getEnv "LC_ALL", getEnv "LC_CTYPE", getEnv "LANG"]
     isUtf8Locale = "UTF-8" `isInfixOf` localeStr || "utf8" `isInfixOf` localeStr
 
 -- | Closed sum of user-selectable viewing modes (§18).
@@ -97,12 +100,13 @@ defaultBarWidth :: Int
 defaultBarWidth = 20
 
 -- | Assigns a unique Unicode glyph to each visual state (§11) using default Rich Unicode.
+-- Distinct glyphs ensure distinction without colour (audit F-17).
 stateGlyph :: VisualState -> Char
 stateGlyph = \case
   VisDone       -> '●'
   VisCompiling  -> '◐'
-  VisOverrun    -> '◐'
-  VisNoHistory  -> '○'
+  VisOverrun    -> '▲'
+  VisNoHistory  -> '◎'
   VisWaiting    -> '○'
   VisSkipped    -> '◇'
   VisFolded     -> '▸'
@@ -115,8 +119,8 @@ stateGlyphForSet :: GlyphSet -> VisualState -> Text
 stateGlyphForSet GlyphRichUnicode = \case
   VisDone       -> "●"
   VisCompiling  -> "◐"
-  VisOverrun    -> "◐"
-  VisNoHistory  -> "○"
+  VisOverrun    -> "▲"
+  VisNoHistory  -> "◎"
   VisWaiting    -> "○"
   VisSkipped    -> "◇"
   VisFolded     -> "▸"
@@ -127,7 +131,7 @@ stateGlyphForSet GlyphBasicUtf8 = \case
   VisDone       -> "✔"
   VisCompiling  -> "o"
   VisOverrun    -> "!"
-  VisNoHistory  -> "·"
+  VisNoHistory  -> "?"
   VisWaiting    -> "·"
   VisSkipped    -> "-"
   VisFolded     -> ">"
@@ -138,7 +142,7 @@ stateGlyphForSet GlyphAscii7 = \case
   VisDone       -> "[O]"
   VisCompiling  -> "[>]"
   VisOverrun    -> "[!]"
-  VisNoHistory  -> "[ ]"
+  VisNoHistory  -> "[?]"
   VisWaiting    -> "[ ]"
   VisSkipped    -> "[-]"
   VisFolded     -> " > "

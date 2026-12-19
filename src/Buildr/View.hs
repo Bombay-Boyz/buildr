@@ -121,7 +121,7 @@ import Buildr.Theme
       rasikaTheme,
       renderColorByDepth,
       semanticRoleToAnsi16 )
-import Buildr.Width ( truncateToCols )
+import Buildr.Width ( truncateToCols, visibleWidth )
 import Data.Int ( Int64 )
 import Data.List ( maximumBy, partition, sortOn )
 import Data.Ord ( comparing )
@@ -274,13 +274,16 @@ renderViewWithDimsThemed = renderViewWithDimsAndCaps defaultCaps
 -- | Formats view with dynamic terminal dimensions, specified theme, and terminal capabilities.
 renderViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
 renderViewWithDimsAndCaps caps theme dims mode mSel model =
-  asciiFor (tcGlyphSet caps) $ case effectiveViewMode mode dims of
-    -- one line, cut to the window; a 0-column size means "unknown": no cut
-    ViewZen    -> (if tdCols dims > 0 then truncateToCols (tdCols dims) else id) (renderZenViewWithCaps caps theme model)
-    ViewGraph  -> renderGraphViewWithDimsAndCaps caps theme dims mSel model
-    ViewMosaic -> renderMosaicViewWithDimsAndCaps caps theme dims model
-    ViewPlain  -> renderPlainView model
-    ViewLinear -> renderLinearView model
+  let gs = tcGlyphSet caps
+      cut t = if tdCols dims > 0 then asciiFor gs (truncateToCols (tdCols dims) (asciiFor gs t)) else asciiFor gs t
+  in case effectiveViewMode mode dims of
+       -- Apply asciiFor both before truncateToCols (so expanded ASCII widths are respected)
+       -- and after (so truncateToCols's ellipsis '…' stays pure ASCII under GlyphAscii7; audit F-17)
+       ViewZen    -> cut (renderZenViewWithCaps caps theme model)
+       ViewGraph  -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
+       ViewMosaic -> asciiFor gs (renderMosaicViewWithDimsAndCaps caps theme dims model)
+       ViewPlain  -> asciiFor gs (renderPlainView model)
+       ViewLinear -> asciiFor gs (renderLinearView model)
 
 -- | Formats the default Graph Frontier view with optional keyboard selection cursor (§12.1, §12.6).
 renderGraphViewSelected :: Maybe Int -> BuildModel -> Text
@@ -571,25 +574,32 @@ renderMosaicViewWithDims = renderMosaicViewWithDimsThemed rasikaTheme
 renderMosaicViewWithDimsThemed :: Theme -> TerminalDimensions -> BuildModel -> Text
 renderMosaicViewWithDimsThemed = renderMosaicViewWithDimsAndCaps defaultCaps
 
--- | Renders the Mosaic view adapted to dynamic terminal dimensions, explicit theme, and capabilities (§12.3, §17).
+-- | Renders the Mosaic view chunked by rendered terminal cell width so
+-- multi-char ASCII glyphs like @[O]@ never overflow @tdCols@ (audit F-17).
 renderMosaicViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> BuildModel -> Text
 renderMosaicViewWithDimsAndCaps caps theme dims model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
       cellForMod m =
         let vState = statusToVisual (miStatus m)
-            ch = stateGlyphForSet (tcGlyphSet caps) vState
+            ch = asciiFor (tcGlyphSet caps) (stateGlyphForSet (tcGlyphSet caps) vState)
             role = roleForVisual vState
-        in paintRoleWithCaps caps theme role ch
+        in (paintRoleWithCaps caps theme role ch, visibleWidth ch)
       cells = map cellForMod allMods
-      chunkSize = max 10 (tdCols dims - 6)
-      chunkedLines = map T.concat (chunksOf chunkSize cells)
+      maxRowWidth = max 3 (tdCols dims - 6)
+      chunkedLines = map (T.concat . map fst) (chunkByWidth maxRowWidth cells)
       header = paintBoldWithCaps caps theme RoleChromeAccent "buildr mosaic:"
   in if null chunkedLines
        then header <> " []"
        else T.unlines (header : map (\l -> "  [" <> l <> "]") chunkedLines)
   where
-    chunksOf _ [] = []
-    chunksOf n xs = take n xs : chunksOf n (drop n xs)
+    chunkByWidth _ [] = []
+    chunkByWidth limit xs = go limit [] 0 xs
+      where
+        go _ [] _ [] = []
+        go _ acc _ [] = [reverse acc]
+        go lim acc curW (item@(_, w) : rest)
+          | not (null acc) && curW + w > lim = reverse acc : go lim [item] w rest
+          | otherwise                        = go lim (item : acc) (curW + w) rest
 
 -- | Renders the Mosaic view with default terminal dimensions (§12.3).
 renderMosaicView :: BuildModel -> Text

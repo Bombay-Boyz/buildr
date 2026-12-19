@@ -21,18 +21,24 @@ module Buildr.Hinsight
   , parseHoleFitsFromText
   , formatExplanation
   , applyHoleFitToFile
+  , applyHoleFitToFileChecked
     -- * On-Demand Explanation (§15)
   , requestExplanation
   ) where
 
-import Buildr.Utf8 (readUtf8File, writeUtf8File)
+import Buildr.Utf8 (readUtf8File, writeFileAtomic)
 import Buildr.Event (DiagnosticPayload (..), SourceSpan (..))
 import Control.Exception (SomeException, try)
 import Data.Aeson (FromJSON (..), ToJSON (..))
-import Data.Char (isDigit, isSpace)
+import Data.Bits (xor)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Lazy as BSL
+import Data.Char (isAlphaNum, isDigit)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Data.Word (Word64)
 import GHC.Generics (Generic)
 import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
@@ -156,13 +162,14 @@ parseHoleFitsFromText fullText =
                else Nothing
         [] -> Nothing
 
+    -- Only strip numeric list prefixes like "1. foo" or "2) bar", never
+    -- unnumbered numeric expressions like "42 :: Int" (audit F-12).
     stripLeadingNumber l =
       let s = T.stripStart l
-      in case T.uncons s of
-        Just (d, rest) | isDigit d ->
-          let restNoPunct = T.dropWhile (\c -> c == '.' || c == ')' || isSpace c) rest
-          in restNoPunct
-        _ -> s
+          (digits, rest) = T.span isDigit s
+      in if not (T.null digits) && case T.uncons rest of Just (c, _) -> c == '.' || c == ')'; Nothing -> False
+           then T.stripStart (T.drop 1 rest)
+           else s
 
 -- | Formats diagnostic explanation and any available hole fits for rendering.
 formatExplanation :: DiagnosticExplanation -> Text
@@ -214,34 +221,83 @@ requestExplanation gate diag = case gate of
          then pure (Left note)
          else pure (Right (DiagnosticExplanation (diagSpan diag) (diagCode diag) note fits Nothing))
 
--- | Replaces a typed-hole span in a source file with an accepted fit candidate (§12.6, §15).
+-- | Replaces a typed-hole span in a source file with an accepted fit candidate
+-- (§12.6, §15, audit F-12). Delegates to 'applyHoleFitToFileChecked' without a
+-- caller-supplied snapshot hash.
 applyHoleFitToFile :: FilePath -> SourceSpan -> HoleFit -> IO (Either Text ())
-applyHoleFitToFile path sp fit = do
+applyHoleFitToFile = applyHoleFitToFileChecked Nothing
+
+-- | Stale-safe, atomic typed-hole substitution (audit F-12):
+--   * verifies optional source FNV-1a snapshot hash;
+--   * handles single-line and multi-line spans;
+--   * confirms the exact span currently holds a typed hole (@_@ or @_ident@);
+--   * preserves CRLF vs LF endings and trailing newline presence;
+--   * writes via same-directory temp file + atomic rename ('writeFileAtomic').
+applyHoleFitToFileChecked :: Maybe Word64 -> FilePath -> SourceSpan -> HoleFit -> IO (Either Text ())
+applyHoleFitToFileChecked mExpectedHash path sp fit = do
   exists <- doesFileExist path
   if not exists
     then pure (Left ("Source file not found: " <> T.pack path))
     else do
-      contentRes <- try (readUtf8File path) :: IO (Either SomeException Text)
-      case contentRes of
+      rawRes <- try (BS.readFile path) :: IO (Either SomeException BS.ByteString)
+      case rawRes of
         Left err -> pure (Left ("Failed to read file: " <> T.pack (show err)))
-        Right content -> do
-          let fileLines = T.lines content
-              targetLineIdx = spanStartLine sp - 1
-          if targetLineIdx < 0 || targetLineIdx >= length fileLines
-            then pure (Left "Invalid line index for typed-hole substitution")
-            else
-              let (before, targetLineAndAfter) = splitAt targetLineIdx fileLines
-              in case targetLineAndAfter of
-                (targetLine:after) ->
-                  let startCol = max 0 (spanStartCol sp - 1)
-                      endCol = max startCol (spanEndCol sp - 1)
-                      linePrefix = T.take startCol targetLine
-                      lineSuffix = T.drop endCol targetLine
-                      newLine = linePrefix <> hfExpr fit <> lineSuffix
-                      newContent = T.unlines (before <> [newLine] <> after)
-                  in do
-                    writeRes <- try (writeUtf8File path newContent) :: IO (Either SomeException ())
+        Right rawBytes
+          | Just expected <- mExpectedHash, fnv64 rawBytes /= expected ->
+              pure (Left ("Source file changed since diagnostic snapshot: " <> T.pack path))
+          | otherwise -> do
+              contentRes <- try (readUtf8File path) :: IO (Either SomeException Text)
+              case contentRes of
+                Left err -> pure (Left ("Failed to decode file: " <> T.pack (show err)))
+                Right content -> case replaceHoleSpan sp (hfExpr fit) content of
+                  Left err -> pure (Left err)
+                  Right newContent -> do
+                    writeRes <- try (writeFileAtomic path (BSL.fromStrict (TE.encodeUtf8 newContent))) :: IO (Either SomeException ())
                     case writeRes of
                       Left wErr -> pure (Left ("Failed to write file: " <> T.pack (show wErr)))
                       Right ()  -> pure (Right ())
-                [] -> pure (Left "Unexpected empty line split")
+  where
+    fnv64 = BS.foldl' (\ !h !b -> (h `xor` fromIntegral b) * 1099511628211) 14695981039346656037
+    isHoleToken txt =
+      let s = T.strip txt
+      in case T.uncons s of
+           Just ('_', rest) -> T.all (\c -> isAlphaNum c || c == '_' || c == '\'') rest
+           _                -> False
+    replaceHoleSpan s replacement content =
+      let useCrlf = "\r\n" `T.isInfixOf` content
+          sep = if useCrlf then "\r\n" else "\n"
+          hadTrailingNl = sep `T.isSuffixOf` content || "\n" `T.isSuffixOf` content
+          norm = T.replace "\r\n" "\n" content
+          rawLines = T.splitOn "\n" norm
+          fileLines = if hadTrailingNl && not (null rawLines) && last rawLines == ""
+                        then init rawLines
+                        else rawLines
+          sLine = spanStartLine s - 1
+          eLine = max sLine (spanEndLine s - 1)
+          sCol  = max 0 (spanStartCol s - 1)
+          eCol  = max 0 (spanEndCol s - 1)
+      in if sLine < 0 || eLine >= length fileLines
+           then Left "Invalid line range for typed-hole substitution"
+           else
+             let (before, rest1) = splitAt sLine fileLines
+                 (spanLines, after) = splitAt (eLine - sLine + 1) rest1
+                 joined = T.intercalate "\n" spanLines
+                 firstLen = maybe 0 T.length (safeHead spanLines)
+                 lastLen  = maybe 0 T.length (safeLast spanLines)
+                 endOffset = if sLine == eLine
+                               then max sCol (min firstLen eCol)
+                               else T.length joined - max 0 (lastLen - min lastLen eCol)
+                 prefix = T.take sCol joined
+                 oldSpan = T.take (max 0 (endOffset - sCol)) (T.drop sCol joined)
+                 suffix = T.drop endOffset joined
+             in if not (isHoleToken oldSpan)
+                  then Left ("Expected typed hole at span, found: " <> T.take 32 oldSpan)
+                  else
+                    let replaced = T.replace "\n" sep (prefix <> replacement <> suffix)
+                        rebuilt = T.intercalate sep (before <> [replaced] <> after)
+                    in Right (if hadTrailingNl then rebuilt <> sep else rebuilt)
+    safeHead (x:_) = Just x
+    safeHead []    = Nothing
+    safeLast []     = Nothing
+    safeLast [x]    = Just x
+    safeLast (_:xs) = safeLast xs

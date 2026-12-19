@@ -33,6 +33,7 @@ module Buildr.Caps
   , formatDiagnosticWithCaps
   ) where
 
+import Buildr.Editor (pathToFileUri)
 import Buildr.Event
     ( DiagnosticPayload(..),
       DiagnosticSeverity(..),
@@ -46,13 +47,13 @@ import Buildr.Grammar
       GlyphSet(GlyphRichUnicode),
       ViewMode(ViewZen) )
 import Buildr.Theme ( ColorDepth(..) )
-import Data.Char ( isDigit )
+import Data.Char ( isDigit, ord )
 import Data.List ( isInfixOf )
 import Data.Maybe ( fromMaybe )
 import Data.Text ( Text )
 import Data.Word ( Word64 )
 import Text.Read ( readMaybe )
-import qualified Data.Text as T ( pack, unlines )
+import qualified Data.Text as T ( filter, pack, unlines )
 
 -- | Current terminal row and column count.
 data TerminalDimensions = TerminalDimensions
@@ -184,15 +185,18 @@ pureDetectCaps env
       let digits = takeWhile isDigit str
       in if null digits then 0 else fromMaybe 0 (readMaybe digits :: Maybe Int)
 
--- | Generates an OSC 8 clickable hyperlink sequence.
+-- | Generates an OSC 8 clickable hyperlink sequence, stripping ESC/BEL/control
+-- characters from both URL and label to prevent escape injection (audit F-14).
 formatOsc8Link :: Text -> Text -> Text
 formatOsc8Link url text =
-  "\ESC]8;;" <> url <> "\ESC\\" <> text <> "\ESC]8;;\ESC\\"
+  let safeUrl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) url
+      safeLbl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) text
+  in "\ESC]8;;" <> safeUrl <> "\ESC\\" <> safeLbl <> "\ESC]8;;\ESC\\"
 
--- | Formats a clickable file URL hyperlink if supported by the terminal emulator.
+-- | Formats a clickable percent-encoded file:// URL hyperlink if supported (audit F-14).
 formatFileHyperlink :: TerminalCaps -> FilePath -> Text -> Text
 formatFileHyperlink caps path label
-  | tcOsc8Hyperlinks caps = formatOsc8Link ("file://" <> T.pack path) label
+  | tcOsc8Hyperlinks caps = formatOsc8Link (pathToFileUri path) label
   | otherwise             = label
 
 -- | Formats a clickable documentation URL hyperlink if supported.
@@ -201,7 +205,8 @@ formatDocHyperlink caps url
   | tcOsc8Hyperlinks caps = formatOsc8Link url url
   | otherwise             = url
 
--- | Emits SGR 4:3 undercurl with SGR 58 underline RGB colour if supported.
+-- | Emits SGR 4:3 undercurl with SGR 58 underline RGB colour and standard
+-- SGR 59 underline-colour reset (audit F-14).
 formatUndercurl :: TerminalCaps -> (Int, Int, Int) -> Text -> Text
 formatUndercurl caps (r, g, b) text
   | not (tcColorEnabled caps) = text
@@ -209,7 +214,7 @@ formatUndercurl caps (r, g, b) text
       let rS = T.pack (show r)
           gS = T.pack (show g)
           bS = T.pack (show b)
-      in "\ESC[4:3m\ESC[58;2;" <> rS <> ";" <> gS <> ";" <> bS <> "m" <> text <> "\ESC[58;58m\ESC[4:0m"
+      in "\ESC[4:3m\ESC[58;2;" <> rS <> ";" <> gS <> ";" <> bS <> "m" <> text <> "\ESC[59m\ESC[4:0m"
   | otherwise = "\ESC[4m" <> text <> "\ESC[24m"
 
 -- | Taskbar/tab progress states for modern terminal emulators (OSC 9;4).

@@ -1348,7 +1348,7 @@ runWindowsAndEditorProtocolTests = do
   let evDiag = mkEvent 1 100 SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") sampleDiag)
       editorMsgs = eventToEditorMessages evDiag
       editorEvOk = case editorMsgs of
-        [EditorPublishDiagnostics params] -> lpUri params == "file://src/A.hs" && length (lpDiagnostics params) == 1
+        [EditorPublishDiagnostics params] -> lpUri params == "file:///src/A.hs" && length (lpDiagnostics params) == 1
         _                                 -> False
 
   let allOk = pipeOk && transportOk && vtOk && procModelOk && lspDiagOk && editorEvOk

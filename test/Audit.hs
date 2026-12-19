@@ -1807,6 +1807,76 @@ runStep2CTests = do
               <> " phOnly=" <> show okPhOnly <> " mismatch=" <> show okMismatch)
   pure ok
 
+-- | Step 3A regression tests: F-12, F-13, F-14, and F-17.
+runStep3ATests :: IO Bool
+runStep3ATests = do
+  -- F-12: stripLeadingNumber preserves unnumbered numeric fits like "42 :: Int"
+  let fits = parseHoleFits ["1. foo :: Int", "42 :: Int", "2) bar :: Text"]
+      okFits = map hfExpr fits == ["foo", "42", "bar"]
+
+  -- F-12: stale-safe atomic typed-hole edit preserves CRLF & no-trailing-newline, rejects non-hole & bad hash
+  tmp <- getTemporaryDirectory
+  okHole <- bracket (createDirectoryIfMissing True (tmp </> "buildr-f12-test") >> pure (tmp </> "buildr-f12-test")) removeDirectoryRecursive $ \d -> do
+    let fp = d </> "Hole.hs"
+        orig = "module Hole where\r\nx = _hole"
+    BSC8.writeFile fp orig
+    rBadHash <- applyHoleFitToFileChecked (Just 123) fp (SourceSpan fp 2 5 2 10) (HoleFit 1 "99" "Int")
+    rBadSpan <- applyHoleFitToFileChecked Nothing fp (SourceSpan fp 1 1 1 7) (HoleFit 1 "99" "Int")
+    rGood    <- applyHoleFitToFileChecked Nothing fp (SourceSpan fp 2 5 2 10) (HoleFit 1 "99" "Int")
+    after    <- BSC8.readFile fp
+    let okH = (case rBadHash of Left _ -> True; _ -> False)
+           && (case rBadSpan of Left _ -> True; _ -> False)
+           && rGood == Right ()
+           && after == "module Hole where\r\nx = 99"
+    pure okH
+
+  -- F-13: stateful LSP adapter, UTF-16 columns, unique tokens, cancellable=False, clean-file clearing
+  let lineEmoji = "x = \"😀\" -- err"
+      -- '😀' is at col 6 (1-based) = 1 code point, 2 UTF-16 units; col 7 is UTF-16 offset 7
+      okUtf16 = ghcColToUtf16 lineEmoji 7 == 7
+      d1 = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/My File.hs" 1 1 1 2) ["e1"] [] Nothing
+      d2 = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/My File.hs" 2 1 2 2) ["e2"] [] Nothing
+      (s1, m1) = stepEditorState initialEditorState (mkEvent 1 10 SrcBuildr ValueObserved (PayloadBuildStarted "0.1" "3.16" "9.10" "-O1" []))
+      (s2, m2) = stepEditorState s1 (mkEvent 2 20 SrcGhc ValueReported (PayloadDiagnostic Nothing d1))
+      (s3, m3) = stepEditorState s2 (mkEvent 3 30 SrcGhc ValueReported (PayloadDiagnostic Nothing d2))
+      (s4, _)  = stepEditorState s3 (mkEvent 4 40 SrcBuildr ValueDerived (PayloadBuildDone BuildFailed (BuildCounts 0 2 0 0 0) 30))
+      (s5, _)  = stepEditorState s4 (mkEvent 5 50 SrcBuildr ValueObserved (PayloadBuildStarted "0.1" "3.16" "9.10" "-O1" []))
+      (_,  m6) = stepEditorState s5 (mkEvent 6 60 SrcBuildr ValueDerived (PayloadBuildDone BuildSuccess (BuildCounts 1 0 0 0 0) 20))
+      okLsp = okUtf16
+           && esProgressToken s1 /= esProgressToken s5
+           && (case m1 of [EditorProgress _ (LspProgressBegin _ False _)] -> True; _ -> False)
+           && (case m2 of [EditorPublishDiagnostics p] -> lpUri p == "file:///src/My%20File.hs" && length (lpDiagnostics p) == 1; _ -> False)
+           && (case m3 of [EditorPublishDiagnostics p] -> length (lpDiagnostics p) == 2; _ -> False)
+           && any (\case EditorPublishDiagnostics p -> lpUri p == "file:///src/My%20File.hs" && null (lpDiagnostics p); _ -> False) m6
+
+  -- F-14: OSC 8 strips ESC/BEL/controls; SGR 59 reset used for undercurl
+  let richCaps = defaultCaps { tcOsc8Hyperlinks = True, tcUndercurl = True, tcColorEnabled = True }
+      link = formatOsc8Link "https://ex\ESC[31m\a.com" "lbl\a\ESCx"
+      uc = formatUndercurl richCaps (255, 0, 0) "err"
+      okF14 = not ("\a" `T.isInfixOf` link)
+           && "\ESC[59m\ESC[4:0m" `T.isSuffixOf` uc
+           && not ("\ESC[58;58m" `T.isInfixOf` uc)
+
+  -- F-17: locale precedence, distinct monochrome glyphs, Mosaic cell-width chunking
+  let okLocale = pureDetectGlyphSet [("LC_ALL", "C"), ("LANG", "en_US.UTF-8")] == GlyphAscii7
+              && pureDetectGlyphSet [("LC_ALL", ""), ("LC_CTYPE", "en_US.UTF-8"), ("LANG", "C")] == GlyphRichUnicode
+      okGlyphs = all (\gs ->
+        stateGlyphForSet gs VisOverrun /= stateGlyphForSet gs VisCompiling
+        && stateGlyphForSet gs VisNoHistory /= stateGlyphForSet gs VisWaiting
+        ) [GlyphRichUnicode, GlyphBasicUtf8, GlyphAscii7]
+      u = "u"
+      mods10 = Map.fromList [ (ModuleName ("M" <> T.pack (show i)), mkModuleInfo (ModuleName ("M" <> T.pack (show i))) u (ModDone 1 1) Set.empty True Map.empty) | i <- [1 :: Int .. 10] ]
+      mMosaic = initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitCompleted 0) mods10) }
+      mosaicAscii = renderViewWithDimsAndCaps asciiCaps rasikaTheme (TerminalDimensions 24 20) ViewMosaic Nothing mMosaic
+      okMosaic = all (\l -> visibleWidth l <= 20) (T.lines mosaicAscii)
+
+  let ok = okFits && okHole && okLsp && okF14 && okLocale && okGlyphs && okMosaic
+  unless ok $
+    putStrLn ("  Step3A failed: fits=" <> show okFits <> " hole=" <> show okHole <> " lsp=" <> show okLsp
+              <> " F14=" <> show okF14 <> " locale=" <> show okLocale <> " glyphs=" <> show okGlyphs
+              <> " mosaic=" <> show okMosaic)
+  pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1854,6 +1924,7 @@ runAuditTests = do
   r2a  <- runStep2ATests
   r2b  <- runStep2BTests
   r2c  <- runStep2CTests
+  r3a  <- runStep3ATests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1865,6 +1936,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
