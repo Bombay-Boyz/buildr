@@ -11,8 +11,10 @@ module Audit
 import Buildr.Core
 import Buildr.Cli.Build ( OutputPlan (..), makeOutputPlan )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
-import Control.Exception ( bracket, evaluate )
-import Control.Monad ( forM, forM_, unless, when )
+import Control.Concurrent ( forkIO, threadDelay )
+import Control.Concurrent.MVar ( newEmptyMVar, putMVar, takeMVar )
+import Control.Exception ( bracket, evaluate, throwIO )
+import Control.Monad ( forM, forM_, replicateM, unless, when )
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
 import qualified Data.Aeson as Aeson
@@ -41,10 +43,8 @@ import System.IO ( IOMode (..), hClose, openFile, stderr, stdout )
 import System.Mem ( performMajorGC )
 import System.Process ( CreateProcess (..), proc, readCreateProcessWithExitCode )
 import System.Timeout ( timeout )
-import Control.Concurrent.MVar (newEmptyMVar, putMVar, takeMVar)
 import Test.QuickCheck
 
--- ---------------------------------------------------------------------------
 -- Minimal VT screen emulator (R-01)
 --
 -- Models exactly the subset buildr emits for live frames: printable cells
@@ -135,7 +135,6 @@ cellsOf = T.stripEnd . T.pack . go . T.unpack
               | otherwise = c : go cs
     go [] = []
 
--- ---------------------------------------------------------------------------
 
 -- | Deterministic LCG so the 10,000-frame run is reproducible.
 lcg :: Int -> Int
@@ -181,7 +180,6 @@ runOldPainterScrollsTest = do
   putStrLn ("  R-01 legacy painter scrolled=" <> show (scScrolled sc) <> " lines over 100 frames (expected: large)")
   pure (scScrolled sc > 100)
 
--- ---------------------------------------------------------------------------
 -- R-06 Unicode geometry
 
 unicodeCases :: [(Text, Int)]
@@ -216,7 +214,6 @@ prop_truncateRespectsCells =
 runWideBoundaryTest :: IO Bool
 runWideBoundaryTest = pure (truncateToCols 4 "漢漢漢" == "漢…" && truncateToCols 3 "漢漢漢" == "漢…")
 
--- ---------------------------------------------------------------------------
 -- R-09 exact identity, R-08 lifecycle, R-07 strict fold
 
 pu :: UnitId -> PackageName -> PlanUnit
@@ -296,7 +293,6 @@ runStrictFoldResidencyTest = do
       putStrLn ("  R-07 " <> show n <> " events folded; max live = " <> show (fromIntegral (round (mb * 10) :: Int) / 10 :: Double) <> " MiB (bound 64 MiB)")
       pure (mb < 64)
 
--- ---------------------------------------------------------------------------
 -- R-11 IPC framing
 
 runIpcFramingTests :: IO Bool
@@ -326,7 +322,6 @@ runIpcFramingTests = do
   forM_ results $ \(nm, ok) -> unless ok (putStrLn ("  R-11 failed: " <> nm))
   pure (all snd results)
 
--- ---------------------------------------------------------------------------
 -- Wrapper stdout recognition and failed-module settlement (real-data bug)
 
 runGhcStdoutTests :: IO Bool
@@ -391,7 +386,6 @@ runFailedModuleTests = do
   forM_ ok $ \(nm, b) -> unless b (putStrLn ("  failed-module settlement: " <> nm <> " -> " <> show (map (\x -> (x, st x)) ["A","B","C","D"])))
   pure (all snd ok)
 
--- ---------------------------------------------------------------------------
 -- Replay controls (report §12.3)
 
 genTrace :: Gen [Event]
@@ -440,7 +434,6 @@ runReplayUnitTests = do
   unless (and ok) (putStrLn ("  replay unit checks: " <> show ok))
   pure (and ok)
 
--- ---------------------------------------------------------------------------
 -- Previous-build comparison (report §6.3 C)
 
 runCompareTests :: IO Bool
@@ -479,7 +472,6 @@ runCompareTests = do
   forM_ results $ \(n, b) -> unless b (putStrLn ("  compare failed: " <> n <> "  " <> show c))
   pure (all snd results)
 
--- ---------------------------------------------------------------------------
 -- Critical path: linear-time DP must equal brute force (perf regression found
 -- by scripts/bench-overhead.sh: the old path enumeration took 12 s at 40 modules)
 
@@ -551,7 +543,6 @@ runCriticalPathScaleTest = do
   putStrLn ("  critical path at 2,000 modules / ~16,000 edges: " <> show secs <> " s (bound 2 s), length " <> show (length p))
   pure (secs < 2 && validChain m p)
 
--- ---------------------------------------------------------------------------
 -- VIS-3 height budget and live bottleneck (Visual_improvements_pending.md)
 
 genBigModel :: Gen BuildModel
@@ -613,7 +604,6 @@ stripAnsi = T.pack . go . T.unpack
         go (c:cs) = c : go cs
         go [] = []
 
--- ---------------------------------------------------------------------------
 -- Protocol conformance: the spec's own example and every shipped trace decode
 
 runProtocolConformanceTests :: IO Bool
@@ -643,7 +633,6 @@ runProtocolConformanceTests = do
   forM_ bad $ \b -> putStrLn ("  protocol: undecodable line " <> b)
   pure (specOk && ownOk && null bad)
 
--- ---------------------------------------------------------------------------
 -- Small defects E1-E3 (pending.md)
 
 runSmallDefectTests :: IO Bool
@@ -706,7 +695,6 @@ runSpecExamplesTest = do
           []      -> Set.empty
         go _ _ = Set.empty
 
--- ---------------------------------------------------------------------------
 -- B1 remaining-time estimate
 
 runEstimateTests :: IO Bool
@@ -856,7 +844,6 @@ runArchitectureTest = do
   forM_ bad $ \b -> putStrLn ("  architecture: " <> T.unpack b)
   pure (null bad)
 
--- ---------------------------------------------------------------------------
 -- Item 10: with the ASCII glyph set every byte buildr renders is ASCII, and
 -- lines still fit the terminal.
 
@@ -909,7 +896,6 @@ runAsciiUnitTests = do
   unless (and ok) (putStrLn ("  ascii unit checks: " <> show ok))
   pure (and ok)
 
--- ---------------------------------------------------------------------------
 -- Item 7 / vision B3: a no-op build prints exactly one line.
 
 runNoOpTests :: IO Bool
@@ -944,7 +930,6 @@ runNoOpTests = do
   unless parseOk (putStrLn ("  no-op: --summary parse failed: " <> show parsed))
   pure (all snd ok && parseOk)
 
--- ---------------------------------------------------------------------------
 -- Item 8 / vision B5: every number buildr displays traces to the events.
 
 -- | A random but well-formed build: plan, module graph, starts, phases with
@@ -1323,6 +1308,104 @@ runPerRunTraceFileTests = do
           expected = [1 .. fromIntegral (length evs)]
       pure (not (null evs) && length evs == length ls && seqs == expected)
 
+-- | F-03 & F-04: Graceful IPC worker drain under concurrent client bursts,
+-- bounded timeout cancellation for hung clients (without recording spurious
+-- failures), idempotent stop reports, and callback exception observation.
+runIpcDrainAndErrorTests :: IO Bool
+runIpcDrainAndErrorTests = do
+  -- 1. 16 concurrent clients x 25 events each, immediate stopIpcServerReport
+  okDrain <- withSessionEndpoint "f03-drain" $ \path -> do
+    countRef <- newIORef (0 :: Int)
+    srvE <- startIpcServer path (\_ -> threadDelay 200 >> atomicModifyIORef' countRef (\n -> (n + 1, ())))
+    case srvE of
+      Left e -> putStrLn ("  F-03 drain server start failed: " <> show e) >> pure False
+      Right srv -> do
+        dones <- replicateM 16 newEmptyMVar
+        clientErrs <- newIORef ([] :: [String])
+        forM_ (zip [1 :: Int ..] dones) $ \(cid, done) -> forkIO $ do
+          eClient <- openIpcClient path
+          case eClient of
+            Right cl -> do
+              forM_ [1 :: Int .. 25] $ \k -> do
+                r <- sendIpcClient cl (mkEvent 0 (fromIntegral k) SrcGhc ValueObserved (PayloadUnitStarted (UnitId (T.pack ("u-" <> show cid)))))
+                case r of
+                  Right () -> pure ()
+                  Left err -> atomicModifyIORef' clientErrs (\es -> (("send " <> show cid <> "/" <> show k <> ": " <> show err) : es, ()))
+              closeIpcClient cl
+            Left err -> atomicModifyIORef' clientErrs (\es -> (("open " <> show cid <> ": " <> show err) : es, ()))
+          putMVar done ()
+        mapM_ takeMVar dones
+        rep1 <- stopIpcServerReport srv
+        rep2 <- stopIpcServerReport srv   -- idempotent second stop
+        delivered <- readIORef countRef
+        errs <- readIORef clientErrs
+        let ok = null errs
+              && delivered == 400
+              && isAccepted (isrStats rep1) == 400
+              && isrForcedCancels rep1 == 0
+              && null (isrWorkerFailures rep1)
+              && rep1 == rep2
+        unless ok $
+          putStrLn ("  F-03 burst drain failed: delivered=" <> show delivered <> " clientErrs=" <> show errs <> " rep=" <> show rep1)
+        pure ok
+
+  -- 2. Hung client triggers bounded timeout cancel without spurious WorkerExit failure
+  okHung <- withSessionEndpoint "f03-hung" $ \path -> do
+    got <- newEmptyMVar
+    srvE <- startIpcServer path (\_ -> putMVar got ())
+    case srvE of
+      Left e -> putStrLn ("  F-03 hung server start failed: " <> show e) >> pure False
+      Right srv -> do
+        eClient <- openIpcClient path
+        case eClient of
+          Left e -> do
+            _ <- stopIpcServerReport srv
+            putStrLn ("  F-03 hung client open failed: " <> show e)
+            pure False
+          Right cl -> do
+            _ <- sendIpcClient cl (mkEvent 1 100 SrcGhc ValueObserved (PayloadUnitStarted "hung"))
+            _ <- timeout 2000000 (takeMVar got)
+            rep <- stopIpcServerWithTimeout 50_000 srv
+            closeIpcClient cl
+            let ok = isrForcedCancels rep == 1 && null (isrWorkerFailures rep)
+            unless ok $
+              putStrLn ("  F-03 hung cancel failed: rep=" <> show rep)
+            pure ok
+
+  -- 3. Callback exception surfaces as WorkerCallbackFailed
+  okCbFail <- withSessionEndpoint "f04-cbfail" $ \path -> do
+    srvE <- startIpcServer path (\_ -> throwIO (userError "trace write disk full"))
+    case srvE of
+      Left e -> putStrLn ("  F-04 cbfail server start failed: " <> show e) >> pure False
+      Right srv -> do
+        eClient <- openIpcClient path
+        case eClient of
+          Left e -> do
+            _ <- stopIpcServerReport srv
+            putStrLn ("  F-04 cbfail client open failed: " <> show e)
+            pure False
+          Right cl -> do
+            _ <- sendIpcClient cl (mkEvent 1 100 SrcGhc ValueObserved (PayloadUnitStarted "boom"))
+            closeIpcClient cl
+            rep <- stopIpcServerReport srv
+            let hasCbFail = any (\case
+                  WorkerCallbackFailed msg -> "trace write disk full" `T.isInfixOf` msg
+                  _                        -> False) (isrWorkerFailures rep)
+                ok = hasCbFail && isrForcedCancels rep == 0
+            unless ok $
+              putStrLn ("  F-04 callback failure test failed: rep=" <> show rep)
+            pure ok
+
+  pure (okDrain && okHung && okCbFail)
+  where
+    withSessionEndpoint :: String -> (FilePath -> IO Bool) -> IO Bool
+    withSessionEndpoint tag action = do
+      dirE <- createPrivateSessionDir
+      case dirE of
+        Left e -> putStrLn ("  " <> tag <> " session dir failed: " <> show e) >> pure False
+        Right dir ->
+          bracket (pure dir) removeDirectoryRecursive (action . sessionEndpoint)
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1363,6 +1446,7 @@ runAuditTests = do
   qf01 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_outputPlanJsonStdoutIsolated)
   rf02 <- runPerRunTraceFileTests
   qf02 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_validateTraceTargetsNormalises)
+  rf03 <- runIpcDrainAndErrorTests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1374,6 +1458,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

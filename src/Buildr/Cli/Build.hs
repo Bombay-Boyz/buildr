@@ -15,6 +15,7 @@ module Buildr.Cli.Build
   , makeOutputPlan
   , runBuild
   , reportIpcStats
+  , reportIpcStopReport
   , attachFailedStoreLogs
   , discoverLocalUnitGraphs
   , readCabalStdout
@@ -96,9 +97,11 @@ import Buildr.Ipc
       ipcServerStats,
       sessionEndpoint,
       startIpcServer,
-      stopIpcServer,
+      stopIpcServerReport,
       IpcServerHandle,
-      IpcStats(isAccepted, isMalformed, isOversized) )
+      IpcStats(isAccepted, isMalformed, isOutOfOrder, isOversized),
+      IpcStopReport(isrForcedCancels, isrStats, isrWorkerFailures),
+      WorkerExit(..) )
 import Buildr.Model
     ( applyEvent,
       attachStoreLog,
@@ -139,6 +142,7 @@ import Control.Concurrent.MVar
 import Control.Exception
     ( SomeException, IOException, bracket, handle, try, catch )
 import Control.Monad ( when, forM_, filterM, foldM, unless )
+import Data.IORef ( atomicModifyIORef', newIORef )
 import Data.Int ( Int64 )
 import Data.Maybe ( fromMaybe, isJust )
 import Data.Text ( Text )
@@ -307,9 +311,13 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
           -- every run made it reconfigure every local package every time.
           let sockPath = sessionEndpoint sessDir   -- socket path, or pipe name on Windows
               wrapBinDir = takeDirectory sessDir </> "bin"
+          reportedIpcRef <- newIORef False
+          let reportIpcOnce rep = do
+                already <- atomicModifyIORef' reportedIpcRef (\b -> (True, b))
+                unless already (reportIpcStopReport rep)
               cleanupServer res = do
                 case res of
-                  Right h -> reportIpcStats h >> stopIpcServer h
+                  Right h -> stopIpcServerReport h >>= reportIpcOnce
                   Left _  -> pure ()
                 handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive sessDir)
           createDirectoryIfMissing True wrapBinDir
@@ -431,7 +439,7 @@ runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile
                           finalizePlan loader
                           endNs <- getMonotonicTimeNSec
 
-                          stopIpcServer serverHandle
+                          stopIpcServerReport serverHandle >>= reportIpcOnce
                           finalModel <- readMVar modelVar
                           finalCache <- readMVar cacheVar
                           _ <- saveHistoryCache histPath (pruneFor hctx finalModel finalCache)
@@ -615,12 +623,31 @@ planModTime p = do
 
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()
-reportIpcStats h = do
-  st <- ipcServerStats h
-  when (isMalformed st > 0 || isOversized st > 0) $
-    hPutStrLn stderr ("buildr: IPC dropped " <> show (isMalformed st) <> " malformed and "
-                      <> show (isOversized st) <> " oversized frame(s); "
+reportIpcStats h = ipcServerStats h >>= reportStats
+
+reportStats :: IpcStats -> IO ()
+reportStats st =
+  when (isMalformed st > 0 || isOversized st > 0 || isOutOfOrder st > 0) $
+    hPutStrLn stderr ("buildr: IPC dropped " <> show (isMalformed st) <> " malformed, "
+                      <> show (isOversized st) <> " oversized, and "
+                      <> show (isOutOfOrder st) <> " out-of-order frame(s); "
                       <> show (isAccepted st) <> " accepted")
+
+-- | Surfaces IPC shutdown statistics, forced worker cancellations, and worker
+-- transport/callback errors to @stderr@ (audit F-03 / F-04).
+reportIpcStopReport :: IpcStopReport -> IO ()
+reportIpcStopReport rep = do
+  reportStats (isrStats rep)
+  when (isrForcedCancels rep > 0) $
+    hPutStrLn stderr ("buildr: IPC forcefully cancelled " <> show (isrForcedCancels rep)
+                      <> " hung client worker(s) on shutdown")
+  forM_ (isrWorkerFailures rep) $ \case
+    WorkerTransportFailed msg ->
+      hPutStrLn stderr ("buildr: IPC transport failure: " <> T.unpack msg)
+    WorkerCallbackFailed msg ->
+      hPutStrLn stderr ("buildr: IPC callback failure (trace health degraded): " <> T.unpack msg)
+    WorkerNormalEof -> pure ()
+    WorkerCancelled -> pure ()
 
 -- | Automatically inspects failed store units and attaches the last 20 lines of their log files (§16).
 attachFailedStoreLogs :: BuildModel -> IO BuildModel

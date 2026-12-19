@@ -25,8 +25,13 @@
 module Buildr.Ipc
   ( -- * Server Types & Lifecycle
     IpcServerHandle
+  , WorkerExit (..)
+  , IpcStopReport (..)
+  , defaultIpcDrainTimeoutUs
   , startIpcServer
   , stopIpcServer
+  , stopIpcServerReport
+  , stopIpcServerWithTimeout
   , ipcServerStats
   , IpcStats (..)
     -- * Bounded framing (pure)
@@ -51,15 +56,20 @@ module Buildr.Ipc
 
 import Buildr.Error (IpcError (..))
 import Buildr.Event (Event (..), currentProtocolVersion, decodeEventLine, encodeEventLine)
-import Control.Concurrent.Async (Async, async, cancel)
-import Control.Exception (SomeException, bracket, finally, handle, try)
-#if !defined(mingw32_HOST_OS)
-import Control.Exception (catch, throwIO)
-#endif
-import Control.Monad (forever, unless)
+import Control.Concurrent.Async
+  ( Async, AsyncCancelled (..), async, asyncWithUnmask, cancel, poll, waitCatch )
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
+import Control.Exception
+  ( SomeAsyncException, SomeException, bracket, catch, finally, fromException, handle, mask_, onException, throwIO, try )
+import Control.Monad (filterM, forM_, forever, unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (isNothing)
+import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
+import System.Timeout (timeout)
 import System.FilePath ((</>))
 #if defined(mingw32_HOST_OS)
 import System.FilePath (takeFileName)
@@ -90,6 +100,8 @@ import System.Win32.NamedPipes
 import qualified System.Win32.NamedPipes as NP
 import System.Win32.Types (HANDLE, getLastError, hANDLEToHandle)
 #else
+import GHC.Conc (threadWaitRead)
+import System.Posix.Types (Fd (..))
 import Network.Socket
 import Network.Socket.ByteString (recv, sendAll)
 import System.Directory (removeFile)
@@ -120,11 +132,36 @@ detectIpcTransport p
   | "\\\\.\\pipe\\" `isPrefixOf` p = TransportWindowsNamedPipe
   | otherwise                      = TransportUnixSocket
 
+-- | Structured exit classification for an IPC client worker thread (audit F-04).
+data WorkerExit
+  = WorkerNormalEof
+  | WorkerTransportFailed !T.Text
+  | WorkerCallbackFailed !T.Text
+  | WorkerCancelled
+  deriving (Eq, Show)
+
+-- | Summary returned when stopping the IPC server (audit F-03 / F-04).
+data IpcStopReport = IpcStopReport
+  { isrStats          :: !IpcStats
+  , isrWorkerFailures :: ![WorkerExit]
+  , isrForcedCancels  :: !Int
+  } deriving (Eq, Show)
+
+-- | Default bounded drain timeout (2 seconds) waiting for active wrapper
+-- connections to reach EOF and finish callbacks on shutdown (audit F-03).
+defaultIpcDrainTimeoutUs :: Int
+defaultIpcDrainTimeoutUs = 2_000_000
+
 -- | Opaque handle managing the lifecycle of an active IPC server listener.
 data IpcServerHandle = IpcServerHandle
-  { ishClose  :: !(IO ())          -- ^ closes the listener (transport-specific)
-  , ishThread :: !(Async ())
-  , ishStats  :: !(IORef IpcStats)
+  { ishClose      :: !(IO ())          -- ^ closes the listener (transport-specific)
+  , ishDrainOne   :: !(Int -> IO (Maybe Conn)) -- ^ accepts a queued connection if ready within timeout (us)
+  , ishSpawn      :: !(Conn -> IO ())  -- ^ registers and starts a worker for an accepted connection
+  , ishAccept     :: !(Async ())
+  , ishWorkers    :: !(MVar (Map Word64 (Async WorkerExit)))
+  , ishFailures   :: !(IORef [WorkerExit])
+  , ishStats      :: !(IORef IpcStats)
+  , ishStopReport :: !(MVar (Maybe IpcStopReport))
   }
 
 -- | Observable counters for frames that did not become events.
@@ -259,8 +296,8 @@ foreign import ccall interruptible "windows.h ConnectNamedPipe"
 
 -- | Listener for a Named Pipe: each accept creates a fresh pipe instance and
 -- waits for one client (ConnectNamedPipe). Inbound only, local clients only.
-listenEndpoint :: FilePath -> IO (IO Conn, IO ())
-listenEndpoint name = pure (acceptOne, pure ())
+listenEndpoint :: FilePath -> IO (IO (), IO Conn, Int -> IO (Maybe Conn), IO ())
+listenEndpoint name = pure (pure (), acceptOne, const (pure Nothing), pure ())
   where
     acceptOne = do
       h <- createNamedPipe name pIPE_ACCESS_INBOUND
@@ -280,20 +317,30 @@ openConn name = do
   hdl <- hANDLEToHandle h
   pure (BS.hPut hdl, hClose hdl)
 #else
-listenEndpoint :: FilePath -> IO (IO Conn, IO ())
+listenEndpoint :: FilePath -> IO (IO (), IO Conn, Int -> IO (Maybe Conn), IO ())
 listenEndpoint path = do
   _ <- handle (\(_ :: SomeException) -> pure ()) (removeFile path)
   sock <- socket AF_UNIX Stream defaultProtocol
   bind sock (SockAddrUnix path)
   _ <- handle (\(_ :: SomeException) -> pure ()) (setFileMode path (ownerModes `intersectFileModes` 0o600))
   listen sock 128
-  let acceptOne = do
+  let waitReady = withFdSocket sock $ \fd -> threadWaitRead (Fd fd)
+      acceptOne = do
         (c, _) <- accept sock
         pure (Conn (recv c 4096) (close c))
+      drainOne us = do
+        mReady <- timeout us waitReady
+        case mReady of
+          Just () -> do
+            eConn <- trySync acceptOne
+            pure $ case eConn of
+              Right c -> Just c
+              Left _  -> Nothing
+          Nothing -> pure Nothing
       closeL = do
         _ <- handle (\(_ :: SomeException) -> pure ()) (close sock)
         handle (\(_ :: SomeException) -> pure ()) (removeFile path)
-  pure (acceptOne, closeL)
+  pure (waitReady, acceptOne, drainOne, closeL)
 
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConn path = do
@@ -307,10 +354,15 @@ openConn path = do
 startIpcServer :: FilePath -> (Event -> IO ()) -> IO (Either IpcError IpcServerHandle)
 startIpcServer path onEvent = do
   res <- try $ do
-    (acceptOne, closeL) <- listenEndpoint path
+    (waitReady, acceptOne, drainOne, closeL) <- listenEndpoint path
     stats <- newIORef (IpcStats 0 0 0 0)
-    thread <- async (acceptLoop acceptOne stats onEvent)
-    pure (IpcServerHandle closeL thread stats)
+    workers <- newMVar Map.empty
+    nextId <- newIORef 0
+    failures <- newIORef []
+    stopRep <- newMVar Nothing
+    let spawn = spawnWorker workers nextId failures stats onEvent
+    thread <- async (acceptLoop waitReady acceptOne spawn)
+    pure (IpcServerHandle closeL drainOne spawn thread workers failures stats stopRep)
   case res of
     Left (ex :: SomeException) ->
       pure (Left (IpcSocketCreationFailed path (T.pack (show ex))))
@@ -320,36 +372,126 @@ startIpcServer path onEvent = do
 -- | Accepts wrapper connections until cancelled. Every connection gets its
 -- own thread: a wrapper holds its connection for its whole GHC run, so
 -- serving one at a time would queue a parallel wrapper behind it until its
--- buffer filled and GHC stalled writing output.
-acceptLoop :: IO Conn -> IORef IpcStats -> (Event -> IO ()) -> IO ()
-acceptLoop acceptOne stats onEvent = do
-  workers <- newIORef []
-  let serve = forever $ do
-        c <- acceptOne
-        w <- async (readClientStream c stats emptyIpcReader onEvent `finally` connClose c)
-        atomicModifyIORef' workers (\ws -> (w : ws, ()))
-  serve `finally` (readIORef workers >>= mapM_ cancel)
+-- buffer filled and GHC stalled writing output. Workers are registered in
+-- @workers@ and record synchronous failures into @failures@ so shutdown can
+-- drain active connections cleanly and observe all exceptions (audit F-03/F-04).
+spawnWorker
+  :: MVar (Map Word64 (Async WorkerExit))
+  -> IORef Word64
+  -> IORef [WorkerExit]
+  -> IORef IpcStats
+  -> (Event -> IO ())
+  -> Conn
+  -> IO ()
+spawnWorker workers nextId failures stats onEvent c = do
+  wid <- atomicModifyIORef' nextId (\i -> (i + 1, i))
+  w <- asyncWithUnmask (\unmask ->
+         unmask (runWorker c) `finally` cleanupWorker wid c)
+       `onException` handle (\(_ :: SomeException) -> pure ()) (connClose c)
+  modifyMVar_ workers (pure . Map.insert wid w)
+  where
+    runWorker conn =
+      (do
+        outcome <- readClientStream conn stats emptyIpcReader onEvent
+        case outcome of
+          WorkerNormalEof -> pure ()
+          WorkerCancelled -> pure ()
+          _               -> atomicModifyIORef' failures (\fs -> (outcome : fs, ()))
+        pure outcome
+      ) `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
+    cleanupWorker wid conn = do
+      handle (\(_ :: SomeException) -> pure ()) (connClose conn)
+      modifyMVar_ workers (pure . Map.delete wid)
 
--- | Reads bounded newline-delimited frames from one client connection.
-readClientStream :: Conn -> IORef IpcStats -> IpcReader -> (Event -> IO ()) -> IO ()
+acceptLoop :: IO () -> IO Conn -> (Conn -> IO ()) -> IO ()
+acceptLoop waitReady acceptOne spawn = forever $ do
+  waitReady
+  mask_ $ do
+    c <- acceptOne
+    spawn c
+
+-- | Runs an IO action and catches only synchronous exceptions, re-throwing any
+-- asynchronous exception (such as 'AsyncCancelled') immediately.
+trySync :: IO a -> IO (Either SomeException a)
+trySync action =
+  (Right <$> action) `catch` \(ex :: SomeException) ->
+    case fromException ex :: Maybe SomeAsyncException of
+      Just _  -> throwIO ex
+      Nothing -> pure (Left ex)
+
+-- | Reads bounded newline-delimited frames from one client connection,
+-- distinguishing normal EOF, transport read failures, and callback failures.
+readClientStream :: Conn -> IORef IpcStats -> IpcReader -> (Event -> IO ()) -> IO WorkerExit
 readClientStream c stats st onEvent = do
-  chunk <- connRecv c
-  -- EOF terminates a final unterminated frame, as if a newline had arrived.
-  let (evs, st') = feedIpcBuffer st (if BS.null chunk then "\n" else chunk)
-  mapM_ onEvent evs
-  atomicModifyIORef' stats $ \s ->
-    ( s { isAccepted  = isAccepted s + length evs
-        , isMalformed = isMalformed s + irMalformed st' - irMalformed st
-        , isOversized = isOversized s + irOversized st' - irOversized st
-        , isOutOfOrder = isOutOfOrder s + irOutOfOrder st' - irOutOfOrder st }
-    , () )
-  unless (BS.null chunk) (readClientStream c stats st' onEvent)
+  eChunk <- trySync (connRecv c)
+  case eChunk of
+    Left ex -> pure (WorkerTransportFailed (T.pack (show ex)))
+    Right chunk -> do
+      -- EOF terminates a final unterminated frame, as if a newline had arrived.
+      let (evs, st') = feedIpcBuffer st (if BS.null chunk then "\n" else chunk)
+      atomicModifyIORef' stats $ \s ->
+        ( s { isMalformed  = isMalformed s + irMalformed st' - irMalformed st
+            , isOversized  = isOversized s + irOversized st' - irOversized st
+            , isOutOfOrder = isOutOfOrder s + irOutOfOrder st' - irOutOfOrder st }
+        , () )
+      eCb <- trySync $ forM_ evs $ \ev -> do
+        onEvent ev
+        atomicModifyIORef' stats (\s -> (s { isAccepted = isAccepted s + 1 }, ()))
+      case eCb of
+        Left ex -> pure (WorkerCallbackFailed (T.pack (show ex)))
+        Right () ->
+          if BS.null chunk
+            then pure WorkerNormalEof
+            else readClientStream c stats st' onEvent
 
--- | Gracefully terminates an IPC server, closing the listener and connections.
+-- | Gracefully drains active IPC workers up to @drainTimeoutUs@ microseconds
+-- before cancelling remaining hung connections (audit F-03 / F-04).
+-- Idempotent: repeated calls return the first shutdown report immediately.
+stopIpcServerWithTimeout :: Int -> IpcServerHandle -> IO IpcStopReport
+stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case
+  Just cached -> pure (Just cached, cached)
+  Nothing -> do
+    -- Stop accepting new connections first; wait for any in-flight spawn to finish.
+    cancel (ishAccept h)
+    -- Drain connections already queued in the kernel listen backlog before closing
+    -- the listener, so fast short-lived wrappers never lose events on shutdown.
+    let drainStepBudget = min 10_000 (max 0 (drainTimeoutUs `div` 5))
+        drainBacklog = when (drainStepBudget > 0) $ do
+          mConn <- ishDrainOne h drainStepBudget
+          case mConn of
+            Nothing -> pure ()
+            Just c  -> mask_ (ishSpawn h c) >> drainBacklog
+    drainBacklog
+    handle (\(_ :: SomeException) -> pure ()) (ishClose h)
+    ws <- Map.elems <$> readMVar (ishWorkers h)
+    mDone <- timeout drainTimeoutUs (mapM waitCatch ws)
+    (extraFailures, forced) <- case mDone of
+      Just results -> pure (collectUnexpected results, 0)
+      Nothing -> do
+        stillRunning <- filterM (fmap isNothing . poll) ws
+        mapM_ cancel stillRunning
+        doneResults <- mapM waitCatch ws
+        pure (collectUnexpected doneResults, length stillRunning)
+    st <- readIORef (ishStats h)
+    recordedFails <- reverse <$> readIORef (ishFailures h)
+    let report = IpcStopReport st (recordedFails <> extraFailures) forced
+    pure (Just report, report)
+  where
+    collectUnexpected [] = []
+    collectUnexpected (Right _ : rest) = collectUnexpected rest
+    collectUnexpected (Left ex : rest) = case fromException ex of
+      Just (_ :: AsyncCancelled) -> collectUnexpected rest
+      Nothing -> WorkerTransportFailed (T.pack (show ex)) : collectUnexpected rest
+
+-- | Stops the IPC server using 'defaultIpcDrainTimeoutUs' and returns the
+-- structured shutdown report.
+stopIpcServerReport :: IpcServerHandle -> IO IpcStopReport
+stopIpcServerReport = stopIpcServerWithTimeout defaultIpcDrainTimeoutUs
+
+-- | Gracefully terminates an IPC server, closing the listener and draining
+-- active client connections.
 stopIpcServer :: IpcServerHandle -> IO ()
-stopIpcServer handle' = do
-  cancel (ishThread handle')
-  handle (\(_ :: SomeException) -> pure ()) (ishClose handle')
+stopIpcServer = void . stopIpcServerReport
 
 -- | Connects, transmits one encoded Event, and disconnects.
 sendIpcEvent :: FilePath -> Event -> IO (Either IpcError ())
