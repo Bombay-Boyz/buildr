@@ -230,7 +230,7 @@ Output a producer could not classify, kept verbatim so no information is lost.
 { "v": 1, "seq": 41, "t": 4200000000, "src": "cabal", "valueKind": "observed", "kind": "Opaque", "unit": null, "stream": "stderr", "lines": ["..."], "class": "unknown" }
 ```
 
-`GraphKnown.origin` is `"source-scan"` when the module graph was read from import declarations in the source files.
+`GraphKnown.origin` is `"source-scan"` when the module graph was read from import declarations in the source files. Optional additive v1 fields `coverage` (`"complete" | "partial" | "unknown"`, default `"unknown"`) and `unreadableFiles` (integer `>= 0`, default `0`) report scan completeness; every `"source-scan"` event emits `"coverage": "partial"`.
 
 ---
 

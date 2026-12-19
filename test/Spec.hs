@@ -1098,8 +1098,8 @@ prop_renderPlainViewCiEmitsAnnotations = property $
 -- | Property 44: Summary block renders specific target rebuild suggestions when failures exist (§16).
 prop_summaryBlockFailedUnitsRebuildSuggestion :: Property
 prop_summaryBlockFailedUnitsRebuildSuggestion = property $
-  let modFailed = ModuleInfo "App.Main" "lib:my-app" (ModFailed 1) Set.empty False Map.empty
-      unitWithFail = UnitInfo "lib:my-app" "my-app" (UnitBuilding 0) (Map.singleton "App.Main" modFailed)
+  let modFailed = mkModuleInfo "App.Main" "lib:my-app" (ModFailed 1) Set.empty False Map.empty
+      unitWithFail = mkUnitInfo "lib:my-app" "my-app" (UnitBuilding 0) (Map.singleton "App.Main" modFailed)
       modelFailed = initialModel { bmUnits = Map.singleton "lib:my-app" unitWithFail }
       summaryText = renderSummaryBlock modelFailed 1000000
   in T.isInfixOf "Next steps: Run 'buildr build my-app --keep-going'" summaryText   -- package name: a valid cabal target (a unit id is not)
@@ -1190,9 +1190,9 @@ prop_busySlotsTracksCompilingModules = property $
 -- | Property 51: Weighted critical path duration matches sum of durations on longest chain (§10.4, §16).
 prop_computeWeightedCriticalPathMonotonic :: Property
 prop_computeWeightedCriticalPathMonotonic = property $
-  let leafMod = ModuleInfo "Mod.Leaf" "lib:app" (ModDone 450 2000) (Set.singleton "Mod.Root") True Map.empty
-      rootMod = ModuleInfo "Mod.Root" "lib:app" (ModDone 250 1000) Set.empty True Map.empty
-      unitInfo = UnitInfo "lib:app" "lib:app" (UnitBuilding 100) (Map.fromList [("Mod.Root", rootMod), ("Mod.Leaf", leafMod)])
+  let leafMod = mkModuleInfo "Mod.Leaf" "lib:app" (ModDone 450 2000) (Set.singleton "Mod.Root") True Map.empty
+      rootMod = mkModuleInfo "Mod.Root" "lib:app" (ModDone 250 1000) Set.empty True Map.empty
+      unitInfo = mkUnitInfo "lib:app" "lib:app" (UnitBuilding 100) (Map.fromList [("Mod.Root", rootMod), ("Mod.Leaf", leafMod)])
       mWithDeps = initialModel { bmUnits = Map.singleton "lib:app" unitInfo }
       (critPath, critDur) = computeWeightedCriticalPath mWithDeps
   in critPath == ["Mod.Root", "Mod.Leaf"]

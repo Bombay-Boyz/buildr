@@ -500,8 +500,8 @@ genGraphModel = do
             done <- arbitrary
             ms <- choose (0, 500)
             let st = if done then ModDone ms 1 else ModPending
-            pure (nm, ModuleInfo nm "u" st (Set.fromList deps) done Map.empty)) names
-  pure initialModel { bmUnits = Map.singleton "u" (UnitInfo "u" "u" UnitPlanned (Map.fromList mods)) }
+            pure (nm, mkModuleInfo nm "u" st (Set.fromList deps) done Map.empty)) names
+  pure initialModel { bmUnits = Map.singleton "u" (mkUnitInfo "u" "u" UnitPlanned (Map.fromList mods)) }
 
 -- | Exhaustive: heaviest simple chain following dependency edges.
 bruteForcePath :: BuildModel -> Int64
@@ -546,10 +546,10 @@ runCriticalPathScaleTest = do
   let n = 2000 :: Int
       nm i = ModuleName ("M" <> T.pack (show i))
       mods = Map.fromList
-        [ (nm i, ModuleInfo (nm i) "u" (ModDone (fromIntegral (1 + i `mod` 7)) 1)
+        [ (nm i, mkModuleInfo (nm i) "u" (ModDone (fromIntegral (1 + i `mod` 7)) 1)
                     (Set.fromList [ nm j | k <- [1, 2, 3, 5, 8, 13, 21, 34], let j = i - k, j >= 0 ]) True Map.empty)
         | i <- [0 .. n - 1] ]
-      m = initialModel { bmUnits = Map.singleton "u" (UnitInfo "u" "u" UnitPlanned mods) }
+      m = initialModel { bmUnits = Map.singleton "u" (mkUnitInfo "u" "u" UnitPlanned mods) }
   t0 <- getMonotonicTimeNSec
   let (p, w) = computeWeightedCriticalPath m
   _ <- evaluate (sum (map T.length p) + fromIntegral w)
@@ -574,10 +574,10 @@ genBigModel = do
         3 -> ModFailed 1
         4 -> ModBlocked "Mod0"
         _ -> ModNotReached
-      mods k = Map.fromList [ (names i, ModuleInfo (names i) (unit k) (st c) (Set.fromList [names (i - 1) | i > 0]) True Map.empty)
+      mods k = Map.fromList [ (names i, mkModuleInfo (names i) (unit k) (st c) (Set.fromList [names (i - 1) | i > 0]) True Map.empty)
                             | (i, c) <- zip [0 .. nMods - 1] (drop (k * nMods) sts) ]
   pure initialModel
-    { bmUnits = Map.fromList [ (unit k, UnitInfo (unit k) (PackageName ("p" <> T.pack (show k))) (UnitBuilding 0) (mods k)) | k <- [0 .. nUnits - 1] ]
+    { bmUnits = Map.fromList [ (unit k, mkUnitInfo (unit k) (PackageName ("p" <> T.pack (show k))) (UnitBuilding 0) (mods k)) | k <- [0 .. nUnits - 1] ]
     , bmClockNs = 5000000000 }
 
 -- Property 59: the graph frame never needs more rows than the window gives it.
@@ -592,10 +592,10 @@ runLiveViewTests :: IO Bool
 runLiveViewTests = do
   -- A <- B <- C and A <- D: A compiling (started at 1 s), clock at 3.5 s.
   let u = "u"
-      mi n st deps = (n, ModuleInfo n u st (Set.fromList deps) False Map.empty)
+      mi n st deps = (n, mkModuleInfo n u st (Set.fromList deps) False Map.empty)
       mods = Map.fromList [ mi "A" (ModCompiling 1000000000) [], mi "B" ModPending ["A"], mi "C" ModPending ["B"]
                           , mi "D" ModPending ["A"], mi "E" (ModDone 10 1) [] ]
-      m = initialModel { bmUnits = Map.singleton u (UnitInfo u "p" (UnitBuilding 0) mods), bmClockNs = 3500000000
+      m = initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitBuilding 0) mods), bmClockNs = 3500000000
                        , bmRecentDone = [(u, "E")] }
       frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 100) Nothing m
       plain = stripAnsi frame
@@ -715,8 +715,8 @@ runSpecExamplesTest = do
 runEstimateTests :: IO Bool
 runEstimateTests = do
   let u = "u"
-      mi n st = (n, ModuleInfo n u st Set.empty False Map.empty)
-      model mods = initialModel { bmUnits = Map.singleton u (UnitInfo u "p" (UnitBuilding 0) (Map.fromList mods))
+      mi n st = (n, mkModuleInfo n u st Set.empty False Map.empty)
+      model mods = initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitBuilding 0) (Map.fromList mods))
                                 , bmClockNs = 3000000000, bmTotalSlots = 1 }
       m = model [ mi "A" (ModDone 50 1), mi "B" (ModCompiling 2000000000), mi "C" ModPending, mi "D" ModPending ]
       hist _ n = lookup n [("B", 1500), ("C", 400)]       -- D has no history
@@ -735,11 +735,11 @@ runEstimateTests = do
 runDigestTests :: IO Bool
 runDigestTests = do
   let u = "u"
-      mi n st deps = (n, ModuleInfo n u st (Set.fromList deps) False Map.empty)
+      mi n st deps = (n, mkModuleInfo n u st (Set.fromList deps) False Map.empty)
       err f l c msg = DiagnosticPayload SeverityError (Just c) (SourceSpan f l 1 l 2) [msg] [] Nothing
       warn f = DiagnosticPayload SeverityWarning (Just 38417) (SourceSpan f 1 1 1 2) ["no sig"] [] Nothing
       m = initialModel
-        { bmUnits = Map.singleton u (UnitInfo u "p" (UnitFailed 1 Nothing) (Map.fromList
+        { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitFailed 1 Nothing) (Map.fromList
             [ mi "A" (ModFailed 2) [], mi "B" (ModBlocked "A") ["A"], mi "C" ModNotReached ["B"], mi "D" (ModFailed 1) [] ]))
         , bmDiagnostics = reverse [ err "src/A.hs" 3 83865 "Couldn't match\nmore", err "src/D.hs" 1 88464 "Variable not in scope"
                                   , err "src/A.hs" 9 83865 "second", warn "src/X.hs", warn "src/Y.hs" ] }
@@ -916,9 +916,9 @@ runAsciiUnitTests = do
 runNoOpTests :: IO Bool
 runNoOpTests = do
   let u = "u"
-      mods st = Map.fromList [ (n, ModuleInfo n u st Set.empty False Map.empty) | n <- ["A", "B", "C"] ]
+      mods st = Map.fromList [ (n, mkModuleInfo n u st Set.empty False Map.empty) | n <- ["A", "B", "C"] ]
       model st outcome diags = initialModel
-        { bmUnits = Map.singleton u (UnitInfo u "p" (UnitCompleted 0) (mods st))
+        { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitCompleted 0) (mods st))
         , bmLifecycle = outcome, bmDiagnostics = diags }
       warn = DiagnosticPayload SeverityWarning Nothing (SourceSpan "A.hs" 1 1 1 2) ["w"] [] Nothing
       noop = model ModPending (BuildFinished BuildSuccess) []
@@ -934,7 +934,7 @@ runNoOpTests = do
            , ("one line", length (T.lines line) == 1)
            , ("was failing", renderNoOpLine defaultCaps True noop 47000000 == "buildr: up to date \x00b7 3 modules \x00b7 47ms \x00b7 was failing\n")
            , ("singular", "1 module " `T.isInfixOf` renderNoOpLine defaultCaps False
-                (initialModel { bmUnits = Map.singleton u (UnitInfo u "p" UnitPlanned (Map.singleton "A" (ModuleInfo "A" u ModPending Set.empty False Map.empty))) }) 1000000)
+                (initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" UnitPlanned (Map.singleton "A" (mkModuleInfo "A" u ModPending Set.empty False Map.empty))) }) 1000000)
            , ("no count without a graph", renderNoOpLine defaultCaps False initialModel 1000000 == "buildr: up to date \x00b7 1ms\n")
            , ("ascii", renderNoOpLine asciiCaps False noop 47000000 == "buildr: up to date . 3 modules . 47ms\n") ]
       parsed = partitionCliArgs False ["build", "--summary", "-j4", "lib:x"]
@@ -1724,6 +1724,89 @@ runStep2BTests = do
               <> " jobs=" <> show okJobs <> " v1Reset=" <> show okV1Reset <> " cmp=" <> show okCmp)
   pure ok
 
+-- | Step 2C regression tests: F-20, §9.2 (6 named invariants), SOURCE import
+-- exclusion, transitive Blocked vs NotReached, strict diagnostic attribution,
+-- BuildDone count reconciliation, non-zero UnitCompleted, and timing provenance.
+runStep2CTests :: IO Bool
+runStep2CTests = do
+  let u = "u1"
+      errA = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/A.hs" 1 1 1 2) ["bad"] [] Nothing
+      mFail = foldEvents initialModel
+        [ mkEvent 1 100 SrcBuildr ValueObserved (PayloadBuildStarted "0.1" "3.16" "9.10" "-O1" [])
+        , mkEvent 2 200 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u "pkg" "0.1" "lib" StyleLocal [] Nothing])
+        , mkEvent 3 300 SrcGraph ValueReported
+            (PayloadGraphKnown u
+              [ ModuleNode "A" "src/A.hs" False
+              , ModuleNode "B" "src/B.hs" False
+              , ModuleNode "C" "src/C.hs" False
+              , ModuleNode "D" "src/D.hs" False
+              , ModuleNode "E" "src/E.hs" False
+              ]
+              [ GraphEdge (Just "B") "A" False   -- direct dep on A
+              , GraphEdge (Just "C") "B" False   -- transitive dep on A
+              , GraphEdge (Just "D") "A" True    -- SOURCE import: NOT blocking!
+              , GraphEdge (Just "E") "E" False   -- self-edge: ignored + anomaly
+              ])
+        , mkEvent 4 400 SrcGhc ValueObserved (PayloadUnitStarted u)
+        , mkEvent 5 500 SrcGhc ValueObserved (PayloadModuleStarted u "A" 1 5 "src/A.hs" "A.o" Nothing)
+        , mkEvent 6 600 SrcGhc ValueReported (PayloadDiagnostic (Just u) errA)
+        , mkEvent 7 700 SrcGhc ValueObserved (PayloadUnitFailed u 1 Nothing)
+        ]
+      stOf nm = miStatus <$> (Map.lookup u (bmUnits mFail) >>= Map.lookup nm . uiModules)
+      okFail = bmBusySlots mFail == 0
+            && stOf "A" == Just (ModFailed 1)
+            && stOf "B" == Just (ModBlocked "A")
+            && stOf "C" == Just (ModBlocked "A")
+            && stOf "D" == Just ModNotReached
+            && stOf "E" == Just ModNotReached
+            && Map.lookup u (bmGraphCoverage mFail) == Just GraphPartial
+            && checkModelInvariants mFail
+            && not (null (bmAnomalies mFail))
+
+  -- §9.2: Dangling ModBlocked without failed upstream triggers inv2-blocked-has-failed-upstream
+  let badBlocked = initialModel
+        { bmUnits = Map.singleton u (mkUnitInfo u "pkg" (UnitFailed 1 Nothing)
+            (Map.singleton "X" (mkModuleInfo "X" u (ModBlocked "Ghost") (Set.singleton "Ghost") False Map.empty))) }
+      viols = checkModelInvariantsDetailed badBlocked
+      okInv2 = any (\v -> ivName v == "inv2-blocked-has-failed-upstream") viols
+
+  -- UnitCompleted non-zero -> UnitFailed + anomaly; conflicting terminal recorded
+  let mNz = foldEvents initialModel
+        [ mkEvent 1 100 SrcGhc ValueObserved (PayloadUnitStarted u)
+        , mkEvent 2 200 SrcGhc ValueObserved (PayloadModuleStarted u "A" 1 1 "src/A.hs" "A.o" Nothing)
+        , mkEvent 3 300 SrcGhc ValueObserved (PayloadUnitCompleted u 2)
+        , mkEvent 4 400 SrcGhc ValueObserved (PayloadUnitCompleted u 0)
+        ]
+      okNz = (case uiStatus <$> Map.lookup u (bmUnits mNz) of Just (UnitFailed 2 Nothing) -> True; _ -> False)
+          && bmBusySlots mNz == 0
+          && length (bmAnomalies mNz) >= 2
+
+  -- ModuleFinished without start/phases -> DurationUnknown (never invented 0 ms)
+  let mUnkDur = foldEvents initialModel [ mkEvent 1 100 SrcGhc ValueObserved (PayloadModuleFinished u "NoStart") ]
+      mtUnk = Map.lookup u (bmUnits mUnkDur) >>= Map.lookup "NoStart" . uiModules >>= miTiming
+      okUnkDur = fmap mtDurationKind mtUnk == Just DurationUnknown
+              && fmap mtDurationMs mtUnk == Just Nothing
+              && fmap mtAllocationBytes mtUnk == Just Nothing
+
+  -- ModulePhase without start -> anomaly + SomePhaseTiming + unknown start
+  let mPhOnly = foldEvents initialModel [ mkEvent 1 100 SrcGhc ValueReported (PayloadModulePhase u "Ph" "Parser" 12 1024) ]
+      miPh = Map.lookup u (bmUnits mPhOnly) >>= Map.lookup "Ph" . uiModules
+      okPhOnly = (miPh >>= miStartNs) == Nothing
+              && (miPh >>= miTiming >>= Just . mtPhaseCoverage) == Just SomePhaseTiming
+              && not (null (bmAnomalies mPhOnly))
+
+  -- BuildDone count mismatch recorded in bmAnomalies
+  let mMismatch = foldEvents initialModel
+        [ mkEvent 1 100 SrcBuildr ValueDerived (PayloadBuildDone BuildSuccess (BuildCounts 5 0 0 0 0) 1000) ]
+      okMismatch = any ("BuildDone count mismatch" `T.isInfixOf`) (bmAnomalies mMismatch)
+
+  let ok = okFail && okInv2 && okNz && okUnkDur && okPhOnly && okMismatch
+  unless ok $
+    putStrLn ("  Step2C failed: fail=" <> show okFail <> " inv2=" <> show okInv2
+              <> " nz=" <> show okNz <> " unkDur=" <> show okUnkDur
+              <> " phOnly=" <> show okPhOnly <> " mismatch=" <> show okMismatch)
+  pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1770,6 +1853,7 @@ runAuditTests = do
   rf05 <- runWatchRaceTests
   r2a  <- runStep2ATests
   r2b  <- runStep2BTests
+  r2c  <- runStep2CTests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1781,6 +1865,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
