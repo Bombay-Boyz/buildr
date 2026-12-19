@@ -1877,6 +1877,33 @@ runStep3ATests = do
               <> " mosaic=" <> show okMosaic)
   pure ok
 
+-- | Step 3B regression tests: F-15 exhaustive contrast check & §9.1 strict
+-- theme TOML escaping/round-trip.
+runStep3BTests :: IO Bool
+runStep3BTests = do
+  -- F-15: every text-bearing role checked and all pass WCAG 2.1 AA (>= 4.5:1) in Rasika and Plain
+  let resRasika = checkThemeContrast rasikaTheme
+      resPlain  = checkThemeContrast plainTheme
+      okContrast = length resRasika == length textBearingRoles
+                && all (\(_, _, p) -> p) resRasika
+                && all (\(_, _, p) -> p) resPlain
+
+  -- §9.1: unknown key in recognized section rejected; escaped TOML strings round-trip
+  let badToml = "[chrome]\nnot-a-role = \"#ffffff\"\n"
+      specialTheme = rasikaTheme
+        { themeName = "my \"quoted\" \\ theme"
+        , themeDescription = "line1\nline2\t#not-comment"
+        }
+      okUnknownKey = case parseThemeToml badToml of Left _ -> True; Right _ -> False
+      okRoundTrip = parseThemeToml (renderThemeToml specialTheme) == Right specialTheme
+
+  let ok = okContrast && okUnknownKey && okRoundTrip
+  unless ok $
+    putStrLn ("  Step3B failed: contrast=" <> show okContrast
+              <> " unknownKey=" <> show okUnknownKey <> " roundTrip=" <> show okRoundTrip
+              <> " fails=" <> show (filter (\(_, _, p) -> not p) resRasika))
+  pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1925,6 +1952,7 @@ runAuditTests = do
   r2b  <- runStep2BTests
   r2c  <- runStep2CTests
   r3a  <- runStep3ATests
+  r3b  <- runStep3BTests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1936,6 +1964,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

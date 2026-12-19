@@ -25,6 +25,7 @@ module Buildr.Cli.Build
   , readCabalStdout
   , lookupModule
   , onIpcEvent
+  , onIpcEventWithConsole
   , runWatch
   ) where
 
@@ -204,7 +205,7 @@ import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
 import qualified Data.Set as Set
 import qualified Data.Text as T
-    ( drop, isInfixOf, isPrefixOf, lines, pack, toLower, unpack )
+    ( drop, isInfixOf, isPrefixOf, lines, pack, toLower, unlines, unpack )
 import qualified Data.Text.IO as TIO ( hGetLine, hPutStr, hPutStrLn )
 
 -- | Output routing plan computed once per build invocation (audit F-01).
@@ -375,12 +376,13 @@ runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink r
                   ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
                 Nothing -> pure ()
 
+              caps <- detectTerminalCaps
               console <- newLiveConsole humanH
               -- typical (median) time per module from this project's history, same toolchain
               let usualTime uid mn = computeUsualTime
                     (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx))
                     initialCache
-              let handler ev = onIpcEvent humanH hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
+              let handler ev = onIpcEventWithConsole console (tcGlyphSet caps) hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
               gate <- newPlanGate (isJust upfront)
               let gated = gatedEvent gate handler
                   openWith us = openPlanGate gate handler $ do
@@ -404,7 +406,6 @@ runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink r
                 Right serverHandle -> do
                   isTty <- hIsTerminalDevice stdin
                   initDims <- getTerminalDimensions
-                  caps <- detectTerminalCaps
                   tuiVar <- newMVar (defaultTuiState initDims viewMode)
 
                   let live = opLiveTui outPlan
@@ -434,7 +435,7 @@ runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink r
                               stopLive $ \renderThread ->
                         -- 3b. Interactive keyboard input loop if attached to a live terminal (§12.6, §14, §15)
                         bracket (if isTty && live
-                                   then Just <$> forkIO (interactiveInputLoop tuiVar modelVar)
+                                   then Just <$> forkIO (interactiveInputLoop console caps tuiVar modelVar)
                                    else pure Nothing)
                                 (\mIn -> case mIn of Just inTid -> killThread inTid; Nothing -> pure ()) $ \_ -> do
 
@@ -843,6 +844,29 @@ lookupModule uid modName m =
        Nothing -> case [ st | u <- Map.elems (bmUnits m), Just st <- [inUnit u] ] of
                     [st] -> Just st
                     _    -> Nothing
+
+-- | Event sink routing typed-hole suggestions through 'LiveConsole' with
+-- glyph-tier ASCII transliteration so live TUI frames are never corrupted
+-- (audit F-16).
+onIpcEventWithConsole :: LiveConsole -> GlyphSet -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
+onIpcEventWithConsole console glyphs hctx modelVar cacheVar record explainHoles ev = do
+  m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
+  case eventPayload ev of
+    PayloadModuleFinished uid modName ->
+      case lookupModule uid modName m' of
+        Just (ModDone ms alloc) -> do
+          let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx)
+          modifyMVar_ cacheVar (\c -> pure (insertTiming key ms alloc c))
+        _ -> pure ()
+    PayloadDiagnostic _ diag | explainHoles -> do
+      let fits = parseHoleFits (diagMessage diag <> diagHints diag)
+      unless (null fits) $ do
+        let block = T.unlines $
+              ("  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
+              : [ "    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f | f <- fits ]
+        consolePrintAbove console (asciiFor glyphs block)
+    _ -> pure ()
+  record ev
 
 -- | Event sink processing incoming wrapper messages over Unix domain socket.
 onIpcEvent :: Handle -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()

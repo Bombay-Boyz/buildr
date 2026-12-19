@@ -33,6 +33,7 @@ module Buildr.Theme
   , builtinThemes
   , getThemeByName
     -- * Verification & Preview
+  , textBearingRoles
   , checkThemeContrast
   , previewTheme
     -- * TOML Codecs (§17, §18)
@@ -270,7 +271,7 @@ rasikaTheme = Theme
       , (RoleChromeText,         RgbColor 220 223 228) -- near white
       , (RoleChromeTextStrong,   RgbColor 255 255 255)
       , (RoleChromeMuted,        RgbColor 150 155 165)
-      , (RoleChromeMutedStrong,  RgbColor 110 115 125)
+      , (RoleChromeMutedStrong,  RgbColor 142 148 158) -- #8E949E (~5.7:1 on #181A1F, audit F-15)
       , (RoleChromeAccent,       RgbColor 97 175 239)
       , (RoleChromeBackground,   RgbColor 24 26 31)
       ]
@@ -367,27 +368,44 @@ roleLabel = \case
   RoleChromeAccent       -> "chrome.accent"
   RoleChromeBackground   -> "chrome.background"
 
--- | Checks WCAG 2.1 contrast ratio for all text and label roles against theme background.
--- Per §17, required minimum contrast is 4.5:1 for readable text roles.
+-- | Centralized inventory of all text-bearing semantic roles checked against
+-- WCAG 2.1 AA (minimum 4.5:1 contrast; audit F-15).
+textBearingRoles :: [SemanticRole]
+textBearingRoles =
+  [ RoleChromeText
+  , RoleChromeTextStrong
+  , RoleChromeMuted
+  , RoleChromeMutedStrong
+  , RoleChromeAccent
+  , RoleDiagError
+  , RoleDiagWarning
+  , RoleDiagAdvice
+  , RoleDiagLabelPrimary
+  , RoleDiagLabelSecondary
+  , RoleDiagCode
+  , RoleDiagHelp
+  , RoleDiagLink
+  , RoleDiagFilename
+  , RoleStateDone
+  , RoleStateCompiling
+  , RoleStateOverrun
+  , RoleStateWaiting
+  , RoleStateSkipped
+  , RoleStateFailed
+  , RoleStateBlocked
+  ]
+
+-- | Checks WCAG 2.1 contrast ratio for all text-bearing roles against theme background.
+-- Per §17, required minimum contrast is 4.5:1 for readable text roles (audit F-15).
 checkThemeContrast :: Theme -> [(Text, Double, Bool)]
 checkThemeContrast theme =
   let bg = themeBackground theme
-      textRoles =
-        [ RoleChromeText
-        , RoleChromeTextStrong
-        , RoleDiagLabelPrimary
-        , RoleDiagLabelSecondary
-        , RoleStateDone
-        , RoleStateCompiling
-        , RoleStateOverrun
-        , RoleStateFailed
-        ]
       checkRole r =
         let color = Map.findWithDefault (RgbColor 255 255 255) r (themePalette theme)
             ratio = contrastRatio color bg
             passes = ratio >= 4.5
         in (roleLabel r, ratio, passes)
-  in map checkRole textRoles
+  in map checkRole textBearingRoles
 
 -- | Generates a terminal preview frame demonstrating all theme roles.
 previewTheme :: Theme -> Text
@@ -422,6 +440,31 @@ hexOfColor (RgbColor r g b) =
   let pad s = if length s == 1 then "0" ++ s else s
   in "#" <> T.pack (pad (showHex r "") <> pad (showHex g "") <> pad (showHex b ""))
 
+-- | Escapes a text value as a TOML basic string body (audit §9.1).
+escapeTomlString :: Text -> Text
+escapeTomlString = T.concatMap $ \case
+  '\\' -> "\\\\"
+  '"'  -> "\\\""
+  '\n' -> "\\n"
+  '\r' -> "\\r"
+  '\t' -> "\\t"
+  c    -> T.singleton c
+
+-- | Unescapes a TOML basic string body (audit §9.1).
+unescapeTomlString :: Text -> Either Text Text
+unescapeTomlString = fmap (T.pack . reverse) . go [] . T.unpack
+  where
+    go acc [] = Right acc
+    go acc ('\\':c:rest) = case c of
+      '\\' -> go ('\\' : acc) rest
+      '"'  -> go ('"'  : acc) rest
+      'n'  -> go ('\n' : acc) rest
+      'r'  -> go ('\r' : acc) rest
+      't'  -> go ('\t' : acc) rest
+      _    -> Left ("Invalid TOML escape sequence: \\" <> T.singleton c)
+    go _ ['\\'] = Left "Trailing backslash in TOML string"
+    go acc (c:rest) = go (c : acc) rest
+
 -- | Purely renders a Theme as a valid TOML document complying with §17.
 renderThemeToml :: Theme -> Text
 renderThemeToml theme =
@@ -433,8 +476,8 @@ renderThemeToml theme =
            , (grp <> ".") `T.isPrefixOf` roleLabel r
            ]
   in T.unlines $
-       [ "name = \"" <> themeName theme <> "\""
-       , "description = \"" <> themeDescription theme <> "\""
+       [ "name = \"" <> escapeTomlString (themeName theme) <> "\""
+       , "description = \"" <> escapeTomlString (themeDescription theme) <> "\""
        , "background = \"" <> bgHex <> "\""
        , ""
        ]
@@ -487,65 +530,70 @@ parseSemanticRole sec key =
     "chrome.background"    -> Just RoleChromeBackground
     _                      -> Nothing
 
--- | Purely parses a Theme from TOML content complying with §17.
+-- | Purely parses a Theme from TOML content complying with §17 (audit §9.1).
+-- Rejects unknown keys in recognized sections and properly unescapes TOML basic strings.
 parseThemeToml :: Text -> Either Text Theme
 parseThemeToml input =
   let rawLines = map cleanLine (T.lines input)
+      recognizedSections = ["", "theme", "state", "states", "phase", "phases", "diag", "diagnostics", "chrome"]
       cleanLine l =
         let stripped = T.strip l
-            stripComment txt
-              | T.null txt = ""
-              | otherwise =
-                  let (pre, post) = T.break (\c -> c == '#' || c == '"' || c == '\'') txt
-                  in case T.uncons post of
-                       Nothing -> pre
-                       Just ('#', _) -> T.strip pre
-                       Just ('"', rest) ->
-                         let (quoted, after) = T.break (== '"') rest
-                         in pre <> "\"" <> quoted <> (if T.null after then "" else "\"") <> stripComment (T.drop 1 after)
-                       Just ('\'', rest) ->
-                         let (quoted, after) = T.break (== '\'') rest
-                         in pre <> "'" <> quoted <> (if T.null after then "" else "'") <> stripComment (T.drop 1 after)
-                       Just (_, _) -> pre
-        in T.strip (stripComment stripped)
+            copyDouble [] = []
+            copyDouble ('\\':c:rest) = '\\' : c : copyDouble rest
+            copyDouble ('"':rest) = '"' : stripComment rest
+            copyDouble (c:rest) = c : copyDouble rest
+            copySingle [] = []
+            copySingle ('\'':rest) = '\'' : stripComment rest
+            copySingle (c:rest) = c : copySingle rest
+            stripComment [] = []
+            stripComment ('#':_) = []
+            stripComment ('"':rest) = '"' : copyDouble rest
+            stripComment ('\'':rest) = '\'' : copySingle rest
+            stripComment (c:rest) = c : stripComment rest
+        in T.strip (T.pack (stripComment (T.unpack stripped)))
+
+      parseStr s
+        | T.isPrefixOf "\"" s && T.isSuffixOf "\"" s && T.length s >= 2 =
+            unescapeTomlString (T.drop 1 (T.dropEnd 1 s))
+        | T.isPrefixOf "'" s && T.isSuffixOf "'" s && T.length s >= 2 =
+            Right (T.drop 1 (T.dropEnd 1 s))
+        | otherwise = Right s
 
       step (curSec, mName, mDesc, mBg, roles) line
         | T.null line = Right (curSec, mName, mDesc, mBg, roles)
         | "[" `T.isPrefixOf` line && "]" `T.isSuffixOf` line =
             let secName = T.strip (T.drop 1 (T.dropEnd 1 line))
             in Right (secName, mName, mDesc, mBg, roles)
-        | "=" `T.isInfixOf` line =
+        | "=" `T.isInfixOf` line = do
             let (kRaw, vWithEq) = T.breakOn "=" line
                 k = T.strip kRaw
                 v = T.strip (T.drop 1 vWithEq)
-                unquote s =
-                  if (T.isPrefixOf "\"" s && T.isSuffixOf "\"" s && T.length s >= 2)
-                     || (T.isPrefixOf "'" s && T.isSuffixOf "'" s && T.length s >= 2)
-                    then T.drop 1 (T.dropEnd 1 s)
-                    else s
-                val = unquote v
-            in case (curSec, k) of
-                 ("", "name") -> Right (curSec, Just val, mDesc, mBg, roles)
-                 ("theme", "name") -> Right (curSec, Just val, mDesc, mBg, roles)
-                 ("", "description") -> Right (curSec, mName, Just val, mBg, roles)
-                 ("theme", "description") -> Right (curSec, mName, Just val, mBg, roles)
-                 ("", "background") ->
-                   case hexColor val of
-                     Just col -> Right (curSec, mName, mDesc, Just col, roles)
-                     Nothing  -> Left ("Invalid hex background color: " <> val)
-                 ("theme", "background") ->
-                   case hexColor val of
-                     Just col -> Right (curSec, mName, mDesc, Just col, roles)
-                     Nothing  -> Left ("Invalid hex background color: " <> val)
-                 _ ->
-                   case parseSemanticRole curSec k of
-                     Just role ->
-                       case hexColor val of
-                         Just col -> Right (curSec, mName, mDesc, mBg, Map.insert role col roles)
-                         Nothing  -> Left ("Invalid hex color for role " <> roleLabel role <> ": " <> val)
-                     Nothing ->
-                       Right (curSec, mName, mDesc, mBg, roles)
-        | otherwise = Right (curSec, mName, mDesc, mBg, roles)
+            val <- parseStr v
+            case (curSec, k) of
+              ("", "name") -> Right (curSec, Just val, mDesc, mBg, roles)
+              ("theme", "name") -> Right (curSec, Just val, mDesc, mBg, roles)
+              ("", "description") -> Right (curSec, mName, Just val, mBg, roles)
+              ("theme", "description") -> Right (curSec, mName, Just val, mBg, roles)
+              ("", "background") ->
+                case hexColor val of
+                  Just col -> Right (curSec, mName, mDesc, Just col, roles)
+                  Nothing  -> Left ("Invalid hex background color: " <> val)
+              ("theme", "background") ->
+                case hexColor val of
+                  Just col -> Right (curSec, mName, mDesc, Just col, roles)
+                  Nothing  -> Left ("Invalid hex background color: " <> val)
+              _ ->
+                case parseSemanticRole curSec k of
+                  Just role ->
+                    case hexColor val of
+                      Just col -> Right (curSec, mName, mDesc, mBg, Map.insert role col roles)
+                      Nothing  -> Left ("Invalid hex color for role " <> roleLabel role <> ": " <> val)
+                  Nothing
+                    | curSec `elem` recognizedSections ->
+                        Left ("Unknown theme key '" <> k <> "' in section [" <> curSec <> "]")
+                    | otherwise ->
+                        Right (curSec, mName, mDesc, mBg, roles)
+        | otherwise = Left ("Invalid TOML line: " <> line)
 
       foldResult = foldl (\acc l -> acc >>= \st -> step st l) (Right ("", Nothing, Nothing, Nothing, Map.empty)) rawLines
   in case foldResult of

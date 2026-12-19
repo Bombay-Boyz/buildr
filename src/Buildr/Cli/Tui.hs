@@ -35,7 +35,8 @@ import Buildr.Caps
 import Buildr.Cli.Toolchain ( toolVersion )
 import Buildr.Estimate ( estimateRemaining, renderEstimate )
 import Buildr.Event
-    ( DiagnosticPayload(diagSpan, diagMessage, diagHints),
+    ( DiagnosticPayload(diagSeverity, diagSpan, diagMessage, diagHints),
+      DiagnosticSeverity(SeverityWarning),
       ModuleName,
       SourceSpan(spanStartLine, spanFile),
       spanKnown,
@@ -72,14 +73,13 @@ import Data.Text ( Text )
 import Data.Word ( Word64 )
 import GHC.Clock ( getMonotonicTimeNSec )
 import System.Environment ( lookupEnv )
-import System.IO ( Handle, stdout, stdin, hFlush, hReady )
-import System.Process ( createProcess, proc )
+import System.IO ( Handle, stdin, hFlush, hReady )
 import System.Timeout ( timeout )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map ( elems, findWithDefault )
 import qualified Data.Text as T
-    ( pack, intercalate, isSuffixOf, null, unpack )
-import qualified Data.Text.IO as TIO ( hPutStr, putStr, putStrLn )
+    ( pack, intercalate, isSuffixOf, null )
+import qualified Data.Text.IO as TIO ( hPutStr )
 
 -- | TUI state managed by background renderer and interactive input thread.
 data TuiState = TuiState
@@ -155,94 +155,105 @@ readKeyNonBlocking = do
                   else pure (Just KeyOther)
           else pure (Just (KeyChar c))
 
--- | Interactive keyboard control loop for TTY sessions (§12.6, §14, §15).
-interactiveInputLoop :: MVar TuiState -> MVar BuildModel -> IO ()
-interactiveInputLoop tuiVar modelVar = forever $ do
+-- | Interactive keyboard control loop for TTY sessions (§12.6, §14, §15, audit F-16).
+-- Routes all output through 'LiveConsole' so the live frame is never corrupted,
+-- and resolves Enter/x/e/1-9 against the selected diagnostic (respecting 'tsShowWarnings').
+interactiveInputLoop :: LiveConsole -> TerminalCaps -> MVar TuiState -> MVar BuildModel -> IO ()
+interactiveInputLoop console caps tuiVar modelVar = forever $ do
   threadDelay 50000
   mKey <- readKeyNonBlocking
   case mKey of
     Nothing -> pure ()
     Just key -> handleKey key
   where
+    say txt = consolePrintAbove console (asciiFor (tcGlyphSet caps) txt)
+    visibleDiags s m =
+      let ds = bmDiagnostics m
+      in if tsShowWarnings s then ds else filter ((/= SeverityWarning) . diagSeverity) ds
+    selectedDiag s m =
+      let ds = visibleDiags s m
+          idx = tsSelectedRow s
+      in case ds of
+           [] -> Nothing
+           _  -> case drop (max 0 (min (length ds - 1) idx)) ds of
+                   (d:_) -> Just d
+                   []    -> Nothing
     handleKey = \case
       KeyChar 'q' -> do
         modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'q') s))
-        putStr "\nbuildr: detached display. Compilation continuing in background...\n"
-        hFlush stdout
+        say "buildr: detached display. Compilation continuing in background..."
       KeyUp       -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey KeyUp s))
       KeyDown     -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey KeyDown s))
       KeyChar 'g' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'g') s))
       KeyChar 'm' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'm') s))
       KeyChar 'z' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'z') s))
-      KeyChar 't' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 't') s))
+      KeyChar 't' -> do
+        modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 't') s))
+        s <- readMVar tuiVar
+        say (if tsShowWarnings s
+               then "buildr: warnings shown in diagnostic navigation"
+               else "buildr: warnings hidden in diagnostic navigation (press 't' to show)")
       KeyChar 'r' -> do
         modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'r') s))
         s <- readMVar tuiVar
-        let msg = if tsShowRawGhc s
-                    then "\nbuildr: raw compiler messages enabled (press 'r' to return to Tadka formatting)\n"
-                    else "\nbuildr: formatted Tadka diagnostics restored\n"
-        putStr msg
-        hFlush stdout
-      KeyEnter    -> do
+        say (if tsShowRawGhc s
+               then "buildr: raw compiler messages enabled (press 'r' to return to Tadka formatting)"
+               else "buildr: formatted Tadka diagnostics restored")
+      KeyEnter -> do
         s <- readMVar tuiVar
         m <- readMVar modelVar
-        case bmDiagnostics m of
-          (d:_) -> do
-            putStrLn ("\n--- Diagnostic for selected module [" <> show (tsSelectedRow s) <> "] ---")
-            TIO.putStrLn (T.intercalate "\n" (diagMessage d))
-            hFlush stdout
-          [] -> pure ()
+        case selectedDiag s m of
+          Just d ->
+            say ("--- Diagnostic [" <> T.pack (show (tsSelectedRow s)) <> "] ---\n"
+                 <> T.intercalate "\n" (diagMessage d))
+          Nothing -> pure ()
       KeyChar 'x' -> do
+        s <- readMVar tuiVar
         m <- readMVar modelVar
-        case bmDiagnostics m of
-          (d:_) -> do
-            putStrLn "\n--- On-Demand Error Explanation (§14, §15) ---"
+        case selectedDiag s m of
+          Just d -> do
             gate <- toolVersion "ghc" >>= checkHinsightGate
             res <- requestExplanation gate d
             case res of
-              Left err   -> TIO.putStrLn ("  " <> err)
-              Right expl -> TIO.putStr (formatExplanation expl)
-            hFlush stdout
-          [] -> do
-            putStrLn "\nbuildr: no compiler errors or typed holes to explain."
-            hFlush stdout
+              Left err   -> say ("--- On-Demand Error Explanation (§14, §15) ---\n  " <> err)
+              Right expl -> say ("--- On-Demand Error Explanation (§14, §15) ---\n" <> formatExplanation expl)
+          Nothing ->
+            say "buildr: no compiler errors or typed holes to explain."
       KeyChar c | c >= '1' && c <= '9' -> do
         let idx = fromEnum c - fromEnum '0'
+        s <- readMVar tuiVar
         m <- readMVar modelVar
-        case bmDiagnostics m of
-          (d:_) -> do
+        case selectedDiag s m of
+          Just d -> do
             let fits = parseHoleFits (diagMessage d <> diagHints d)
                 matchingFit = [ f | f <- fits, hfIndex f == idx ]
             case matchingFit of
               (_:_) | not (spanKnown (diagSpan d)) ->
-                putStrLn "\nbuildr: this diagnostic has no source location; nothing to apply" >> hFlush stdout
+                say "buildr: this diagnostic has no source location; nothing to apply"
               (fit:_) -> do
                 applyRes <- applyHoleFitToFile (spanFile (diagSpan d)) (diagSpan d) fit
                 case applyRes of
-                  Right () -> do
-                    putStrLn ("\nbuildr: applied typed-hole suggestion [" <> show idx <> "] "
-                               <> T.unpack (hfExpr fit) <> " to " <> spanFile (diagSpan d))
-                    hFlush stdout
-                  Left err -> do
-                    putStrLn ("\nbuildr: failed to apply typed-hole suggestion: " <> T.unpack err)
-                    hFlush stdout
+                  Right () ->
+                    say ("buildr: applied typed-hole suggestion [" <> T.pack (show idx) <> "] "
+                         <> hfExpr fit <> " to " <> T.pack (spanFile (diagSpan d)))
+                  Left err ->
+                    say ("buildr: failed to apply typed-hole suggestion: " <> err)
               [] -> pure ()
-          [] -> pure ()
+          Nothing -> pure ()
       KeyChar 'e' -> do
+        s <- readMVar tuiVar
         m <- readMVar modelVar
-        let diags = bmDiagnostics m
-        case diags of
-          (d:_) | not (spanKnown (diagSpan d)) ->
-            putStrLn "\nbuildr: the first diagnostic has no source location to open" >> hFlush stdout
-          (d:_) -> do
+        case selectedDiag s m of
+          Just d | not (spanKnown (diagSpan d)) ->
+            say "buildr: selected diagnostic has no source location to open"
+          Just d -> do
             let sp = diagSpan d
-                file = spanFile sp
-                line = spanStartLine sp
             mEd <- lookupEnv "EDITOR"
-            let editor = fromMaybe "nano" mEd
-            _ <- createProcess (proc editor ["+" <> show line, file])
-            pure ()
-          [] -> pure ()
+            let editor = T.pack (fromMaybe "nano" mEd)
+            -- Print command via LiveConsole instead of spawning a raw editor
+            -- competing with buildr's stdin/stdout (audit F-16).
+            say ("buildr: open in editor: " <> editor <> " +" <> T.pack (show (spanStartLine sp)) <> " " <> T.pack (spanFile sp))
+          Nothing -> pure ()
       _ -> pure ()
 
 -- | Owner of the in-place live frame: the target human output handle, how
