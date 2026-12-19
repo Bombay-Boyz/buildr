@@ -21,6 +21,7 @@ module Buildr.Cli.Build
   , reportIpcStopReportWith
   , attachFailedStoreLogs
   , discoverLocalUnitGraphs
+  , planIsFresh
   , readCabalStdout
   , lookupModule
   , onIpcEvent
@@ -201,6 +202,7 @@ import qualified Data.ByteString as BS ( hPut )
 import qualified Data.ByteString.Char8 as BSC8 ()
 import qualified Data.Map.Strict as Map
     ( elems, lookup, member, toList, findWithDefault, fromList )
+import qualified Data.Set as Set
 import qualified Data.Text as T
     ( drop, isInfixOf, isPrefixOf, lines, pack, toLower, unpack )
 import qualified Data.Text.IO as TIO ( hGetLine, hPutStr, hPutStrLn )
@@ -598,23 +600,47 @@ ensureSymlink target link = do
       createFileLink target tmp
       renamePath tmp link
 
--- | True when plan.json exists and is newer than every project file that can
--- change the plan (.cabal files, cabal.project, cabal.project.local,
--- cabal.project.freeze) in this directory and its immediate subdirectories.
+-- | True when plan.json exists and is newer than every project/package file
+-- that can change the plan (.cabal files, cabal.project, cabal.project.local,
+-- cabal.project.freeze) across the workspace and every package directory listed
+-- in plan.json, guarding against symlink cycles (audit F-10).
 planIsFresh :: FilePath -> IO Bool
 planIsFresh planPath = do
   exists <- doesFileExist planPath
   if not exists then pure False else do
-    planT <- getModificationTime planPath
-    top <- listDirectory "."
-    subs <- fmap concat $ mapM (\d -> do
-              isDir <- doesDirectoryExist d
-              if isDir && d `notElem` ["dist-newstyle", ".git", ".stack-work"]
-                then map (d </>) <$> (listDirectory d `catch` \(_ :: IOException) -> pure [])
-                else pure []) top
-    let relevant f = takeExtension f == ".cabal" || takeFileName f `elem` ["cabal.project", "cabal.project.local", "cabal.project.freeze"]
-    times <- mapM getModificationTime (filter relevant (top <> subs))
-    pure (all (< planT) times)
+    ePlanT <- try (getModificationTime planPath) :: IO (Either IOException UTCTime)
+    case ePlanT of
+      Left _ -> pure False
+      Right planT -> do
+        pkgDirs <- Map.elems <$> loadLocalPackageDirs planPath
+        files <- collectPlanFiles ("." : pkgDirs)
+        eTimes <- mapM (\f -> try (getModificationTime f) :: IO (Either IOException UTCTime)) files
+        pure (all (\case Right t -> t < planT; Left _ -> False) eTimes)
+  where
+    ignoredDirs = [".git", "dist-newstyle", ".stack-work", "_build", ".bgo", "tmp"]
+    relevant f = takeExtension f == ".cabal"
+              || takeFileName f `elem` ["cabal.project", "cabal.project.local", "cabal.project.freeze"]
+    collectPlanFiles roots = go Set.empty roots []
+    go _ [] acc = pure acc
+    go visited (d:ds) acc = do
+      eCanon <- try (canonicalizePath d) :: IO (Either IOException FilePath)
+      case eCanon of
+        Left _ -> go visited ds acc
+        Right cd
+          | Set.member cd visited -> go visited ds acc
+          | otherwise -> do
+              eEntries <- try (listDirectory d) :: IO (Either IOException [FilePath])
+              case eEntries of
+                Left _ -> go (Set.insert cd visited) ds acc
+                Right entries -> do
+                  (subDirs, relFiles) <- foldM (\(sds, rfs) e -> do
+                    let fp = d </> e
+                    isDir <- doesDirectoryExist fp
+                    if isDir
+                      then pure (if e `elem` ignoredDirs then sds else fp : sds, rfs)
+                      else pure (sds, if relevant fp then fp : rfs else rfs)
+                    ) ([], []) entries
+                  go (Set.insert cd visited) (subDirs <> ds) (relFiles <> acc)
 
 -- | Copies cabal/GHC stderr to the terminal above the live frame, line by line.
 forwardStderr :: (Text -> Text) -> LiveConsole -> Handle -> IO ()

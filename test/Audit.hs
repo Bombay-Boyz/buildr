@@ -9,7 +9,7 @@ module Audit
   ) where
 
 import Buildr.Core
-import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, runBuildResultToExitCode )
+import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, planIsFresh, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
 import Buildr.Cli.Watch
   ( FileFingerprint (..)
@@ -49,7 +49,8 @@ import System.Directory
       getTemporaryDirectory,
       listDirectory,
       removeDirectoryRecursive,
-      setModificationTime )
+      setModificationTime,
+      withCurrentDirectory )
 import System.Environment ( getExecutablePath, getEnvironment )
 import System.Exit ( ExitCode (..) )
 import System.FilePath ( takeDirectory, (</>) )
@@ -1584,6 +1585,90 @@ runWatchRaceTests = do
               <> " recover=" <> show okRecover <> " loop=" <> show (okLoop, builds, exitC))
   pure ok
 
+-- | Step 2A regression tests: F-07, F-08, F-09, F-10, F-11, and §9.4.
+runStep2ATests :: IO Bool
+runStep2ATests = do
+  -- F-07: rolling-origin forecast error (predict strictly from prior runs)
+  let k1 = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1"
+      -- newest-first: chronological [100, 100, 200] -> errors |100-100|=0, |200-100|=100
+      cStep = HistoryCache (Map.singleton k1 (ModuleTimingHistory [200, 100, 100] [0, 0, 0]))
+      okF07 = computeMedianAbsoluteError cStep == Just 100.0
+           && computeMedianAbsolutePercentageError cStep == Just 100.0
+
+  -- F-08: parseHiDiffs flushes before switching dep; unknown cause never invented
+  let hiTxt = T.unlines
+        [ "Considering whether compilation is required for Foo:"
+        , "Checking interface for module DepA"
+        , "Out of date: DepA changed"
+        , "Checking interface for module DepB"
+        , "ABI hash has changed"
+        ]
+      diffs = parseHiDiffs hiTxt
+      okFlush = length diffs == 2
+             && map rdDependency diffs == [Just "DepA", Just "DepB"]
+             && classifyRebuildCause "Missing" diffs == CauseUndetermined
+             && not ("Source file modification on disk" `T.isInfixOf` formatRebuildDiff "Missing" diffs)
+             && classifyRebuildCause "Foo" diffs == DependencyChanged "DepA"
+
+  -- F-11: multiline & quoted hs-source-dirs
+  let cabalTxt = T.unlines
+        [ "library"
+        , "  hs-source-dirs:"
+        , "    src,"
+        , "    \"generated code\""
+        , "    extra"
+        ]
+      okF11 = parseHsSourceDirs "lib" cabalTxt == Just ["src", "generated code", "extra"]
+
+  -- F-09: nested block comments, LHS, package-qualified, SOURCE, post-qualified
+  let hsSrc = T.unlines
+        [ "{- outer {- nested"
+        , "import Fake -}"
+        , "import StillFake -}"
+        , "module M where"
+        , "import {-# SOURCE #-} BootMod"
+        , "import qualified \"base\" Data.List"
+        , "import Data.Text qualified as T"
+        ]
+      imps = parseImports hsSrc
+      lhsSrc = "prose import NotReal\n> module L where\n> import Real\n"
+      okF09 = imps == [("BootMod", True), ("Data.List", False), ("Data.Text", False)]
+           && parseImports (preprocessLhs lhsSrc) == [("Real", False)]
+
+  -- §9.4: kahnTopologicalSortChecked reports cycles explicitly
+  let nA = ModuleNode "A" "A.hs" False
+      nB = ModuleNode "B" "B.hs" False
+      eAB = GraphEdge (Just "A") "B" False
+      eBA = GraphEdge (Just "B") "A" False
+      eSrc = GraphEdge (Just "B") "A" True
+      okCycle = case kahnTopologicalSortChecked [nA, nB] [eAB, eBA] of
+                  Left cyc -> length cyc == 2
+                  Right _  -> False
+      okSourceOk = kahnTopologicalSortChecked [nA, nB] [eAB, eSrc] == Right ["B", "A"]
+
+  -- F-10: nested packages/sub/sub.cabal newer than plan.json invalidates freshness
+  tmp <- getTemporaryDirectory
+  let root = tmp </> "buildr-f10-test"
+  okF10 <- bracket (createDirectoryIfMissing True (root </> "packages" </> "sub") >> pure root) removeDirectoryRecursive $ \r ->
+    withCurrentDirectory r $ do
+      let planP = "plan.json"
+          nestedCabal = "packages" </> "sub" </> "sub.cabal"
+      BSC8.writeFile nestedCabal "name: sub\n"
+      threadDelay 20_000
+      BSC8.writeFile planP "{ \"install-plan\": [ { \"id\": \"sub-0.1\", \"pkg-name\": \"sub\", \"pkg-version\": \"0.1\", \"style\": \"local\", \"pkg-src\": { \"path\": \"packages/sub\" } } ] }"
+      freshBefore <- planIsFresh planP
+      threadDelay 20_000
+      BSC8.writeFile nestedCabal "name: sub\n-- edited\n"
+      freshAfter <- planIsFresh planP
+      pure (freshBefore && not freshAfter)
+
+  let ok = okF07 && okFlush && okF11 && okF09 && okCycle && okSourceOk && okF10
+  unless ok $
+    putStrLn ("  Step2A failed: F07=" <> show okF07 <> " F08=" <> show okFlush
+              <> " F11=" <> show okF11 <> " F09=" <> show okF09
+              <> " cycle=" <> show (okCycle, okSourceOk) <> " F10=" <> show okF10)
+  pure ok
+
 -- ---------------------------------------------------------------------------
 
 runAuditTests :: IO Bool
@@ -1628,6 +1713,7 @@ runAuditTests = do
   rf21 <- runAtomicPersistenceTests
   rf06 <- runCancellationClosureTests
   rf05 <- runWatchRaceTests
+  r2a  <- runStep2ATests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -1639,6 +1725,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

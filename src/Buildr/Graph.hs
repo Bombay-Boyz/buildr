@@ -12,12 +12,18 @@
 --   * Totality: 100% stack-safe and free of partial indexing or exceptions (Standard 1.1).
 module Buildr.Graph
   ( -- * Pure Parsing & Dependency Analysis
-    parseModuleHeader
+    stripHaskellComments
+  , preprocessLhs
+  , parseModuleHeader
   , parseImports
   , kahnTopologicalSort
+  , kahnTopologicalSortChecked
     -- * Upfront Graph Discovery
+  , GraphScanResult (..)
   , discoverSourceFiles
+  , discoverSourceFilesReport
   , discoverUnitGraph
+  , discoverUnitGraphReport
   ) where
 
 import Buildr.Utf8 (readUtf8File)
@@ -27,6 +33,7 @@ import Data.List (isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (mapMaybe)
+import qualified Data.Sequence as Seq
 import Data.Set (Set)
 import qualified Data.Set as Set
 import Data.Text (Text)
@@ -34,12 +41,49 @@ import qualified Data.Text as T
 import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 import System.FilePath ((</>))
 
+-- | Extracts Bird-style literate Haskell code lines (@> ...@), dropping prose.
+preprocessLhs :: Text -> Text
+preprocessLhs content =
+  T.unlines [ T.drop 1 l | l <- T.lines content, ">" `T.isPrefixOf` l ]
+
+-- | Strips line comments (@--@) and nested multiline block comments (@{- ... -}@),
+-- preserving compiler pragmas (@{-# ... #-}@) so @{-# SOURCE #-}@ survives (audit F-09).
+stripHaskellComments :: Text -> Text
+stripHaskellComments = T.pack . go 0 False . T.unpack
+  where
+    go :: Int -> Bool -> String -> String
+    go _ _ [] = []
+    -- Pragma start outside block comments: preserve verbatim until #-}
+    go 0 False ('{':'-':'#':rest) = '{':'-':'#': copyPragma rest
+    -- Nested block comment start
+    go d False ('{':'-':rest) = ' ' : go (d + 1) False rest
+    -- Block comment end
+    go d False ('-':'}':rest)
+      | d > 0 = ' ' : go (d - 1) False rest
+    -- Inside block comment
+    go d False (c:rest)
+      | d > 0 = (if c == '\n' then '\n' else ' ') : go d False rest
+    -- Line comment outside strings
+    go 0 False ('-':'-':rest)
+      | isLineComment rest = '\n' : go 0 False (dropWhile (/= '\n') rest)
+    -- Escaped char inside string literal
+    go 0 True ('\\':c:rest) = '\\' : c : go 0 True rest
+    go 0 True ('"':rest) = '"' : go 0 False rest
+    go 0 False ('"':rest) = '"' : go 0 True rest
+    go d inStr (c:rest) = c : go d inStr rest
+
+    copyPragma [] = []
+    copyPragma ('#':'-':'}':rest) = '#':'-':'}': go 0 False rest
+    copyPragma (c:rest) = c : copyPragma rest
+
+    isLineComment [] = True
+    isLineComment (c:_) = c `notElem` ("!#$%&*+./<=>?@\\^|-~" :: String)
+
 -- | Purely extracts the module name declared in a Haskell source file header.
 -- Returns 'Nothing' if the file is an anonymous Main or unparseable.
 parseModuleHeader :: Text -> Maybe Text
 parseModuleHeader content =
-  let ls = map T.strip (T.lines content)
-      nonComment = filter (\l -> not (T.null l || T.isPrefixOf "--" l || T.isPrefixOf "{-" l)) ls
+  let ls = map T.strip (T.lines (stripHaskellComments content))
       findMod = \case
         [] -> Nothing
         (l:rest)
@@ -48,67 +92,74 @@ parseModuleHeader content =
                   name = T.takeWhile (\c -> c /= '(' && c /= ' ' && c /= '\t' && c /= '\n') (T.strip afterMod)
               in if T.null name then Nothing else Just name
           | otherwise -> findMod rest
-  in findMod nonComment
+  in findMod ls
 
 -- | Purely extracts imported module names and whether each import is a source import ({-# SOURCE #-}).
+-- Handles multiline block comments (via 'stripHaskellComments'), @{-# SOURCE #-}@,
+-- pre- and post-@qualified@, and package-qualified imports (@import "pkg" Mod@).
 parseImports :: Text -> [(Text, Bool)]
 parseImports content =
-  let ls = map T.strip (T.lines content)
-      isImportLine l = "import " `T.isPrefixOf` l && not ("--" `T.isPrefixOf` l)
+  let ls = map T.strip (T.lines (stripHaskellComments content))
+      isImportLine l = "import " `T.isPrefixOf` l
+      stripSource t =
+        if "{-# SOURCE #-}" `T.isPrefixOf` t
+          then (True, T.stripStart (T.drop 14 t))
+          else (False, t)
+      stripQualified t =
+        if "qualified " `T.isPrefixOf` t
+          then T.stripStart (T.drop 10 t)
+          else t
+      stripPkg t =
+        if "\"" `T.isPrefixOf` t
+          then let (_, after) = T.breakOn "\"" (T.drop 1 t)
+               in T.stripStart (T.drop 1 after)
+          else t
       extractImport l =
-        let rest0 = T.drop 7 l
-            (isSrc, rest1) =
-              if "{-# SOURCE #-}" `T.isPrefixOf` rest0
-                then (True, T.strip (T.drop 15 rest0))
-                else (False, rest0)
-            rest2 = if "qualified " `T.isPrefixOf` rest1
-                      then T.strip (T.drop 10 rest1)
-                      else rest1
-            modName = T.takeWhile (\c -> c /= '(' && c /= ' ' && c /= '\t') (T.strip rest2)
-        in if T.null modName then Nothing else Just (modName, isSrc)
+        let rest0 = T.stripStart (T.drop 7 l)
+            (isSrc1, rest1) = stripSource rest0
+            rest2 = stripQualified rest1
+            (isSrc2, rest3) = stripSource rest2
+            rest4 = stripPkg rest3
+            modName = T.takeWhile (\c -> c /= '(' && c /= ' ' && c /= '\t') rest4
+        in if T.null modName then Nothing else Just (modName, isSrc1 || isSrc2)
   in mapMaybe extractImport (filter isImportLine ls)
 
--- | Implements Kahn's algorithm (1962) to compute the topological compilation order
--- of modules given their nodes and dependency edges (Standard 4.2).
---
--- Guaranteed properties:
---   * Total and deterministic.
---   * If a module A depends on module B, B precedes A in the returned list.
---   * Cycles (if any) are broken deterministically by sorting.
-kahnTopologicalSort :: [ModuleNode] -> [GraphEdge] -> [ModuleName]
-kahnTopologicalSort nodes edges =
-  let allNames = sort (map mnName nodes)
+-- | Implements Kahn's algorithm (1962) returning @Left cycleNodes@ when the
+-- non-@SOURCE@ dependency graph contains a cycle, or @Right ordered@ when
+-- acyclic (audit §9.4). Uses 'Seq.Seq' for @O(1)@ queue pops and 'Set.Set'
+-- membership for @O((V + E) log V)@ overall complexity.
+kahnTopologicalSortChecked :: [ModuleNode] -> [GraphEdge] -> Either [ModuleName] [ModuleName]
+kahnTopologicalSortChecked nodes edges =
+  let allNames = Set.toAscList (Set.fromList (map mnName nodes))
       nodeSet = Set.fromList allNames
 
-      -- Map: dependent module -> set of local dependencies it must wait on
       depMap :: Map ModuleName (Set ModuleName)
       depMap =
         let initMap = Map.fromList [ (n, Set.empty) | n <- allNames ]
             insertEdge acc e = case geSource e of
               Just srcMod
-                | Set.member srcMod nodeSet && Set.member (geTarget e) nodeSet && not (geIsSourceImport e) ->
+                | Set.member srcMod nodeSet
+                , Set.member (geTarget e) nodeSet
+                , not (geIsSourceImport e)
+                , srcMod /= geTarget e ->
                     Map.adjust (Set.insert (geTarget e)) srcMod acc
               _ -> acc
-        in foldl insertEdge initMap edges
+        in foldl' insertEdge initMap edges
 
-      -- Map: dependency module -> list of modules that depend on it
       adjMap :: Map ModuleName [ModuleName]
       adjMap =
         let initAdj = Map.fromList [ (n, []) | n <- allNames ]
             addAdj acc (depMod, deps) =
-              foldl (\a d -> Map.adjust (depMod :) d a) acc (Set.toList deps)
-        in foldl addAdj initAdj (Map.toList depMap)
+              foldl' (\a d -> Map.adjust (depMod :) d a) acc (Set.toList deps)
+        in foldl' addAdj initAdj (Map.toList depMap)
 
-      -- Initial in-degrees: count of dependencies each module waits on
       inDegrees :: Map ModuleName Int
       inDegrees = Map.map Set.size depMap
 
-      -- Nodes with zero in-degree (ready to compile immediately)
-      initialQueue = sort [ n | (n, deg) <- Map.toList inDegrees, deg == 0 ]
+      initialQueue = Seq.fromList [ n | (n, deg) <- Map.toAscList inDegrees, deg == 0 ]
 
-      -- Pure loop draining queue
-      drainLoop [] _ acc = reverse acc
-      drainLoop (n:qs) degs acc =
+      drainLoop Seq.Empty _ acc = reverse acc
+      drainLoop (n Seq.:<| qs) degs acc =
         let dependents = Map.findWithDefault [] n adjMap
             updateDeg (dMap, newQ) dep =
               let curDeg = Map.findWithDefault 1 dep dMap
@@ -117,66 +168,103 @@ kahnTopologicalSort nodes edges =
               in if newDeg == 0
                    then (nextDMap, dep : newQ)
                    else (nextDMap, newQ)
-            (nextDegs, newlyFree) = foldl updateDeg (degs, []) dependents
-            nextQueue = qs <> sort newlyFree
+            (nextDegs, newlyFree) = foldl' updateDeg (degs, []) dependents
+            nextQueue = qs Seq.>< Seq.fromList (sort newlyFree)
         in drainLoop nextQueue nextDegs (n : acc)
 
       sortedOrder = drainLoop initialQueue inDegrees []
-      -- Include any remaining nodes if cycles exist
-      remaining = filter (\n -> not (n `elem` sortedOrder)) allNames
-  in sortedOrder <> remaining
+      placed = Set.fromList sortedOrder
+      remaining = filter (`Set.notMember` placed) allNames
+  in if null remaining
+       then Right sortedOrder
+       else Left remaining
 
--- | Recursively traverses a directory path to discover all Haskell source files (.hs and .lhs).
-discoverSourceFiles :: FilePath -> IO [FilePath]
-discoverSourceFiles dir = do
+-- | Convenience wrapper returning topological order for acyclic graphs, or
+-- deterministic sorted leftovers for legacy callers. Prefer
+-- 'kahnTopologicalSortChecked' whenever cycles must be distinguished.
+kahnTopologicalSort :: [ModuleNode] -> [GraphEdge] -> [ModuleName]
+kahnTopologicalSort nodes edges =
+  case kahnTopologicalSortChecked nodes edges of
+    Right ordered -> ordered
+    Left cyc ->
+      let cycSet = Set.fromList cyc
+          acyclic = [ n | n <- Set.toAscList (Set.fromList (map mnName nodes)), n `Set.notMember` cycSet ]
+      in acyclic <> cyc
+
+-- | Structured result from scanning a source tree, reporting unreadable paths
+-- and unresolved edges explicitly instead of swallowing errors (audit F-09).
+data GraphScanResult = GraphScanResult
+  { gsrNodes           :: ![ModuleNode]
+  , gsrEdges           :: ![GraphEdge]
+  , gsrUnreadable      :: ![FilePath]
+  , gsrUnresolvedEdges :: !Int
+  } deriving (Eq, Show)
+
+-- | Recursively discovers Haskell source files (@.hs@, @.lhs@, @.hs-boot@),
+-- returning both discovered files and any unreadable directories.
+discoverSourceFilesReport :: FilePath -> IO ([FilePath], [FilePath])
+discoverSourceFilesReport dir = do
   exists <- doesDirectoryExist dir
   if not exists
-    then pure []
+    then pure ([], [])
     else do
       entriesRes <- try (listDirectory dir) :: IO (Either SomeException [FilePath])
       case entriesRes of
-        Left _ -> pure []
+        Left _ -> pure ([], [dir])
         Right entries -> do
-          let validEntries = filter (\e -> not ("." `isSuffixOf` e || ".git" == e || "dist-newstyle" == e)) entries
-          paths <- mapM (\e -> do
+          let validEntries = filter (\e -> not (e == ".git" || e == "dist-newstyle" || e == "_build")) entries
+          results <- mapM (\e -> do
             let fullPath = dir </> e
             isDir <- doesDirectoryExist fullPath
             isFile <- doesFileExist fullPath
             if isDir
-              then discoverSourceFiles fullPath
-              else if isFile && (".hs" `isSuffixOf` e || ".lhs" `isSuffixOf` e)
-                     then pure [fullPath]
-                     else pure []
+              then discoverSourceFilesReport fullPath
+              else if isFile && any (`isSuffixOf` e) [".hs", ".lhs", ".hs-boot"]
+                     then pure ([fullPath], [])
+                     else pure ([], [])
             ) validEntries
-          pure (concat paths)
+          pure (concatMap fst results, concatMap snd results)
 
--- | Scans a source directory upfront to discover all modules and their mutual dependency edges.
-discoverUnitGraph :: FilePath -> IO ([ModuleNode], [GraphEdge])
-discoverUnitGraph sourceDir = do
-  files <- discoverSourceFiles sourceDir
-  nodesWithImports <- mapM readNodeAndImports files
-  let validNodesWithImports = mapMaybe id nodesWithImports
+-- | Recursively traverses a directory path to discover Haskell source files.
+discoverSourceFiles :: FilePath -> IO [FilePath]
+discoverSourceFiles = fmap fst . discoverSourceFilesReport
+
+-- | Scans a source directory upfront and returns nodes, local edges, unreadable
+-- paths, and the count of unresolved (non-local/external) imports (audit F-09).
+discoverUnitGraphReport :: FilePath -> IO GraphScanResult
+discoverUnitGraphReport sourceDir = do
+  (files, badDirs) <- discoverSourceFilesReport sourceDir
+  readResults <- mapM readNodeAndImports files
+  let badFiles = [ f | Left f <- readResults ]
+      validNodesWithImports = [ pair | Right pair <- readResults ]
       nodes = map fst validNodesWithImports
       knownModuleNames = Set.fromList (map mnName nodes)
-      buildEdges (node, imps) =
-        [ GraphEdge
-            { geSource         = Just (mnName node)
-            , geTarget         = ModuleName impName
-            , geIsSourceImport = isSrc
-            }
-        | (impName, isSrc) <- imps
-        , Set.member (ModuleName impName) knownModuleNames
-        , ModuleName impName /= mnName node
-        ]
-      edges = concatMap buildEdges validNodesWithImports
-  pure (nodes, edges)
+      buildEdgeInfo (node, imps) =
+        let (localImps, unresolved) =
+              foldl' (\(loc, unres) (impName, isSrc) ->
+                        let mn = ModuleName impName
+                        in if mn == mnName node
+                             then (loc, unres)
+                             else if Set.member mn knownModuleNames
+                                    then (GraphEdge (Just (mnName node)) mn isSrc : loc, unres)
+                                    else (loc, unres + 1)
+                     ) ([], 0 :: Int) imps
+        in (reverse localImps, unresolved)
+      edgeInfos = map buildEdgeInfo validNodesWithImports
+  pure GraphScanResult
+    { gsrNodes           = nodes
+    , gsrEdges           = concatMap fst edgeInfos
+    , gsrUnreadable      = badDirs <> badFiles
+    , gsrUnresolvedEdges = sum (map snd edgeInfos)
+    }
   where
     readNodeAndImports filePath = do
       contentRes <- try (readUtf8File filePath) :: IO (Either SomeException Text)
       case contentRes of
-        Left _ -> pure Nothing
-        Right content -> do
-          let mName = case parseModuleHeader content of
+        Left _ -> pure (Left filePath)
+        Right raw -> do
+          let content = if ".lhs" `isSuffixOf` filePath then preprocessLhs raw else raw
+              mName = case parseModuleHeader content of
                 Just n  -> n
                 Nothing -> "Main"
               isBoot = ".hs-boot" `isSuffixOf` filePath
@@ -186,4 +274,10 @@ discoverUnitGraph sourceDir = do
                 , mnIsBoot     = isBoot
                 }
               imports = parseImports content
-          pure (Just (node, imports))
+          pure (Right (node, imports))
+
+-- | Scans a source directory upfront to discover all modules and their mutual dependency edges.
+discoverUnitGraph :: FilePath -> IO ([ModuleNode], [GraphEdge])
+discoverUnitGraph sourceDir = do
+  res <- discoverUnitGraphReport sourceDir
+  pure (gsrNodes res, gsrEdges res)

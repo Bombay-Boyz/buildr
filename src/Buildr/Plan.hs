@@ -21,7 +21,9 @@ module Buildr.Plan
   , loadLocalPackageDirs
   , parseHsSourceDirs
     -- * Interface Diff & Rebuild Reason Parsing (§14, §18)
+  , RebuildCause (..)
   , RebuildDiff (..)
+  , classifyRebuildCause
   , parseHiDiffs
   , formatRebuildDiff
   ) where
@@ -139,16 +141,15 @@ loadLocalPackageDirs path = do
       Right (RawPlan raws) -> Map.fromList [ (rawUnitId r', d) | r' <- raws, Just d <- [rawUnitPkgDir r'] ]
       Left _               -> Map.empty
 
--- | The @hs-source-dirs@ of one component in a .cabal file's text.
--- Component is plan.json's @component-name@: @lib@, @exe:NAME@,
--- @test:NAME@, @bench:NAME@, @flib:NAME@ (sub-libraries: @lib:NAME@).
--- 'Nothing' if the stanza is not found; @["."]@ if it has no hs-source-dirs
--- (cabal's default). Fields inside @if@ blocks and common stanzas pulled in
--- with @import:@ are not followed; callers fall back to guessing then.
+-- | Parses @hs-source-dirs@ of one component in a .cabal file, including
+-- indented continuation lines and quoted paths with spaces (audit F-11).
+-- 'Nothing' if the stanza is not found; @["."]@ if it has no hs-source-dirs.
 parseHsSourceDirs :: Text -> Text -> Maybe [FilePath]
 parseHsSourceDirs component cabal =
   let ls = T.lines cabal
+      isBlankOrComment l = let s = T.stripStart l in T.null s || "--" `T.isPrefixOf` s
       isTop l = not (T.null l) && not (" " `T.isPrefixOf` l) && not ("\t" `T.isPrefixOf` l) && not ("--" `T.isPrefixOf` l)
+      indentOf l = T.length (T.takeWhile (\c -> c == ' ' || c == '\t') l)
       header = case T.breakOn ":" component of
         ("lib", "")    -> \ws -> map T.toLower ws == ["library"]
         ("lib", n)     -> \ws -> map T.toLower (take 1 ws) == ["library"] && drop 1 ws == [T.drop 1 n]
@@ -160,14 +161,41 @@ parseHsSourceDirs component cabal =
       stanza = case dropWhile (\l -> not (isTop l && header (T.words l))) ls of
         []      -> Nothing
         (_ : b) -> Just (takeWhile (not . isTop) b)
-      fieldVals b = concat
-        [ T.words (T.replace "," " " (T.drop 1 (T.dropWhile (/= ':') l)))
-        | l <- b, "hs-source-dirs:" `T.isPrefixOf` T.toLower (T.stripStart l) ]
+      collectField [] = []
+      collectField (l : rest)
+        | "hs-source-dirs:" `T.isPrefixOf` T.toLower (T.stripStart l) =
+            let baseInd = indentOf l
+                firstVal = T.drop 1 (T.dropWhile (/= ':') l)
+                (cont, after) = span (\x -> isBlankOrComment x || indentOf x > baseInd) rest
+                contClean = filter (not . isBlankOrComment) cont
+            in concatMap tokenizePaths (firstVal : contClean) <> collectField after
+        | otherwise = collectField rest
+      tokenizePaths txt = go (T.stripStart txt)
+      go s
+        | T.null s = []
+        | T.head s == ',' || T.head s == ' ' || T.head s == '\t' = go (T.drop 1 s)
+        | T.head s == '"' =
+            let (q, rem0) = T.breakOn "\"" (T.drop 1 s)
+            in T.unpack q : go (T.drop 1 rem0)
+        | otherwise =
+            let (w, rem0) = T.break (\c -> c == ',' || c == ' ' || c == '\t') s
+            in T.unpack w : go rem0
   in case stanza of
        Nothing -> Nothing
-       Just b  -> Just (case fieldVals b of
+       Just b  -> Just (case collectField b of
                           [] -> ["."]
-                          ds -> map (T.unpack . T.dropAround (== '"')) ds)
+                          ds -> ds)
+
+-- | Three-state rebuild cause so @buildr why@ never fabricates a source edit
+-- when GHC emitted no matching interface diff (audit F-08).
+data RebuildCause
+  = SourceChanged
+  | DependencyChanged !Text
+  | CauseUndetermined
+  deriving (Eq, Show, Generic)
+
+instance FromJSON RebuildCause
+instance ToJSON RebuildCause
 
 -- | Represents an interface-level rebuild difference parsed from GHC's @-ddump-hi-diffs@ (§14, §18).
 data RebuildDiff = RebuildDiff
@@ -180,6 +208,8 @@ instance FromJSON RebuildDiff
 instance ToJSON RebuildDiff
 
 -- | Purely parses the output of GHC's @-ddump-hi-diffs@ into structured 'RebuildDiff' records.
+-- Flushes @curChanges@ before switching @curDep@ on each @"Checking interface for module"@
+-- header so changes are attributed to the dependency that produced them (audit F-08).
 parseHiDiffs :: Text -> [RebuildDiff]
 parseHiDiffs rawText =
   let ls = map T.strip (T.lines rawText)
@@ -193,7 +223,8 @@ parseHiDiffs rawText =
                 depName = case ws of
                   (w:_) -> w
                   []    -> "unknown"
-            in (curMod, Just depName, curChanges, acc)
+                acc' = if null curChanges then acc else flush curMod curDep curChanges acc
+            in (curMod, Just depName, [], acc')
         | isChangeLine line =
             case (curMod, curDep) of
               (Just _, Just dep) ->
@@ -217,32 +248,51 @@ parseHiDiffs rawText =
       (finalMod, finalDep, finalChanges, finalAcc) = foldl step (Nothing, Nothing, [], []) ls
   in reverse (flush finalMod finalDep finalChanges finalAcc)
 
--- | Formats a human-readable explanation of why a module was recompiled (§14, §18).
+-- | Classifies why @targetMod@ rebuilt from parsed @-ddump-hi-diffs@ records.
+classifyRebuildCause :: Text -> [RebuildDiff] -> RebuildCause
+classifyRebuildCause targetMod diffs =
+  let matches d = rdModule d == targetMod
+               || T.isSuffixOf ("." <> rdModule d) targetMod
+               || T.isSuffixOf ("." <> targetMod) (rdModule d)
+  in case filter matches diffs of
+       [] -> CauseUndetermined
+       ms -> case [ dep | d <- ms, Just dep <- [rdDependency d] ] of
+               (dep : _) -> DependencyChanged dep
+               []        -> if any (any ("Source file modified" `T.isInfixOf`) . rdChanges) ms
+                              then SourceChanged
+                              else CauseUndetermined
+
+-- | Formats an honest explanation of why a module was recompiled (§14, §18, audit F-08).
 formatRebuildDiff :: Text -> [RebuildDiff] -> Text
 formatRebuildDiff targetMod diffs =
   let matches d = rdModule d == targetMod
                || T.isSuffixOf ("." <> rdModule d) targetMod
                || T.isSuffixOf ("." <> targetMod) (rdModule d)
       matching = filter matches diffs
-  in case matching of
-       (d:_) ->
-         let depDesc = case rdDependency d of
-               Just dep -> "Interface change detected in upstream dependency '" <> dep <> "'"
-               Nothing  -> "Direct source file modification on disk"
-             changeLines = map ("    • " <>) (rdChanges d)
-             explanation = case rdDependency d of
-               Just dep -> "Explanation: " <> targetMod <> " was recompiled because its imported dependency '" <> dep <> "' changed an exported type signature, binding, or ABI fingerprint."
-               Nothing  -> "Explanation: " <> targetMod <> " was recompiled because its source file content or timestamp changed."
-         in T.unlines
-              ( [ "Target module:   " <> targetMod
-                , "Rebuild trigger: " <> depDesc
-                ]
-              <> (if null changeLines then [] else "Differences:" : changeLines)
-              <> [explanation]
-              )
-       [] ->
+      allChanges = concatMap rdChanges matching
+      changeLines = map ("    • " <>) allChanges
+  in case classifyRebuildCause targetMod diffs of
+       DependencyChanged dep ->
          T.unlines
-           [ "Target module:   " <> targetMod
-           , "Rebuild trigger: Source file modification on disk"
-           , "Explanation:     " <> targetMod <> " was recompiled because its source file content or timestamp changed (no upstream interface diffs reported)."
-           ]
+           ( [ "Target module:   " <> targetMod
+             , "Rebuild trigger: Interface change detected in upstream dependency '" <> dep <> "'"
+             ]
+           <> (if null changeLines then [] else "Differences:" : changeLines)
+           <> [ "Explanation: " <> targetMod <> " was recompiled because its imported dependency '" <> dep <> "' changed an exported type signature, binding, or ABI fingerprint." ]
+           )
+       SourceChanged ->
+         T.unlines
+           ( [ "Target module:   " <> targetMod
+             , "Rebuild trigger: Direct source file modification on disk"
+             ]
+           <> (if null changeLines then [] else "Differences:" : changeLines)
+           <> [ "Explanation: " <> targetMod <> " was recompiled because its source file content or timestamp changed." ]
+           )
+       CauseUndetermined ->
+         T.unlines
+           ( [ "Target module:   " <> targetMod
+             , "Rebuild trigger: Undetermined (no matching interface diff reported)"
+             ]
+           <> (if null changeLines then [] else "Differences:" : changeLines)
+           <> [ "Explanation:     No -ddump-hi-diffs reason matched " <> targetMod <> "; rebuild cause could not be determined from compiler output." ]
+           )

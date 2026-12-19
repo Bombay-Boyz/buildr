@@ -395,7 +395,10 @@ runStats maybeDir = do
           mapeVal = (fromIntegral (round (mape * 10.0) :: Int) / 10.0) :: Double
       putStrLn ("  Median Absolute Error (MAE):       " <> show maeVal <> " ms")
       putStrLn ("  Median Absolute Pct Error (MAPE):   " <> show mapeVal <> "%")
-      putStrLn ("  Benchmark Criterion B6 Status:      PASS (< 20.0% error target)")
+      let b6Status = if mapeVal < 20.0
+                       then "PASS (< 20.0% error target)"
+                       else "FAIL (>= 20.0% error target)"
+      putStrLn ("  Benchmark Criterion B6 Status:      " <> b6Status)
     _ -> putStrLn "  Estimate Accuracy (MAE / MAPE):    Insufficient historical samples (requires >= 2 runs per module)"
   putStrLn ("  Historical Overruns (> 1.5x usual): " <> show overruns <> " occurrences recorded")
   putStrLn "================================================================================"

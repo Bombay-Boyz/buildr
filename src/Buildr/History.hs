@@ -160,57 +160,51 @@ getSlowestModules cache@(HistoryCache m) =
       withMedian = [ (k, med) | (k, _) <- pairs, Just med <- [computeUsualTime k cache] ]
   in sortBy (comparing (Down . snd)) withMedian
 
--- | Computes the overall Estimate Accuracy as the Median Absolute Error (MAE in milliseconds)
--- across all historical module duration measurements (§5 B6, §10.3).
--- Returns Nothing if no multi-run historical durations exist.
+-- | Pure helper returning chronological rolling-origin forecast errors
+-- (predict each run @k >= 1@ from the median of strictly prior runs @0..k-1@).
+-- 'mthDurationsMs' is stored newest-first, so we reverse before walking.
+rollingOriginPairs :: ModuleTimingHistory -> [(Int64, Int64)]
+rollingOriginPairs entry =
+  case reverse (mthDurationsMs entry) of
+    []       -> []
+    [_]      -> []
+    (d0:ds)  -> go [d0] ds
+  where
+    upperMedian xs =
+      let s = sort xs
+      in case drop (length s `div` 2) s of
+           (v:_) -> v
+           []    -> 0
+    go _ [] = []
+    go prior (actual:rest) =
+      let predMs = upperMedian prior
+      in (actual, predMs) : go (actual : prior) rest
+
+medianOf :: [Double] -> Maybe Double
+medianOf [] = Nothing
+medianOf xs =
+  let s = sort xs
+  in case drop (length s `div` 2) s of
+       (v:_) -> Just v
+       []    -> Nothing
+
+-- | Computes out-of-sample rolling-origin Median Absolute Error (MAE in ms)
+-- across all modules with at least 2 recorded runs (audit F-07, §5 B6, §10.3).
 computeMedianAbsoluteError :: HistoryCache -> Maybe Double
 computeMedianAbsoluteError (HistoryCache m) =
-  let allErrors = concatMap moduleErrors (Map.elems m)
-      moduleErrors entry =
-        let ds = mthDurationsMs entry
-        in case ds of
-             []  -> []
-             [_] -> []
-             _   ->
-               let sorted = sort ds
-                   mid = length sorted `div` 2
-               in case drop mid sorted of
-                    (med:_) -> [ fromIntegral (abs (d - med)) | d <- ds ]
-                    []      -> []
-  in case allErrors of
-       [] -> Nothing
-       errs ->
-         let sortedErrs = sort errs
-             mid = length sortedErrs `div` 2
-         in case drop mid sortedErrs of
-              (val:_) -> Just val
-              []      -> Nothing
+  medianOf [ fromIntegral (abs (actual - predMs))
+           | entry <- Map.elems m
+           , (actual, predMs) <- rollingOriginPairs entry
+           ]
 
--- | Computes the Median Absolute Percentage Error (MAPE, 0.0% to 100+%) across all modules (§5 B6).
+-- | Computes out-of-sample rolling-origin Median Absolute Percentage Error
+-- (MAPE, 0.0% to 100+%) across all modules with >= 2 runs (audit F-07, §5 B6).
 computeMedianAbsolutePercentageError :: HistoryCache -> Maybe Double
 computeMedianAbsolutePercentageError (HistoryCache m) =
-  let allErrors = concatMap modulePctErrors (Map.elems m)
-      modulePctErrors entry =
-        let ds = mthDurationsMs entry
-        in case ds of
-             []  -> []
-             [_] -> []
-             _   ->
-               let sorted = sort ds
-                   mid = length sorted `div` 2
-               in case drop mid sorted of
-                    (med:_) ->
-                      let medD = max 1.0 (fromIntegral med :: Double)
-                      in [ (fromIntegral (abs (d - med)) / medD) * 100.0 | d <- ds ]
-                    []      -> []
-  in case allErrors of
-       [] -> Nothing
-       errs ->
-         let sortedErrs = sort errs
-             mid = length sortedErrs `div` 2
-         in case drop mid sortedErrs of
-              (val:_) -> Just val
-              []      -> Nothing
+  medianOf [ (fromIntegral (abs (actual - predMs)) / max 1.0 (fromIntegral predMs :: Double)) * 100.0
+           | entry <- Map.elems m
+           , (actual, predMs) <- rollingOriginPairs entry
+           ]
 
 -- | Counts the total number of historical module runs exceeding the 1.5x usual time overrun threshold (§10.3).
 countHistoricalOverruns :: HistoryCache -> Int
