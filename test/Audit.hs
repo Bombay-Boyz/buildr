@@ -2129,7 +2129,11 @@ runStep4DashboardTests = do
           && doWallNs (dashboardOptionsFromEvents (svrAcceptedEvents vrOk)) == Just 210000000
           && dpWarnings (projectDashboard (dashboardOptionsFromEvents (svrAcceptedEvents vrWarn)) FinalSuccess (foldEvents initialModel (svrAcceptedEvents vrWarn))) == 1
 
-      -- DASH-14: Scale / stress render timing (1,000 modules / 8,000 edges / 120x40)
+      -- DASH-14: Gate F performance & stress suite:
+      --   * 1,000 modules / 8,000 edges / 120x40 pure render p95 < 20 ms (20 samples)
+      --   * 2,000 modules / 16,000 edges stress render completes cleanly
+      --   * Reducer throughput >= 20,000 events/s (4,000 events)
+      --   * Event-to-frame (applyEvent + renderDashboard) p95 < 50 ms (20 samples)
       mkGraphModel :: Int -> Int -> BuildModel
       mkGraphModel nMods deg =
         let mods = Map.fromList
@@ -2142,14 +2146,65 @@ runStep4DashboardTests = do
         in initialModel { bmUnits = Map.singleton uid (mkUnitInfo uid "big" (UnitCompleted 0) mods) }
       m1k = mkGraphModel 1000 8
       m2k = mkGraphModel 2000 8
-  t0 <- getMonotonicTimeNSec
-  let out1k = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalSuccess m1k
-  _ <- evaluate (T.length out1k)
-  t1 <- getMonotonicTimeNSec
+      reducerEvs = concat
+        [ [ mkEvent (fromIntegral (i * 3 + 1)) (fromIntegral (i * 1000000)) SrcGhc ValueObserved
+              (PayloadModuleStarted uid (ModuleName ("E" <> T.pack (show i))) i 1000 ("src/E" <> show i <> ".hs") "" Nothing)
+          , mkEvent (fromIntegral (i * 3 + 2)) (fromIntegral (i * 1000000 + 500000)) SrcGhc ValueReported
+              (PayloadModulePhase uid (ModuleName ("E" <> T.pack (show i))) "Parser" 10 1000)
+          , mkEvent (fromIntegral (i * 3 + 3)) (fromIntegral (i * 1000000 + 900000)) SrcGhc ValueObserved
+              (PayloadModuleFinished uid (ModuleName ("E" <> T.pack (show i))))
+          ]
+        | i <- [0 :: Int .. 999]
+        ]
+      percentile :: Int -> [Double] -> Double
+      percentile pct xs =
+        let sorted = sortList xs
+            n = length sorted
+            idx = max 0 (min (n - 1) ((pct * n + 99) `div` 100 - 1))
+        in case drop idx sorted of
+             (v : _) -> v
+             []      -> 0
+      sortList = foldr insertOrd []
+      insertOrd x [] = [x]
+      insertOrd x (y : ys) = if x <= y then x : y : ys else y : insertOrd x ys
+
+  -- Force graph construction before timing frames; vary options per iteration to defeat CSE/floating.
+  _ <- evaluate (T.length (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalSuccess m1k))
+  renderSamples <- forM [1 :: Int .. 20] $ \i -> do
+    let optsI = defaultDashboardOptions { doWallNs = Just (fromIntegral i * 10_000_000) }
+    ts0 <- getMonotonicTimeNSec
+    let out = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) optsI FinalSuccess m1k
+    _ <- evaluate (T.length out)
+    ts1 <- getMonotonicTimeNSec
+    pure (fromIntegral (ts1 - ts0) / (1_000_000 :: Double))
+  let renderP95 = percentile 95 renderSamples
+
   let out2k = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalSuccess m2k
   _ <- evaluate (T.length out2k)
-  let ms1k = fromIntegral (t1 - t0) / (1_000_000 :: Double)
-      perfOk = not (T.null out1k) && not (T.null out2k)
+
+  -- Reducer throughput (3,000 events)
+  tr0 <- getMonotonicTimeNSec
+  let mRed = foldEvents initialModel reducerEvs
+  _ <- evaluate (Map.size (bmUnits mRed))
+  tr1 <- getMonotonicTimeNSec
+  let redSecs = max 1e-6 (fromIntegral (tr1 - tr0) / (1_000_000_000 :: Double))
+      eventsPerSec = fromIntegral (length reducerEvs) / redSecs
+
+  -- Event-to-frame latency (applyEvent + renderDashboard at 1,000 modules / 8,000 edges)
+  e2fSamples <- forM [0 :: Int .. 19] $ \i -> do
+    let evOne = mkEvent 9000 (fromIntegral (10_000_000 + i * 1000)) SrcGhc ValueReported
+                  (PayloadModulePhase uid "M0" "CodeGen" 1 100)
+    te0 <- getMonotonicTimeNSec
+    let m' = applyEvent m1k evOne
+        out = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalRunning m'
+    _ <- evaluate (T.length out)
+    te1 <- getMonotonicTimeNSec
+    pure (fromIntegral (te1 - te0) / (1_000_000 :: Double))
+  let e2fP95 = percentile 95 e2fSamples
+      perfOk = not (T.null out2k)
+        && renderP95 < 20.0
+        && eventsPerSec >= 20000.0
+        && e2fP95 < 50.0
 
   let checks :: [(String, Bool)]
       checks =
@@ -2171,7 +2226,9 @@ runStep4DashboardTests = do
   when (not (null bad)) $
     putStrLn ("  Step 4 Dashboard failures: " <> show bad)
   putStrLn ("  Step 4 Dashboard tests: " <> (if null bad then "PASS" else "FAIL")
-            <> " (1000-mod render: " <> show (round ms1k :: Int) <> " ms)")
+            <> " (render p95=" <> show (round renderP95 :: Int) <> " ms, "
+            <> "reducer=" <> show (round eventsPerSec :: Int) <> " ev/s, "
+            <> "event-to-frame p95=" <> show (round e2fP95 :: Int) <> " ms)")
   pure (null bad)
 
 -- | Step 5.1 regression tests (F-22 doctor ranges, F-23 fail-closed theme & TOML updater, F-27 wrapper fallback).
