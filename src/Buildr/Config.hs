@@ -87,7 +87,7 @@ data ResolvedBuildConfig = ResolvedBuildConfig
 -- | Built-in fallback defaults per §18.
 defaultBuildConfig :: ResolvedBuildConfig
 defaultBuildConfig = ResolvedBuildConfig
-  { resViewMode     = ViewGraph
+  { resViewMode     = ViewDashboard
   , resErrorStyle   = ErrorClassic
   , resKeepGoing    = False
   , resExplainHoles = False

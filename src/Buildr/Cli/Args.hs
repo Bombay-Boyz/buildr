@@ -218,7 +218,7 @@ partitionCliArgs isPlugin args = case args of
 
     parseAsReplay = \case
       (file:remA) ->
-        case extractViewModeE remA ViewGraph of
+        case extractViewModeE remA ViewDashboard of
           Left err -> InvokeFailure err
           Right mode ->
             let mTheme = extractThemeOpt remA Nothing
@@ -352,7 +352,7 @@ formatCliHelp isPlugin maybeTopic = case maybeTopic of
     , "  doctor   Verify environment, compiler, terminal features, and hinsight gate"
     , ""
     , "Build Options:"
-    , "  --view VIEW            Select view: " <> T.unpack (T.intercalate ", " (map viewModeName allViewModes)) <> " (default: graph)"
+    , "  --view VIEW            Select view: " <> T.unpack (T.intercalate ", " (map viewModeName allViewModes)) <> " (default: dashboard)"
     , "  --errors STYLE         Select diagnostic layout: classic, friendly"
     , "  --keep-going           Continue compiling unaffected modules after an error"
     , "  --no-keep-going        Halt compilation immediately on first error"

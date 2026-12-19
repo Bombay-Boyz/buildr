@@ -61,7 +61,8 @@ Progress bars are slim and scale with terminal width: **6 cells** below 60 colum
 4. When the build ends the live frame is erased; the scrollback keeps only the diagnostics and the summary block.
 
 ### 4.3 Standard Views
-* **Graph View** (Default): Visual dependency frontier and active compiling units.
+* **Dashboard View** *(Default)*: Responsive `Package -> Component -> Module` hierarchy with fixed `Stage` (18) and `Time` (10) columns, pinned compiling/failed/blocked rows plus 3 recent `Done`, folded remainder, provenance-tagged metrics, largest-remainder phase work, deterministic Kahn critical path (excluding `{-# SOURCE #-}` edges), and 6 finality labels (`SUCCESS`, `FAILED`, `CANCELLED`, `INTERRUPTED / INCOMPLETE`, `BUILDR ERROR`, `BUILDING`).
+* **Graph View** (`--view graph`): Visual dependency frontier and active compiling units.
 * **Zen / Compact View** (`--view zen` or `--view compact`): one line — bar, n/N, state, the module compiling now and for how long, error and warning counts — cut to the window width; used automatically when rows $< 10$.
 * **Mosaic View**: High-density multi-column module grid for large monitors.
 * **Plain / CI View**: Non-interactive sequential stream formatting with GitHub Actions `::group::` folds.

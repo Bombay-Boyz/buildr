@@ -29,6 +29,7 @@ Governed strictly by the [Haskell Engineering Standard](haskell-engineering-stan
   * **4-Tier Colour Depth**: 24-bit TrueColor, automatic Euclidean downgrade to 256 colours (for macOS Terminal.app & tmux), vibrant 16-colour ANSI, and `NO_COLOR` monochrome. Zero silent dropouts.
   * **3-Tier Font Glyphs**: Rich Unicode 15 eighth-blocks, single-width UTF-8 blocks, and strict 7-bit ASCII fallbacks for minimal/non-UTF8 shells.
 * **Multiple Pure Views**:
+  * `Dashboard` *(default)*: Responsive `Package -> Component -> Module` hierarchy with honest provenance, largest-remainder phase work, deterministic Kahn critical path, folding, and 6 finality labels.
   * `Graph`: Active frontier modules with progress bars and dependencies.
   * `Zen`: Clean minimalist summary bar for narrow windows and focused development.
   * `Mosaic`: Compact multi-column grid of all compiling units.
@@ -110,7 +111,7 @@ cabal test
 
 ### 2. Standalone Invocation
 ```bash
-buildr build [TARGETS] [--view=graph|zen|mosaic|plain|linear] [--errors=friendly|classic] [--keep-going]
+buildr build [TARGETS] [--view=dashboard|graph|zen|mosaic|plain|linear] [--errors=friendly|classic] [--keep-going]
 ```
 
 ### 3. Native Cabal External Command
