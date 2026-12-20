@@ -32,8 +32,8 @@ import Buildr.Error (ConfigError (..))
 import Buildr.Event (ErrorStyle (..))
 import Buildr.Grammar (ViewMode (..), parseViewModeText)
 import Buildr.Theme (Theme (themeName), builtinThemes, getThemeByName)
+import Buildr.Exception (tryIO)
 import Control.Applicative ((<|>))
-import Control.Exception (IOException, catch)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -198,15 +198,12 @@ parseTomlConfig input = foldl' parseLine (Right (emptyBuildConfig, True)) (T.lin
 -- | Loads and parses a TOML configuration file from disk.
 loadConfigFile :: FilePath -> IO (Either ConfigError BuildConfig)
 loadConfigFile path = do
-  mContent <- (Just <$> readUtf8File path) `catch` handleIoError
-  case mContent of
-    Nothing -> pure (Left (ConfigFileReadError path "Failed to read file"))
-    Just content -> case parseTomlConfig content of
+  eContent <- tryIO (readUtf8File path)
+  case eContent of
+    Left _ -> pure (Left (ConfigFileReadError path "Failed to read file"))
+    Right content -> case parseTomlConfig content of
       Left err  -> pure (Left (ConfigParseError path err))
       Right cfg -> pure (Right cfg)
-  where
-    handleIoError :: IOException -> IO (Maybe Text)
-    handleIoError _ = pure Nothing
 
 -- | Discovers the project-level @buildr.toml@ starting from the current directory
 -- and searching up to project markers or root.

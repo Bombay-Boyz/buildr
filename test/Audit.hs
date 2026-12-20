@@ -14,6 +14,7 @@ import Buildr.Compare
 import Buildr.Config
 import Buildr.Core
 import Buildr.Estimate
+import Buildr.Exception (ignoreSync, trySync)
 import Buildr.Graph
 import Buildr.Hinsight
 import Buildr.History
@@ -53,7 +54,7 @@ import Buildr.Cli.Watch
   )
 import Control.Concurrent ( forkIO, threadDelay )
 import Control.Concurrent.MVar ( newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar )
-import Control.Exception ( bracket, evaluate, throwIO )
+import Control.Exception ( AsyncException (UserInterrupt), Exception (..), SomeAsyncException, SomeException, asyncExceptionFromException, asyncExceptionToException, bracket, evaluate, throwIO, try )
 import Control.Monad ( filterM, forM, forM_, replicateM, unless, when )
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC8
@@ -2577,6 +2578,35 @@ runDurabilityTests = do
                   <> " theme=" <> show okTheme)
       pure ok
 
+-- | M-01: Asynchronous exceptions must always propagate through trySync and ignoreSync.
+newtype TestAsyncEx = TestAsyncEx String
+  deriving (Show)
+
+instance Exception TestAsyncEx where
+  toException = asyncExceptionToException
+  fromException = asyncExceptionFromException
+
+runAsyncExceptionTests :: IO Bool
+runAsyncExceptionTests = do
+  -- 1. trySync catches synchronous exceptions
+  rSync <- trySync (throwIO (userError "sync boom") :: IO ())
+  let okSync = case rSync of Left _ -> True; Right () -> False
+  -- 2. trySync re-throws UserInterrupt (async exception) immediately
+  rCancel <- try (trySync (throwIO UserInterrupt :: IO ())) :: IO (Either AsyncException (Either SomeException ()))
+  let okCancel = case rCancel of Left UserInterrupt -> True; _ -> False
+  -- 3. trySync re-throws custom SomeAsyncException immediately
+  rCustom <- try (trySync (throwIO (TestAsyncEx "boom") :: IO ())) :: IO (Either SomeAsyncException (Either SomeException ()))
+  let okCustom = case rCustom of Left _ -> True; _ -> False
+  -- 4. ignoreSync swallows synchronous exceptions but re-throws UserInterrupt
+  ignoreSync (throwIO (userError "ignored sync"))
+  rIgnCancel <- try (ignoreSync (throwIO UserInterrupt)) :: IO (Either AsyncException ())
+  let okIgnCancel = case rIgnCancel of Left UserInterrupt -> True; _ -> False
+  let ok = okSync && okCancel && okCustom && okIgnCancel
+  unless ok $
+    putStrLn ("  M-01 async failed: sync=" <> show okSync <> " cancel=" <> show okCancel
+              <> " custom=" <> show okCustom <> " ignCancel=" <> show okIgnCancel)
+  pure ok
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2638,6 +2668,7 @@ runAuditTests = do
   r5   <- timed "Step 5 packaging/CLI tests" runStep5Tests
   rh01 <- timed "H-01 escape-sequence sanitizer" runSanitizeTests
   rm08 <- timed "M-08 durability & UTF-8 fidelity" runDurabilityTests
+  rm01 <- timed "M-01 async-exception propagation" runAsyncExceptionTests
   qh01a <- isSuccess <$> quickCheckResult (withNumTests 500 prop_sanitizeIdempotent)
   qh01b <- isSuccess <$> quickCheckResult (withNumTests 500 prop_onlySgrSurvives)
   qh01c <- isSuccess <$> quickCheckResult (withNumTests 500 prop_stripAllNoControls)
@@ -2653,6 +2684,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

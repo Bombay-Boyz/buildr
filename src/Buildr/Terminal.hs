@@ -73,13 +73,12 @@ import Buildr.Caps
       formatDiagnosticWithCaps )
 import Buildr.Width
     ( charCellWidth, visibleWidth, truncateToCols, paintFrame )
-import Control.Exception ( IOException, try )
+import Buildr.Exception ( tryIO )
 import Data.Char ( toUpper )
 import System.Console.Terminal.Size ( Window(..) )
 import System.Environment ( getEnvironment )
 import System.IO
     ( Handle,
-      TextEncoding,
       hSetEncoding,
       localeEncoding,
       mkTextEncoding,
@@ -117,7 +116,7 @@ configureLocaleSafeIO = do
   if map toUpper (filter (/= '-') name) `elem` ["UTF8", "UTF16", "UTF32"]
     then pure ()
     else do
-      r <- try (mkTextEncoding (name <> "//TRANSLIT")) :: IO (Either IOException TextEncoding)
+      r <- tryIO (mkTextEncoding (name <> "//TRANSLIT"))
       case r of
         Right enc -> mapM_ (`hSetEncoding` enc) [stdout, stderr]
         Left _    -> pure ()
@@ -127,7 +126,7 @@ configureLocaleSafeIO = do
 tolerantInput :: Handle -> IO ()
 tolerantInput h = do
   let name = takeWhile (/= '/') (show localeEncoding)
-  r <- try (mkTextEncoding (name <> "//ROUNDTRIP")) :: IO (Either IOException TextEncoding)
+  r <- tryIO (mkTextEncoding (name <> "//ROUNDTRIP"))
   either (const (pure ())) (hSetEncoding h) r
 
 -- | Indicates whether buildr is executing on a Windows host.

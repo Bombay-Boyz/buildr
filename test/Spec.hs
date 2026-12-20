@@ -23,6 +23,7 @@ import Buildr.Benchmark
 import Buildr.Cli
 import Buildr.Config
 import Buildr.Core
+import Buildr.Exception (ignoreSync, trySync)
 import Buildr.Graph
 import Buildr.Hinsight
 import Buildr.History
@@ -31,7 +32,7 @@ import Buildr.Plan
 import Buildr.Signal
 import Buildr.Terminal
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, bracket, handle, throwIO, try)
+import Control.Exception (bracket, throwIO)
 import Control.Monad (forM_)
 import System.Timeout (timeout)
 import qualified Data.Aeson as Aeson
@@ -268,7 +269,7 @@ runIpcTests = do
     Left err -> do
       putStrLn ("  Failed to create IPC session dir: " <> show err)
       pure False
-    Right sessDir -> bracket (pure sessDir) (\d -> handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive d)) $ \_ -> do
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
       let sockPath = sessionEndpoint sessDir
       recvVar <- newEmptyMVar :: IO (MVar Event)
 
@@ -460,7 +461,7 @@ runGoldenReplayTests = do
   successLogPath <- requireFixture "fixtures/sample-success.jsonl"
   failureLogPath <- requireFixture "fixtures/sample-failure.jsonl"
   -- Negative check: requireFixture must throw on a missing asset.
-  missingRes <- try (requireFixture "fixtures/__definitely_missing__.jsonl") :: IO (Either SomeException FilePath)
+  missingRes <- trySync (requireFixture "fixtures/__definitely_missing__.jsonl")
   let missingOk = case missingRes of
         Left _  -> True
         Right _ -> False
@@ -846,7 +847,7 @@ runSignalAndCancellationTests = do
 #endif
 
   -- 5. Terminal restoration under thrown exception
-  exRes <- try (withTerminalRestored False (throwIO (userError "simulated abortion failure"))) :: IO (Either SomeException ())
+  exRes <- trySync (withTerminalRestored False (throwIO (userError "simulated abortion failure")))
   let termRestoreOk = case exRes of
         Left _  -> True
         Right _ -> False

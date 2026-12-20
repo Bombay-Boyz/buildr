@@ -62,7 +62,7 @@
       within: [Buildr.Exception]
       message: "Use Buildr.Exception.trySync or tryIO so asynchronous exceptions are never swallowed."
     - name: Control.Exception.catch
-      within: [Buildr.Exception]
+      within: [Buildr.Exception, Buildr.Ipc.spawnWorker]
       message: "Use Buildr.Exception.trySync, tryIO, or ignoreIO so asynchronous exceptions are never swallowed."
     - name: Control.Exception.handle
       within: [Buildr.Exception]

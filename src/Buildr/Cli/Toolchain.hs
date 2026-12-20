@@ -20,7 +20,7 @@ module Buildr.Cli.Toolchain
 
 import Buildr.Cli.Args ( parseJobSlots )
 import Control.Concurrent.Async ( concurrently )
-import Control.Exception ( IOException, try )
+import Buildr.Exception ( tryIO )
 import Data.Text ( Text )
 import System.Directory
     ( canonicalizePath,
@@ -98,11 +98,11 @@ detectHistoryCtx cabalArgs = do
 
 toolVersion :: String -> IO Text
 toolVersion tool = do
-  r <- try (readProcessWithExitCode tool ["--numeric-version"] "")
+  r <- tryIO (readProcessWithExitCode tool ["--numeric-version"] "")
   pure $ case r of
     Right (ExitSuccess, out, _) | (w : _) <- words out -> T.pack w
     Right _ -> "unknown"
-    Left (_ :: IOException) -> "unknown"
+    Left _ -> "unknown"
 
 -- | The optimisation level the user asked for, if any; last flag wins.
 optLevelFromArgs :: [String] -> Text

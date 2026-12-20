@@ -43,10 +43,11 @@ import Buildr.Model
   , UnitStatus (..)
   )
 import Buildr.View (renderSummaryBlock)
+import Buildr.Exception (ignoreIO)
 import qualified Data.Map.Strict as Map
 #if defined(mingw32_HOST_OS)
 import Buildr.Exception (ignoreSync, trySync)
-import Control.Exception (IOException, bracket, bracket_, catch, onException)
+import Control.Exception (bracket, bracket_, onException)
 import Control.Monad (void, when)
 import Data.Bits ((.|.))
 import Data.Word (Word32)
@@ -57,7 +58,7 @@ import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (pokeByteOff, sizeOf)
 #else
 import Control.Concurrent (myThreadId, newMVar, modifyMVar)
-import Control.Exception (IOException, bracket, bracket_, catch, throwTo)
+import Control.Exception (bracket, bracket_, throwTo)
 import Control.Monad (unless, when)
 import GHC.IO.Exception (IOErrorType (..), IOException (..))
 #endif
@@ -102,10 +103,7 @@ isWindowsProcessModel = False
 terminateProcessTree :: ProcessHandle -> IO ()
 terminateProcessTree ph = do
 #if defined(mingw32_HOST_OS)
-  terminateProcess ph `catch` ignoreIo
-  where
-    ignoreIo :: IOException -> IO ()
-    ignoreIo _ = pure ()
+  ignoreIO (terminateProcess ph)
 #else
   forwardAbortSignals ph
 #endif
@@ -124,10 +122,7 @@ sigTERM = 15
 
 -- | On Windows, forwardSignalToProcessGroup terminates the process handle directly.
 forwardSignalToProcessGroup :: Signal -> ProcessHandle -> IO ()
-forwardSignalToProcessGroup _ ph = terminateProcess ph `catch` ignoreIo
-  where
-    ignoreIo :: IOException -> IO ()
-    ignoreIo _ = pure ()
+forwardSignalToProcessGroup _ ph = ignoreIO (terminateProcess ph)
 #else
 -- | Forwards a POSIX signal directly to the child process's process group.
 -- When a process is spawned with 'create_group = True', its process group ID
@@ -136,12 +131,8 @@ forwardSignalToProcessGroup :: Signal -> ProcessHandle -> IO ()
 forwardSignalToProcessGroup sig ph = do
   mPid <- getPid ph
   case mPid of
-    Just pid ->
-      signalProcessGroup sig pid `catch` ignoreIo
-    Nothing -> pure ()
-  where
-    ignoreIo :: IOException -> IO ()
-    ignoreIo _ = pure ()
+    Just pid -> ignoreIO (signalProcessGroup sig pid)
+    Nothing  -> pure ()
 #endif
 
 -- | Forwards both SIGINT and SIGTERM to the process group.
@@ -242,10 +233,8 @@ withProcessGroupSignals ph onAbort action = do
         alreadyAborted <- modifyMVar abortVar (\b -> pure (True, b))
         unless alreadyAborted $ do
           forwardSignalToProcessGroup sig ph
-          onAbort `catch` ignoreIo
+          ignoreIO onAbort
           throwTo mainTid (IOError Nothing Interrupted "signal" "interrupted" Nothing Nothing)
-      ignoreIo :: IOException -> IO ()
-      ignoreIo _ = pure ()
       installSig sig = installHandler sig (Catch (handleSignal sig)) Nothing
       restoreSig sig old = installHandler sig old Nothing
 
@@ -273,11 +262,8 @@ setupTerminal isTty = do
   outTty <- hIsTerminalDevice stdout
   when outTty (putStr "\ESC[?25l" >> hFlush stdout)
   when isTty $ do
-    hSetBuffering stdin NoBuffering `catch` ignoreIo
-    hSetEcho stdin False `catch` ignoreIo
-  where
-    ignoreIo :: IOException -> IO ()
-    ignoreIo _ = pure ()
+    ignoreIO (hSetBuffering stdin NoBuffering)
+    ignoreIO (hSetEcho stdin False)
 
 -- | Guarantees terminal restoration: reveals cursor, restores line buffering, and enables echo.
 restoreTerminal :: Bool -> IO ()
@@ -285,11 +271,8 @@ restoreTerminal isTty = do
   outTty <- hIsTerminalDevice stdout
   when outTty (putStr "\ESC[?25h" >> hFlush stdout)
   when isTty $ do
-    hSetEcho stdin True `catch` ignoreIo
-    hSetBuffering stdin LineBuffering `catch` ignoreIo
-  where
-    ignoreIo :: IOException -> IO ()
-    ignoreIo _ = pure ()
+    ignoreIO (hSetEcho stdin True)
+    ignoreIO (hSetBuffering stdin LineBuffering)
 
 -- | Exception-safe wrapper guaranteeing terminal restoration under all exit paths
 -- including asynchronous exceptions, interrupts, and early exits.

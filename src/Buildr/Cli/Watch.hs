@@ -35,10 +35,10 @@ module Buildr.Cli.Watch
   , runWatchLoop
   ) where
 
+import Buildr.Exception (tryIO)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
-import Control.Exception (IOException, try)
 import Control.Monad (foldM, forever, unless, when)
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
@@ -129,7 +129,7 @@ fingerprintFile fp = attempt (3 :: Int)
   where
     attempt 0 = pure (Left ("file changed repeatedly during snapshot: " <> T.pack fp))
     attempt n = do
-      r <- try $ do
+      r <- tryIO $ do
         sz1 <- getFileSize fp
         mt1 <- getModificationTime fp
         bytes <- BS.readFile fp
@@ -137,7 +137,7 @@ fingerprintFile fp = attempt (3 :: Int)
         mt2 <- getModificationTime fp
         pure (sz1, mt1, bytes, sz2, mt2)
       case r of
-        Left (ex :: IOException)
+        Left ex
           | isDoesNotExistError ex -> pure (Right Nothing)
           | otherwise -> pure (Left ("failed reading " <> T.pack fp <> ": " <> T.pack (show ex)))
         Right (sz1, mt1, bytes, sz2, mt2)
@@ -149,7 +149,7 @@ fingerprintFile fp = attempt (3 :: Int)
 -- Reports 'SnapshotIncomplete' on directory/file errors or mid-read mutations.
 scanSourceSnapshot :: FilePath -> IO SnapshotResult
 scanSourceSnapshot root = do
-  eExists <- try (doesDirectoryExist root) :: IO (Either IOException Bool)
+  eExists <- tryIO (doesDirectoryExist root)
   case eExists of
     Left ex -> pure (SnapshotIncomplete ("failed checking root " <> T.pack root <> ": " <> T.pack (show ex)))
     Right False -> pure (SnapshotComplete Map.empty)
@@ -160,14 +160,14 @@ scanSourceSnapshot root = do
         Right m  -> SnapshotComplete m
   where
     go dir acc = do
-      eEntries <- try (listDirectory dir) :: IO (Either IOException [FilePath])
+      eEntries <- tryIO (listDirectory dir)
       case eEntries of
         Left ex -> pure (Left ("failed listing " <> T.pack dir <> ": " <> T.pack (show ex)))
         Right entries -> foldM (step dir) (Right acc) entries
     step _ (Left err) _ = pure (Left err)
     step dir (Right curAcc) item = do
       let fullPath = dir </> item
-      eIsDir <- try (doesDirectoryExist fullPath) :: IO (Either IOException Bool)
+      eIsDir <- tryIO (doesDirectoryExist fullPath)
       case eIsDir of
         Left ex -> pure (Left ("failed inspecting " <> T.pack fullPath <> ": " <> T.pack (show ex)))
         Right True

@@ -29,7 +29,7 @@ module Buildr.Cli.Build
   , runWatch
   ) where
 
-import Buildr.Exception (ignoreSync, trySync)
+import Buildr.Exception (ignoreSync, tryIO, trySync)
 import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitize, sanitizeLine, unSafeText)
 import Buildr.Caps
     ( formatOsc9Progress,
@@ -154,8 +154,7 @@ import Control.Concurrent
 import Control.Concurrent.Async ( Async, async, cancel, wait )
 import Control.Concurrent.MVar
     ( MVar, modifyMVar, modifyMVar_, newMVar, readMVar )
-import Control.Exception
-    ( IOException, bracket, try, catch )
+import Control.Exception ( bracket )
 import Control.Monad ( when, forM_, filterM, foldM, unless )
 import Data.IORef ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Data.Int ( Int64 )
@@ -483,13 +482,13 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
 
                             finalizeAndReport :: Maybe (Async ()) -> Async () -> Async () -> ProcessHandle -> IO BuildRunResult
                             finalizeAndReport loader errWorker cabalWorker ph = do
-                              eWait <- try (withProcessGroupSignals ph onAbort (waitForProcess ph))
+                              eWait <- tryIO (withProcessGroupSignals ph onAbort (waitForProcess ph))
                               (code, wasCancelled) <- case eWait of
                                 Right ec -> do
                                   writeIORef childDoneRef True
                                   c <- readIORef cancelledRef
                                   pure (ec, c)
-                                Left (_ :: IOException) -> do
+                                Left _ -> do
                                   -- Signal handler already forwarded the signal once (audit F-06).
                                   _ <- timeout 2_000_000 (waitForProcess ph)
                                   writeIORef childDoneRef True
@@ -644,13 +643,13 @@ planIsFresh :: FilePath -> IO Bool
 planIsFresh planPath = do
   exists <- doesFileExist planPath
   if not exists then pure False else do
-    ePlanT <- try (getModificationTime planPath) :: IO (Either IOException UTCTime)
+    ePlanT <- tryIO (getModificationTime planPath)
     case ePlanT of
       Left _ -> pure False
       Right planT -> do
         pkgDirs <- Map.elems <$> loadLocalPackageDirs planPath
         files <- collectPlanFiles ("." : pkgDirs)
-        eTimes <- mapM (\f -> try (getModificationTime f) :: IO (Either IOException UTCTime)) files
+        eTimes <- mapM (tryIO . getModificationTime) files
         pure (all (\case Right t -> t < planT; Left _ -> False) eTimes)
   where
     ignoredDirs = [".git", "dist-newstyle", ".stack-work", "_build", ".bgo", "tmp"]
@@ -659,13 +658,13 @@ planIsFresh planPath = do
     collectPlanFiles roots = go Set.empty roots []
     go _ [] acc = pure acc
     go visited (d:ds) acc = do
-      eCanon <- try (canonicalizePath d) :: IO (Either IOException FilePath)
+      eCanon <- tryIO (canonicalizePath d)
       case eCanon of
         Left _ -> go visited ds acc
         Right cd
           | Set.member cd visited -> go visited ds acc
           | otherwise -> do
-              eEntries <- try (listDirectory d) :: IO (Either IOException [FilePath])
+              eEntries <- tryIO (listDirectory d)
               case eEntries of
                 Left _ -> go (Set.insert cd visited) ds acc
                 Right entries -> do
@@ -748,7 +747,7 @@ deferredPlanLoader before open = go (0 :: Int)
 planModTime :: FilePath -> IO (Maybe UTCTime)
 planModTime p = do
   e <- doesFileExist p
-  if e then either (\(_ :: IOException) -> Nothing) Just <$> try (getModificationTime p) else pure Nothing
+  if e then either (const Nothing) Just <$> tryIO (getModificationTime p) else pure Nothing
 
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()
@@ -830,11 +829,12 @@ discoverLocalUnitGraphs units = do
     -- that cannot be read, fall back to conventional directory names.
     discoverForUnit pkgDirs u = do
       let pkgDir = Map.findWithDefault "." (unUnitId (puId u)) pkgDirs
+      let orElse act def = either (const def) id <$> tryIO act
       cabalFiles <- (filter ((== ".cabal") . takeExtension) <$> listDirectory pkgDir)
-                      `catch` \(_ :: IOException) -> pure []
+                      `orElse` []
       fromCabal <- case cabalFiles of
         [cf] -> do
-          txt <- readUtf8File (pkgDir </> cf) `catch` \(_ :: IOException) -> pure ""
+          txt <- readUtf8File (pkgDir </> cf) `orElse` ""
           pure (parseHsSourceDirs (puComponent u) txt)
         _ -> pure Nothing
       let guessed = case puComponent u of
