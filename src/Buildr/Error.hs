@@ -18,11 +18,13 @@ module Buildr.Error
   , PlanError (..)
   , IpcError (..)
   , ConfigError (..)
+  , PersistError (..)
     -- * Error Formatting
   , describeError
   , describePlanError
   , describeIpcError
   , describeConfigError
+  , describePersistError
   ) where
 
 import Data.Text (Text)
@@ -60,10 +62,19 @@ data ConfigError
   -- ^ Raised when @--record@ and @--json@ point to the same output sink.
   deriving (Eq, Show)
 
+-- | Closed sum of persistent cache/summary storage and advisory-lock errors.
+data PersistError
+  = PersistLockTimeout !FilePath !Int
+  -- ^ Raised when acquiring an advisory file lock exceeds the budget (microseconds).
+  | PersistIoFailure !FilePath !Text
+  -- ^ Raised when reading, writing, or locking a persistent file fails.
+  deriving (Eq, Show)
+
 -- | The canonical top-level error type partitioning failures by pipeline stage.
 data BuildrError
   = BuildrIpcError !IpcError
   | BuildrConfigError !ConfigError
+  | BuildrPersistError !PersistError
   deriving (Eq, Show)
 
 -- | Renders a human-readable, descriptive explanation of any 'PlanError'.
@@ -99,9 +110,19 @@ describeConfigError = \case
     "Duplicate trace sink: --record (" <> T.pack pathA
       <> ") and --json (" <> T.pack pathB <> ") resolve to the same path."
 
+-- | Renders a human-readable, descriptive explanation of any 'PersistError'.
+describePersistError :: PersistError -> Text
+describePersistError = \case
+  PersistLockTimeout path budgetUs ->
+    "Timed out after " <> T.pack (show (budgetUs `div` 1000))
+      <> " ms waiting for file lock: " <> T.pack path
+  PersistIoFailure path reason ->
+    "Persistence failure at " <> T.pack path <> ": " <> reason
+
 -- | The top-level error describer dispatching to stage-specific describers.
 -- Guarantees complete, informative error output without stringly typing.
 describeError :: BuildrError -> Text
 describeError = \case
-  BuildrIpcError e    -> describeIpcError e
-  BuildrConfigError e -> describeConfigError e
+  BuildrIpcError e     -> describeIpcError e
+  BuildrConfigError e  -> describeConfigError e
+  BuildrPersistError e -> describePersistError e

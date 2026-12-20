@@ -42,8 +42,10 @@ import Buildr.Event
   , SourceSpan (..)
   , UnitId (..)
   )
+import Buildr.Error (describePersistError)
 import Buildr.Exception (renderException, trySync)
-import Buildr.Utf8 (LockResult (..), defaultLockBudgetUs, withFileLockTimeout, writeFileAtomic)
+import Buildr.Lock (defaultLockBudgetUs, withFileLockOrError)
+import Buildr.Utf8 (writeFileAtomic)
 import Buildr.Model
 import Data.Aeson (FromJSON, ToJSON, eitherDecodeStrict, encode)
 import qualified Data.ByteString as BS
@@ -233,12 +235,10 @@ loadPreviousSummary path project = Map.lookup project <$> loadAll path
 -- concurrent builds never lose each other's summaries (audit F-21).
 savePreviousSummary :: FilePath -> BuildSummary -> IO ()
 savePreviousSummary path s = do
-  r <- trySync $ withFileLockTimeout defaultLockBudgetUs path $ do
+  r <- withFileLockOrError defaultLockBudgetUs path $ do
     allS <- loadAll path
     writeFileAtomic path (encode (Map.insert (bsProject s) s allS))
   case r of
-    Left ex ->
-      hPutStrLn stderr ("buildr: failed to save build summary " <> path <> ": " <> T.unpack (renderException ex))
-    Right (LockTimeout lp) ->
-      hPutStrLn stderr ("buildr: timed out waiting for lock: " <> lp)
-    Right (Acquired ()) -> pure ()
+    Left err ->
+      hPutStrLn stderr ("buildr: " <> T.unpack (describePersistError err))
+    Right () -> pure ()

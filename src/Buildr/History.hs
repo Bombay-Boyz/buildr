@@ -38,12 +38,13 @@ module Buildr.History
   , saveHistoryCache
   , updateHistoryCache
   , mergeHistoryCaches
-  , withFileLock
   , writeFileAtomic
   ) where
 
+import Buildr.Error (describePersistError)
 import Buildr.Exception (renderException, trySync)
-import Buildr.Utf8 (LockResult (..), defaultLockBudgetUs, withFileLock, withFileLockTimeout, writeFileAtomic)
+import Buildr.Lock (defaultLockBudgetUs, withFileLockOrError)
+import Buildr.Utf8 (writeFileAtomic)
 import qualified Data.List.NonEmpty as NE
 import Data.Aeson (FromJSON (..), ToJSON (..), ToJSONKey, FromJSONKey, (.:), (.=), eitherDecodeStrict, encode, object, withObject)
 import qualified Data.ByteString as BS
@@ -285,21 +286,19 @@ loadHistoryCache path = do
 -- | Persists the history cache atomically under a cross-process lock (audit F-21).
 saveHistoryCache :: FilePath -> HistoryCache -> IO (Either Text ())
 saveHistoryCache path cache = do
-  res <- trySync $ withFileLockTimeout defaultLockBudgetUs path (writeFileAtomic path (encode cache))
-  case res of
-    Left ex                -> pure (Left (renderException ex))
-    Right (LockTimeout lp) -> pure (Left ("timed out waiting for lock: " <> T.pack lp))
-    Right (Acquired ())    -> pure (Right ())
+  res <- withFileLockOrError defaultLockBudgetUs path (writeFileAtomic path (encode cache))
+  pure $ case res of
+    Left err -> Left (describePersistError err)
+    Right () -> Right ()
 
 -- | Atomically reads the latest history cache from disk, applies @transform@,
 -- and writes the result back under a cross-process lock so concurrent builds
 -- never clobber each other's timings (audit F-21).
 updateHistoryCache :: FilePath -> (HistoryCache -> HistoryCache) -> IO (Either Text ())
 updateHistoryCache path transform = do
-  res <- trySync $ withFileLockTimeout defaultLockBudgetUs path $ do
+  res <- withFileLockOrError defaultLockBudgetUs path $ do
     existing <- loadHistoryCache path
     writeFileAtomic path (encode (transform existing))
-  case res of
-    Left ex                -> pure (Left (renderException ex))
-    Right (LockTimeout lp) -> pure (Left ("timed out waiting for lock: " <> T.pack lp))
-    Right (Acquired ())    -> pure (Right ())
+  pure $ case res of
+    Left err -> Left (describePersistError err)
+    Right () -> Right ()

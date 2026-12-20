@@ -2,7 +2,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 -- |
 -- Module      : Buildr.Utf8
--- Description : Locale-independent text file IO, OS advisory file locking, and durable atomic writes.
+-- Description : Locale-independent text file IO and durable atomic writes.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -15,12 +15,6 @@
 --     replacement is preferable to aborting.
 --   * 'readUtf8Strict' rejects invalid UTF-8 bytes with their error message;
 --     callers that rewrite user source files MUST use 'readUtf8Strict'.
---   * 'withFileLockTimeout' uses OS advisory locking (@flock@ on POSIX,
---     @LockFileEx@ on Windows) via @filelock@, so the kernel releases the lock
---     automatically on process death (no stale-lock window or reclaim race).
---     The lock file is intentionally never unlinked on release (unlinking
---     breaks mutual exclusion on POSIX). Advisory locks assume a local
---     filesystem.
 --   * 'writeFileAtomic' preserves file permissions (POSIX), flushes and
 --     @fsync@s the temporary file before atomic rename, and @fsync@s the
 --     parent directory afterwards (POSIX).
@@ -28,15 +22,10 @@ module Buildr.Utf8
   ( readUtf8File
   , readUtf8Strict
   , writeUtf8File
-  , LockResult (..)
-  , defaultLockBudgetUs
-  , withFileLockTimeout
-  , withFileLock
   , writeFileAtomic
   ) where
 
 import Buildr.Exception (ignoreIO, tryIO)
-import Control.Concurrent (threadDelay)
 import Control.Exception (bracket, onException)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
@@ -49,7 +38,6 @@ import System.Directory
   , removeFile
   , renameFile
   )
-import qualified System.FileLock as FL
 import System.FilePath (takeDirectory, takeFileName)
 import System.IO (hClose, hFlush, openBinaryTempFile)
 #if !defined(mingw32_HOST_OS)
@@ -85,45 +73,6 @@ readUtf8Strict p = do
 -- | Writes UTF-8 encoded text to a file.
 writeUtf8File :: FilePath -> Text -> IO ()
 writeUtf8File p = BS.writeFile p . TE.encodeUtf8
-
--- | Outcome of attempting to acquire an exclusive OS advisory file lock.
-data LockResult a
-  = Acquired !a
-  | LockTimeout !FilePath
-  deriving stock (Eq, Show, Functor)
-
--- | Default budget (5 seconds) when waiting for a contended cache/summary lock.
-defaultLockBudgetUs :: Int
-defaultLockBudgetUs = 5_000_000
-
--- | Runs @action@ while holding an exclusive OS advisory lock on
--- @targetPath <> ".lock"@, polling with capped exponential backoff up to
--- @budgetUs@ microseconds.
-withFileLockTimeout :: Int -> FilePath -> IO a -> IO (LockResult a)
-withFileLockTimeout budgetUs targetPath action = do
-  createDirectoryIfMissing True (takeDirectory targetPath)
-  go budgetUs 1_000
-  where
-    lockPath = targetPath <> ".lock"
-    go left backoff = do
-      r <- FL.withTryFileLock lockPath FL.Exclusive (const action)
-      case r of
-        Just a -> pure (Acquired a)
-        Nothing
-          | left <= 0 -> pure (LockTimeout lockPath)
-          | otherwise -> do
-              let waitUs = min left backoff
-              threadDelay waitUs
-              go (left - waitUs) (min 50_000 (backoff * 2))
-
--- | Convenience wrapper throwing an 'IOException' if the lock times out after
--- 'defaultLockBudgetUs'.
-withFileLock :: FilePath -> IO a -> IO a
-withFileLock targetPath action = do
-  res <- withFileLockTimeout defaultLockBudgetUs targetPath action
-  case res of
-    Acquired a       -> pure a
-    LockTimeout path -> ioError (userError ("timed out waiting for file lock: " <> path))
 
 -- | Writes bytes via a unique same-directory temporary file, flushes and
 -- @fsync@s it (POSIX), preserves the destination file's mode (POSIX), renames

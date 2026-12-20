@@ -98,6 +98,7 @@ library
         Buildr.Hinsight
         Buildr.History
         Buildr.Ipc
+        Buildr.Lock
         Buildr.Model
         Buildr.Plan
         Buildr.Replay

@@ -18,6 +18,7 @@ import Buildr.Graph
 import Buildr.Hinsight
 import Buildr.History
 import Buildr.Ipc
+import Buildr.Lock ( LockResult (..), withFileLockOrError, withFileLockTimeout )
 import Buildr.Plan
 import Buildr.Replay
 import Buildr.Signal
@@ -49,7 +50,7 @@ import Buildr.Cli.Watch
 import Control.Concurrent ( forkIO, threadDelay )
 import Control.Concurrent.MVar ( newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar )
 import Control.Exception ( bracket, evaluate, throwIO )
-import Control.Monad ( forM, forM_, replicateM, unless, when )
+import Control.Monad ( filterM, forM, forM_, replicateM, unless, when )
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
 import qualified Data.Aeson as Aeson
@@ -67,6 +68,7 @@ import qualified Data.Set as Set
 import GHC.Stats ( getRTSStats, getRTSStatsEnabled, max_live_bytes )
 import System.Directory
     ( createDirectoryIfMissing,
+      doesDirectoryExist,
       doesFileExist,
       findExecutable,
       getModificationTime,
@@ -81,6 +83,11 @@ import System.FilePath ( takeDirectory, (</>) )
 import System.IO ( IOMode (..), hClose, hFlush, openFile, stderr, stdout )
 import System.Mem ( performMajorGC )
 import System.Process ( CreateProcess (..), proc, readCreateProcessWithExitCode )
+#if !defined(mingw32_HOST_OS)
+import System.IO ( hGetLine )
+import System.Posix.Signals ( sigKILL, signalProcess )
+import System.Process ( StdStream (..), createProcess, getPid, waitForProcess )
+#endif
 import System.Timeout ( timeout )
 import Test.QuickCheck
 
@@ -1524,14 +1531,62 @@ runAtomicPersistenceTests = do
     (emptyC, mWarn) <- loadHistoryCacheReport corruptPath
     let okCorrupt = Map.null (hcEntries emptyC) && isJust mWarn
 
-    -- 5. No leftover temp files (advisory .lock files are intentionally kept on POSIX)
+    -- 5. No leftover temp files and no .lock directories (advisory .lock files are regular files kept on POSIX)
     entries <- listDirectory d
     let okClean = not (any (\f -> ".tmp" `T.isInfixOf` T.pack f) entries)
+    lockDirs <- filterM (\f -> if ".lock" `T.isSuffixOf` T.pack f then doesDirectoryExist (d </> f) else pure False) entries
+    let okNoLockDirs = null lockDirs
 
-    let ok = okHist && okSums && okCap && okCorrupt && okClean
+    -- 6. H-02: withFileLockOrError uncontended succeeds; cross-process flock
+    --    contention returns LockTimeout/PersistLockTimeout at budget 0; SIGKILL
+    --    of the holding process releases the lock immediately (no stale window).
+    let lockTarget = d </> "h02-target.json"
+    eUncontended <- withFileLockOrError 100_000 lockTarget (pure (7 :: Int))
+    let okUncontended = eUncontended == Right 7
+#if !defined(mingw32_HOST_OS)
+    mPy <- findExecutable "python3"
+    (okTimeout0, okSigkill, okMultiProc) <- case mPy of
+      Nothing -> pure (True, True, True)
+      Just py -> do
+        let lockFile = lockTarget <> ".lock"
+            holdScript = "import fcntl, sys; f=open(sys.argv[1],'a+'); fcntl.flock(f, fcntl.LOCK_EX); print('LOCKED', flush=True); sys.stdin.read()"
+        (_, Just hOut, _, ph) <- createProcess (proc py ["-c", holdScript, lockFile])
+          { std_in = CreatePipe, std_out = CreatePipe }
+        ready <- hGetLine hOut
+        r0 <- withFileLockTimeout 0 lockTarget (pure ())
+        e0 <- withFileLockOrError 0 lockTarget (pure ())
+        let t0Ok = ready == "LOCKED"
+                && r0 == LockTimeout lockFile
+                && e0 == Left (PersistLockTimeout lockFile 0)
+        -- SIGKILL holder while it holds the exclusive flock
+        mPid <- getPid ph
+        mapM_ (signalProcess sigKILL) mPid
+        _ <- waitForProcess ph
+        rAfter <- withFileLockTimeout 1_000_000 lockTarget (pure (42 :: Int))
+        let skOk = rAfter == Acquired 42
+        -- 24 concurrent OS processes doing locked read-modify-write on a counter
+        let ctrPath = d </> "counter.txt"
+            ctrLock = ctrPath <> ".lock"
+            incScript = "import fcntl, os, sys\np, lp = sys.argv[1], sys.argv[2]\nwith open(lp, 'a+') as lf:\n  fcntl.flock(lf, fcntl.LOCK_EX)\n  n = int(open(p).read()) if os.path.exists(p) else 0\n  with open(p, 'w') as f: f.write(str(n+1))\n"
+        procs <- forM [1 :: Int .. 24] $ \_ -> do
+          (_, _, _, cph) <- createProcess (proc py ["-c", incScript, ctrPath, ctrLock])
+          pure cph
+        codes <- mapM waitForProcess procs
+        finalTxt <- TIO.readFile ctrPath
+        let mpOk = all (== ExitSuccess) codes && T.strip finalTxt == "24"
+        pure (t0Ok, skOk, mpOk)
+#else
+    let (okTimeout0, okSigkill, okMultiProc) = (True, True, True)
+#endif
+
+    let ok = okHist && okSums && okCap && okCorrupt && okClean && okNoLockDirs
+          && okUncontended && okTimeout0 && okSigkill && okMultiProc
     unless ok $
-      putStrLn ("  F-21 failed: hist=" <> show okHist <> " sums=" <> show okSums
-                <> " cap=" <> show okCap <> " corrupt=" <> show okCorrupt <> " clean=" <> show okClean)
+      putStrLn ("  F-21/H-02 failed: hist=" <> show okHist <> " sums=" <> show okSums
+                <> " cap=" <> show okCap <> " corrupt=" <> show okCorrupt <> " clean=" <> show okClean
+                <> " noLockDirs=" <> show okNoLockDirs <> " uncontended=" <> show okUncontended
+                <> " timeout0=" <> show okTimeout0 <> " sigkill=" <> show okSigkill
+                <> " multiProc=" <> show okMultiProc)
     pure ok
 
 -- | F-06: Single-layer cancellation model settlement, invariants, summary
