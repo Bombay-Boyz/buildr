@@ -62,7 +62,7 @@ import Control.Concurrent.Async
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception
   ( SomeAsyncException, SomeException, bracket, catch, finally, fromException, handle, mask_, onException, throwIO, try )
-import Control.Monad (filterM, forM_, forever, unless, void, when)
+import Control.Monad (filterM, forM_, unless, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
@@ -91,9 +91,16 @@ import Data.List (isPrefixOf)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
 #if defined(mingw32_HOST_OS)
+import Control.Concurrent (threadDelay)
 import Control.Exception (bracketOnError)
 import Data.Bits ((.|.))
+import Data.IORef (writeIORef)
+import Data.List (isInfixOf)
+import Data.Word (Word32)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Storable (peek, poke)
 import System.IO (hClose, hFlush)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
@@ -156,7 +163,8 @@ defaultIpcDrainTimeoutUs = 2_000_000
 
 -- | Opaque handle managing the lifecycle of an active IPC server listener.
 data IpcServerHandle = IpcServerHandle
-  { ishClose      :: !(IO ())          -- ^ closes the listener (transport-specific)
+  { ishWake       :: !(IO ())          -- ^ wakes the accept loop before cancel (Windows Named Pipes)
+  , ishClose      :: !(IO ())          -- ^ closes the listener (transport-specific)
   , ishDrainOne   :: !(Int -> IO (Maybe Conn)) -- ^ accepts a queued connection if ready within timeout (us)
   , ishSpawn      :: !(Conn -> IO ())  -- ^ registers and starts a worker for an accepted connection
   , ishAccept     :: !(Async ())
@@ -296,29 +304,73 @@ sessionEndpoint sessDir =
 foreign import ccall interruptible "windows.h ConnectNamedPipe"
   c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
 
+foreign import ccall "windows.h PeekNamedPipe"
+  c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr Word32 -> Ptr Word32 -> Ptr Word32 -> IO CInt
+
+-- | Non-blocking-poll receive for Windows Named Pipes: GHC's synchronous
+-- 'BS.hGetSome' on a pipe handle cannot be interrupted by 'cancel' when a
+-- client stays open without writing, which deadlocks 'stopIpcServerWithTimeout'.
+-- Polling 'PeekNamedPipe' before reading ensures 'threadDelay' stays
+-- interruptible and returns 'BS.empty' on broken-pipe EOF.
+recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
+recvPipe handle_ readAvail = alloca $ \availPtr -> go availPtr
+  where
+    go availPtr = do
+      poke availPtr 0
+      ok <- c_PeekNamedPipe handle_ nullPtr 0 nullPtr availPtr nullPtr
+      if ok == 0
+        then pure BS.empty
+        else do
+          avail <- peek availPtr
+          if avail > 0
+            then readAvail
+            else threadDelay 1000 >> go availPtr
+
 -- | Listener for a Named Pipe: pre-creates the first pipe instance so the
--- endpoint exists as soon as 'startIpcServer' returns, and creates the next
--- instance before blocking on 'ConnectNamedPipe'. Inbound only, local only.
-listenEndpoint :: FilePath -> IO (IO (), IO Conn, Int -> IO (Maybe Conn), IO ())
+-- endpoint exists as soon as 'startIpcServer' returns, creates the next
+-- instance before blocking on 'ConnectNamedPipe', and wakes cleanly via
+-- 'wakeL' on shutdown so 'cancel' never hangs inside 'ConnectNamedPipe'.
+listenEndpoint :: FilePath -> IO (IO (), IO (Maybe Conn), Int -> IO (Maybe Conn), IO (), IO ())
 listenEndpoint name = do
+  stoppingRef <- newIORef False
   firstH <- newInstance
   pendingRef <- newIORef (Just firstH)
   let acceptOne = do
-        mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
-        h <- maybe newInstance pure mPending
-        nextE <- trySync newInstance
-        case nextE of
-          Right nextH -> atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
-          Left _      -> pure ()
-        bracketOnError (pure h) closeHandle $ \handle_ -> do
-          ok <- c_ConnectNamedPipe handle_ nullPtr
-          unless ok $ do
-            e <- getLastError
-            unless (e == 535) (ioError (userError ("ConnectNamedPipe failed: " <> show e)))
-              -- 535 = ERROR_PIPE_CONNECTED: the client connected before we waited
-          hdl <- hANDLEToHandle handle_
-          pure (Conn (BS.hGetSome hdl 4096) (hClose hdl))
-  pure (pure (), acceptOne, const (pure Nothing), closePending pendingRef)
+        stopping0 <- readIORef stoppingRef
+        if stopping0
+          then pure Nothing
+          else do
+            mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
+            h <- maybe newInstance pure mPending
+            stopping1 <- readIORef stoppingRef
+            if stopping1
+              then handle (\(_ :: SomeException) -> pure ()) (closeHandle h) >> pure Nothing
+              else do
+                nextE <- trySync newInstance
+                case nextE of
+                  Right nextH -> do
+                    stNow <- readIORef stoppingRef
+                    if stNow
+                      then handle (\(_ :: SomeException) -> pure ()) (closeHandle nextH)
+                      else atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
+                  Left _ -> pure ()
+                bracketOnError (pure h) closeHandle $ \handle_ -> do
+                  ok <- c_ConnectNamedPipe handle_ nullPtr
+                  unless ok $ do
+                    e <- getLastError
+                    unless (e == 535) (ioError (userError ("ConnectNamedPipe failed: " <> show e)))
+                      -- 535 = ERROR_PIPE_CONNECTED: the client connected before we waited
+                  stopping2 <- readIORef stoppingRef
+                  if stopping2
+                    then handle (\(_ :: SomeException) -> pure ()) (closeHandle handle_) >> pure Nothing
+                    else do
+                      hdl <- hANDLEToHandle handle_
+                      pure (Just (Conn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl)))
+      wakeL = do
+        writeIORef stoppingRef True
+        void $ timeout 500_000 $
+          handle (\(_ :: SomeException) -> pure ()) (openConnOnce name >>= snd)
+  pure (pure (), acceptOne, const (pure Nothing), closePending pendingRef, wakeL)
   where
     newInstance =
       createNamedPipe name pIPE_ACCESS_INBOUND
@@ -330,13 +382,25 @@ listenEndpoint name = do
         Just h  -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h)
         Nothing -> pure ()
 
-openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
-openConn name = do
+openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
+openConnOnce name = do
   h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING 0 Nothing
   hdl <- hANDLEToHandle h
   pure (\bs -> BS.hPut hdl bs >> hFlush hdl, hClose hdl)
+
+openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
+openConn name = retryBusy (100 :: Int)
+  where
+    retryBusy n = do
+      eConn <- try (openConnOnce name)
+      case eConn of
+        Right c -> pure c
+        Left (ex :: SomeException)
+          | n > 0 && ("busy" `isInfixOf` show ex || "231" `isInfixOf` show ex) ->
+              threadDelay 2000 >> retryBusy (n - 1)
+          | otherwise -> throwIO ex
 #else
-listenEndpoint :: FilePath -> IO (IO (), IO Conn, Int -> IO (Maybe Conn), IO ())
+listenEndpoint :: FilePath -> IO (IO (), IO (Maybe Conn), Int -> IO (Maybe Conn), IO (), IO ())
 listenEndpoint path = do
   _ <- handle (\(_ :: SomeException) -> pure ()) (removeFile path)
   sock <- socket AF_UNIX Stream defaultProtocol
@@ -359,7 +423,7 @@ listenEndpoint path = do
       closeL = do
         _ <- handle (\(_ :: SomeException) -> pure ()) (close sock)
         handle (\(_ :: SomeException) -> pure ()) (removeFile path)
-  pure (waitReady, acceptOne, drainOne, closeL)
+  pure (waitReady, Just <$> acceptOne, drainOne, closeL, pure ())
 
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConn path = do
@@ -373,7 +437,7 @@ openConn path = do
 startIpcServer :: FilePath -> (Event -> IO ()) -> IO (Either IpcError IpcServerHandle)
 startIpcServer path onEvent = do
   res <- try $ do
-    (waitReady, acceptOne, drainOne, closeL) <- listenEndpoint path
+    (waitReady, acceptOne, drainOne, closeL, wakeL) <- listenEndpoint path
     stats <- newIORef (IpcStats 0 0 0 0)
     workers <- newMVar Map.empty
     nextId <- newIORef 0
@@ -381,7 +445,7 @@ startIpcServer path onEvent = do
     stopRep <- newMVar Nothing
     let spawn = spawnWorker workers nextId failures stats onEvent
     thread <- async (acceptLoop waitReady acceptOne spawn)
-    pure (IpcServerHandle closeL drainOne spawn thread workers failures stats stopRep)
+    pure (IpcServerHandle wakeL closeL drainOne spawn thread workers failures stats stopRep)
   case res of
     Left (ex :: SomeException) ->
       pure (Left (IpcSocketCreationFailed path (T.pack (show ex))))
@@ -422,12 +486,17 @@ spawnWorker workers nextId failures stats onEvent c = do
       handle (\(_ :: SomeException) -> pure ()) (connClose conn)
       modifyMVar_ workers (pure . Map.delete wid)
 
-acceptLoop :: IO () -> IO Conn -> (Conn -> IO ()) -> IO ()
-acceptLoop waitReady acceptOne spawn = forever $ do
-  waitReady
-  mask_ $ do
-    c <- acceptOne
-    spawn c
+acceptLoop :: IO () -> IO (Maybe Conn) -> (Conn -> IO ()) -> IO ()
+acceptLoop waitReady acceptOne spawn = loop
+  where
+    loop = do
+      waitReady
+      keepGoing <- mask_ $ do
+        mConn <- acceptOne
+        case mConn of
+          Nothing -> pure False
+          Just c  -> spawn c >> pure True
+      when keepGoing loop
 
 -- | Runs an IO action and catches only synchronous exceptions, re-throwing any
 -- asynchronous exception (such as 'AsyncCancelled') immediately.
@@ -470,7 +539,9 @@ stopIpcServerWithTimeout :: Int -> IpcServerHandle -> IO IpcStopReport
 stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case
   Just cached -> pure (Just cached, cached)
   Nothing -> do
-    -- Stop accepting new connections first; wait for any in-flight spawn to finish.
+    -- Stop accepting new connections first; wake any blocking accept on Windows
+    -- before cancelling, then wait for any in-flight spawn to finish.
+    ishWake h
     cancel (ishAccept h)
     -- Drain connections already queued in the kernel listen backlog before closing
     -- the listener, so fast short-lived wrappers never lose events on shutdown.
