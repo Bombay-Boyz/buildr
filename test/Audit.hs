@@ -914,6 +914,7 @@ runArchitectureTest = do
         , ("Buildr.Signal", 4), ("Buildr.Terminal", 4), ("Buildr.Benchmark", 4)
         , ("Buildr.Cli.Args", 5), ("Buildr.Cli.Watch", 5), ("Buildr.Cli.Toolchain", 5)
         , ("Buildr.Cli.Tui", 5), ("Buildr.Cli.Replay", 5), ("Buildr.Cli.Build", 5)
+        , ("Buildr.Cli.Build.Plan", 5), ("Buildr.Cli.Build.Stream", 5), ("Buildr.Cli.Build.Finalize", 5)
         , ("Buildr.Cli", 5)
         ]
       allLayeredMods =
@@ -924,7 +925,8 @@ runArchitectureTest = do
         , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
         , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
         , "Ipc", "Plan", "Signal", "Terminal", "Benchmark"
-        , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay", "Cli/Build", "Cli"
+        , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay"
+        , "Cli/Build/Plan", "Cli/Build/Stream", "Cli/Build/Finalize", "Cli/Build", "Cli"
         ]
       importedMod ws = case filter (/= "qualified") (drop 1 ws) of
         (x : _) -> x

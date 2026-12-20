@@ -83,6 +83,9 @@ library
         Buildr.Cli
         Buildr.Cli.Args
         Buildr.Cli.Build
+        Buildr.Cli.Build.Finalize
+        Buildr.Cli.Build.Plan
+        Buildr.Cli.Build.Stream
         Buildr.Cli.Replay
         Buildr.Cli.Toolchain
         Buildr.Cli.Tui
