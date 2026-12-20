@@ -1,0 +1,1240 @@
+-- |
+-- Module      : Audit.Core
+-- Description : Audit regression tests (Audit.Core).
+module Audit.Core
+  ( asciiCaps
+  , stripAnsi
+  , runFrameStabilityTest
+  , runOldPainterScrollsTest
+  , runUnicodeWidthTests
+  , prop_truncateRespectsCells
+  , runWideBoundaryTest
+  , runIdentityTests
+  , prop_lifecycleConsistent
+  , runStrictFoldResidencyTest
+  , runIpcFramingTests
+  , runGhcStdoutTests
+  , runFailedModuleTests
+  , prop_replayStepMatchesFold
+  , prop_replayStepBackInverts
+  , prop_replayTimingMonotonic
+  , prop_replayPausedHolds
+  , runReplayUnitTests
+  , runCompareTests
+  , prop_criticalPathMatchesBruteForceOnDags
+  , prop_criticalPathIsRealChain
+  , runCriticalPathScaleTest
+  , prop_frameHeightBoundedByDimensions
+  , runLiveViewTests
+  , runProtocolConformanceTests
+  , runSmallDefectTests
+  , runSpecExamplesTest
+  , runEstimateTests
+  , runDigestTests
+  , runConcurrentClientsTest
+  , runNoLocationTest
+  , runMultiPackageTests
+  , runArchitectureTest
+  , prop_asciiGlyphSetRendersOnlyAscii
+  , prop_unicodeGlyphSetUnchanged
+  , runAsciiUnitTests
+  , runNoOpTests
+  , prop_everyDisplayedNumberTracesToEvents
+  , runNullDataTest
+  , runFpsCapTests
+  , prop_estimateCpuMatchesTargetFps
+  , runTimingLineTests
+  , prop_parseTimingLineNoFloor
+  , prop_parseTimingLineRejectsNegative
+  ) where
+
+import Buildr.Benchmark
+import Buildr.Cli
+import Buildr.Compare
+import Buildr.Core
+import Buildr.Estimate
+import Buildr.History
+import Buildr.Ipc
+import Buildr.Plan
+import Buildr.Replay
+import Buildr.Terminal
+import Control.Concurrent.MVar ( newEmptyMVar, putMVar, takeMVar )
+import Control.Exception ( evaluate )
+import Control.Monad ( forM, forM_, unless, when )
+import qualified Data.ByteString.Char8 as BSC8
+import Data.IORef
+import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
+import qualified Data.Text.Encoding as TE
+import qualified Data.Text.IO as TIO
+import Data.Maybe ( isJust, mapMaybe )
+import Data.Int ( Int64 )
+import qualified Data.Map.Strict as Map
+import Data.Text ( Text )
+import qualified Data.Text as T
+import GHC.Clock ( getMonotonicTimeNSec )
+import qualified Data.Set as Set
+import GHC.Stats ( getRTSStats, getRTSStatsEnabled, max_live_bytes )
+import System.Mem ( performMajorGC )
+import System.Timeout ( timeout )
+import Test.QuickCheck
+import TestPaths (requireFixture)
+
+-- Minimal VT screen emulator (R-01)
+--
+-- Models exactly the subset buildr emits for live frames: printable cells
+-- (using 'charCellWidth'), CR, LF with scrolling, CSI n A, CSI K, CSI J,
+-- SGR and private modes (ignored), OSC (ignored), and xterm-style autowrap.
+-- Counts lines scrolled off the top, i.e. scrollback growth.
+
+data Screen = Screen
+  { scRows     :: !Int
+  , scCols     :: !Int
+  , scLines    :: ![[Char]]   -- ^ each row as a list of cells (' ' = blank, '\0' = wide continuation)
+  , scRow      :: !Int
+  , scCol      :: !Int
+  , scScrolled :: !Int
+  }
+
+blankRow :: Int -> [Char]
+blankRow c = replicate c ' '
+
+newScreen :: Int -> Int -> Int -> Screen
+newScreen rows cols startRow = Screen rows cols (replicate rows (blankRow cols)) startRow 0 0
+
+setRow :: Int -> [Char] -> [[Char]] -> [[Char]]
+setRow i r ls = take i ls ++ [r] ++ drop (i + 1) ls
+
+feed :: Screen -> String -> Screen
+feed sc [] = sc
+feed sc ('\ESC':'[':cs) =
+  let (params, rest) = span (\c -> not (c >= '@' && c <= '~')) cs
+  in case rest of
+       (final:rest') -> feed (csi sc params final) rest'
+       []            -> sc
+feed sc ('\ESC':']':cs) = feed sc (dropOsc cs)
+  where dropOsc ('\a':r) = r
+        dropOsc ('\ESC':'\\':r) = r
+        dropOsc (_:r) = dropOsc r
+        dropOsc [] = []
+feed sc ('\r':cs) = feed sc { scCol = 0 } cs
+feed sc ('\n':cs) = feed (lineFeed sc) cs
+feed sc ('\x200D':_:cs) = feed sc cs   -- ZWJ joins the next code point into the previous glyph
+feed sc (ch:cs) = feed (putCell sc ch) cs
+
+lineFeed :: Screen -> Screen
+lineFeed sc
+  | scRow sc + 1 >= scRows sc =
+      sc { scLines = drop 1 (scLines sc) ++ [blankRow (scCols sc)], scScrolled = scScrolled sc + 1 }
+  | otherwise = sc { scRow = scRow sc + 1 }
+
+putCell :: Screen -> Char -> Screen
+putCell sc ch =
+  let w = charCellWidth ch
+  in if w == 0 then sc else
+     let sc' = if scCol sc + w > scCols sc then (lineFeed sc) { scCol = 0 } else sc
+         r = scLines sc' !! scRow sc'
+         c = scCol sc'
+         cells = if w == 2 then [ch, '\0'] else [ch]
+         r' = take c r ++ cells ++ drop (c + w) r
+     in sc' { scLines = setRow (scRow sc') r' (scLines sc'), scCol = c + w }
+
+csi :: Screen -> String -> Char -> Screen
+csi sc params final = case final of
+  'A' -> let n = max 1 (readOr 1 params) in sc { scRow = max 0 (scRow sc - n) }
+  'K' -> let r = scLines sc !! scRow sc
+             r' = take (scCol sc) r ++ replicate (scCols sc - scCol sc) ' '
+         in sc { scLines = setRow (scRow sc) r' (scLines sc) }
+  'J' -> let r = scLines sc !! scRow sc
+             r' = take (scCol sc) r ++ replicate (scCols sc - scCol sc) ' '
+             below = replicate (scRows sc - scRow sc - 1) (blankRow (scCols sc))
+         in sc { scLines = take (scRow sc) (scLines sc) ++ [r'] ++ below }
+  _   -> sc   -- SGR 'm', private modes 'h'/'l', etc.
+  where
+    readOr d p = case reads (filter (`elem` ['0'..'9']) p) of
+      [(v, "")] -> v
+      _         -> d
+
+-- | Text of a screen row with wide-continuation cells removed and trailing blanks trimmed.
+rowText :: [Char] -> Text
+rowText = T.stripEnd . T.pack . filter (/= '\0')
+
+-- | What a cell grid can hold of a line: escapes stripped, zero-width and
+-- ZWJ-joined code points removed (they occupy no cell of their own).
+cellsOf :: Text -> Text
+cellsOf = T.stripEnd . T.pack . go . T.unpack
+  where
+    go ('\ESC':'[':cs) = go (drop 1 (dropWhile (\c -> not (c >= '@' && c <= '~')) cs))
+    go ('\x200D':_:cs) = go cs
+    go (c:cs) | charCellWidth c == 0 = go cs
+              | otherwise = c : go cs
+    go [] = []
+
+
+-- | Deterministic LCG so the 10,000-frame run is reproducible.
+lcg :: Int -> Int
+lcg x = (x * 1103515245 + 12345) `mod` 2147483648
+
+framePool :: [Text]
+framePool =
+  [ "buildr  ▸ compiling", "  Data.Map.Internal   ████████░░░░  62%", "  日本語モジュール  ok"
+  , "  Café.Résumé  e\x301", "  👍 done", "  👨\x200D👩\x200D👧 family", "x"
+  , T.replicate 120 "w"   -- wider than the terminal: must be truncated, never wrap
+  , "" ]
+
+runFrameStabilityTest :: IO Bool
+runFrameStabilityTest = do
+  let rows = 24; cols = 80; frames = 10000 :: Int
+      step (sc, prev, seed, okSoFar, firstBad) i =
+        let seed1 = lcg seed
+            height = 1 + seed1 `mod` 40          -- sometimes taller than the screen
+            ls = [ framePool !! ((seed1 `div` 7 + j * 13 + i) `mod` length framePool) | j <- [0 .. height - 1] ]
+            frame = T.unlines ls
+            (bytes, n) = paintFrame prev rows cols frame
+            sc' = feed sc (T.unpack bytes)
+            expected = map (cellsOf . truncateToCols cols) (take (rows - 1) ls)
+            origin = scRow sc' - (n - 1)
+            shown = map rowText (take n (drop origin (scLines sc')))
+            belowBlank = all (T.null . rowText) (drop (origin + n) (scLines sc'))
+            ok = origin >= 0 && shown == expected && belowBlank
+        in (sc', n, seed1, okSoFar && ok, if ok || isJust firstBad then firstBad else Just (i, expected, shown))
+      (final, _, _, allOk, bad) = foldl step (newScreen rows cols 5, 0, 42, True, Nothing) [1 .. frames]
+      -- Only the first frame(s) may scroll, to make room below the start row.
+      scrollBounded = scScrolled final <= rows
+  _ <- evaluate allOk
+  forM_ bad $ \(i, e, sh) -> putStrLn ("  R-01 first mismatch at frame " <> show i <> ":\n    want " <> show e <> "\n    got  " <> show sh)
+  putStrLn ("  R-01 frames=" <> show frames <> " scrolled=" <> show (scScrolled final)
+            <> " contentExact=" <> show allOk <> " scrollBounded=" <> show scrollBounded)
+  pure (allOk && scrollBounded)
+
+-- | The pre-fix sequence ("\r\ESC[K" + frame) for contrast: must scroll unboundedly.
+runOldPainterScrollsTest :: IO Bool
+runOldPainterScrollsTest = do
+  let frame = T.unlines (replicate 5 "row")
+      sc = foldl (\s _ -> feed s (T.unpack ("\r\ESC[K" <> frame))) (newScreen 24 80 0) [1 .. 100 :: Int]
+  putStrLn ("  R-01 legacy painter scrolled=" <> show (scScrolled sc) <> " lines over 100 frames (expected: large)")
+  pure (scScrolled sc > 100)
+
+-- R-06 Unicode geometry
+
+unicodeCases :: [(Text, Int)]
+unicodeCases =
+  [ ("abc", 3), ("日本語", 6), ("ｶﾀｶﾅ", 4), ("ＡＢ", 4)   -- halfwidth kana = 1, fullwidth latin = 2
+  , ("e\x301", 1), ("Café", 4), ("한국어", 6), ("\x1100\x1161", 2)
+  , ("👍", 2), ("👍🏽", 2), ("👨\x200D👩\x200D👧", 2), ("✔\xFE0F", 1)
+  , ("αβγ", 3), ("\ESC[31mred\ESC[0m", 3), ("\ESC]8;;file:///x\ESC\\link\ESC]8;;\ESC\\", 4)
+  , ("\x200B", 0), ("tab\x7F", 3)
+  ]
+
+runUnicodeWidthTests :: IO Bool
+runUnicodeWidthTests = do
+  bad <- newIORef []
+  forM_ unicodeCases $ \(t, w) ->
+    when (visibleWidth t /= w) $ modifyIORef bad ((t, visibleWidth t, w) :)
+  failures <- readIORef bad
+  forM_ failures $ \(t, got, want) -> putStrLn ("  R-06 width mismatch " <> show t <> ": got " <> show got <> ", want " <> show want)
+  pure (null failures)
+
+genCorpusText :: Gen Text
+genCorpusText = T.concat <$> listOf (elements (map fst unicodeCases ++ ["x", " ", "漢", "\x301"]))
+
+prop_truncateRespectsCells :: Property
+prop_truncateRespectsCells =
+  forAll genCorpusText $ \t -> forAll (choose (1, 40)) $ \n ->
+    let r = truncateToCols n t
+    in counterexample (show (t, n, r)) $
+         visibleWidth r <= n && (visibleWidth t > n || r == t)
+
+-- | A wide character is never split: truncating "漢漢漢" to 4 cells yields one 漢 + ellipsis.
+runWideBoundaryTest :: IO Bool
+runWideBoundaryTest = pure (truncateToCols 4 "漢漢漢" == "漢…" && truncateToCols 3 "漢漢漢" == "漢…")
+
+-- R-09 exact identity, R-08 lifecycle, R-07 strict fold
+
+pu :: UnitId -> PackageName -> PlanUnit
+pu uid pkg = PlanUnit uid pkg "1.0" "lib" StyleLocal [] Nothing
+
+ev :: Int64 -> EventPayload -> Event
+ev s = mkEvent s s SrcCabal ValueObserved
+
+runIdentityTests :: IO Bool
+runIdentityTests = do
+  let plan = ev 1 (PayloadPlanReady [pu "foo-1.0-inplace" "foo", pu "foo-1.0-inplace-exe" "foo", pu "foobar-1.0-inplace" "foobar"])
+      m0 = applyEvent initialModel plan
+      statusOf k m = uiStatus <$> Map.lookup k (bmUnits m)
+      building s = case s of Just (UnitBuilding _) -> True; _ -> False
+      -- "foo" names two units: ambiguous, nothing changes, and it is recorded.
+      mAmb = applyEvent m0 (ev 2 (PayloadUnitStarted "foo"))
+      ambOk = statusOf "foo-1.0-inplace" mAmb == Just UnitPlanned
+           && statusOf "foo-1.0-inplace-exe" mAmb == Just UnitPlanned
+           && statusOf "foobar-1.0-inplace" mAmb == Just UnitPlanned
+           && Map.lookup "foo" (bmUnresolved mAmb) == Just 1
+      -- "foobar" is an exact package name; must not touch "foo" units.
+      mPkg = applyEvent m0 (ev 2 (PayloadUnitStarted "foobar"))
+      pkgOk = building (statusOf "foobar-1.0-inplace" mPkg) && statusOf "foo-1.0-inplace" mPkg == Just UnitPlanned
+      -- Cabal's "pkg-version" spelling resolves on a dash boundary.
+      mVer = applyEvent m0 (ev 2 (PayloadUnitStarted "foobar-1.0"))
+      verOk = building (statusOf "foobar-1.0-inplace" mVer)
+      -- "fo" is not a prefix match any more: it is a new, unknown unit.
+      mUnk = applyEvent m0 (ev 2 (PayloadUnitStarted "fo"))
+      unkOk = Map.member "fo" (bmUnits mUnk) && statusOf "foobar-1.0-inplace" mUnk == Just UnitPlanned
+      -- Exact unit id always wins.
+      mId = applyEvent m0 (ev 2 (PayloadUnitStarted "foo-1.0-inplace-exe"))
+      idOk = building (statusOf "foo-1.0-inplace-exe" mId) && statusOf "foo-1.0-inplace" mId == Just UnitPlanned
+      results = [("ambiguous", ambOk), ("exact-pkg", pkgOk), ("pkg-version", verOk), ("no-prefix", unkOk), ("exact-id", idOk)]
+  forM_ results $ \(n, ok) -> unless ok (putStrLn ("  R-09 failed: " <> n))
+  pure (all snd results)
+
+genPayload :: Gen EventPayload
+genPayload = do
+  u <- elements ["a-1.0-inplace", "a", "b-1.0", "b", "c"]
+  m <- elements ["M.A", "M.B", "M.C"]
+  oneof
+    [ pure (PayloadUnitStarted u)
+    , pure (PayloadUnitCompleted u 0)
+    , pure (PayloadUnitFailed u 1 Nothing)
+    , pure (PayloadUnitStopped u)
+    , pure (PayloadModuleStarted u m 1 3 "s.hs" "s.o" Nothing)
+    , pure (PayloadModuleFinished u m)
+    , (\o -> PayloadBuildDone o (BuildCounts 0 0 0 0 0) 1) <$> elements [BuildSuccess, BuildFailed, BuildCancelled]
+    ]
+
+prop_lifecycleConsistent :: Property
+prop_lifecycleConsistent = forAll (listOf genPayload) $ \ps ->
+  let plan = ev 0 (PayloadPlanReady [pu "a-1.0-inplace" "a", pu "b-1.0-inplace" "b", pu "b-1.0-inplace-exe" "b"])
+      m = foldEvents initialModel (plan : zipWith ev [1 ..] ps)
+      sawDone = any (\p -> case p of PayloadBuildDone {} -> True; _ -> False) ps
+  in bmCompleted m == isJust (bmOutcome m)
+     && bmCompleted m == sawDone
+     && checkModelInvariants m
+     && foldEvents initialModel (plan : zipWith ev [1 ..] ps) == m
+
+runStrictFoldResidencyTest :: IO Bool
+runStrictFoldResidencyTest = do
+  enabled <- getRTSStatsEnabled
+  nRef <- newIORef (300000 :: Int)
+  n <- readIORef nRef   -- runtime value: the event list is produced and consumed lazily, never retained whole
+  let events = ev 0 (PayloadPlanReady [pu "u" "u"])
+             : [ ev (fromIntegral i) (PayloadModulePhase "u" (ModuleName ("M" <> T.pack (show (i `mod` 50)))) "typecheck" (fromIntegral i) 1)
+               | i <- [1 .. n] ]
+  m <- evaluate (foldEvents initialModel events)
+  _ <- evaluate (Map.size (bmUnits m))
+  if not enabled
+    then putStrLn "  R-07 residency: RTS stats disabled (run with +RTS -T); fold completed" >> pure True
+    else do
+      performMajorGC
+      st <- getRTSStats
+      let mb = fromIntegral (max_live_bytes st) / (1024 * 1024) :: Double
+      putStrLn ("  R-07 " <> show n <> " events folded; max live = " <> show (fromIntegral (round (mb * 10) :: Int) / 10 :: Double) <> " MiB (bound 64 MiB)")
+      pure (mb < 64)
+
+-- R-11 IPC framing
+
+runIpcFramingTests :: IO Bool
+runIpcFramingTests = do
+  let goodN k = encodeEventLine (ev k (PayloadUnitStarted "x"))
+      good = goodN 1
+      junk = BSC8.pack "{not json"
+      huge = BSC8.replicate (maxIpcFrameBytes + 10) 'a'
+      (evs1, st1) = feedIpcBuffer emptyIpcReader (good <> junk <> "\n" <> goodN 2)
+      okMalformed = length evs1 == 2 && irMalformed st1 == 1 && irOversized st1 == 0
+      (evs2, st2) = feedIpcBuffer emptyIpcReader (huge <> "\n" <> good <> "\n")
+      okOversized = length evs2 == 1 && irOversized st2 == 1
+      -- An unterminated oversized frame must not be buffered without bound.
+      (_, st3) = feedIpcBuffer emptyIpcReader huge
+      okBounded = BSC8.length (irPending st3) == 0 && irOversized st3 == 1 && irDiscarding st3
+      (evs4, st4) = feedIpcBuffer st3 ("tail-of-huge\n" <> good <> "\n")
+      okRecover = length evs4 == 1 && not (irDiscarding st4)
+      -- Ordering: a replayed or reordered seq on one connection is dropped and counted.
+      (evs5, st5) = feedIpcBuffer emptyIpcReader (goodN 1 <> goodN 2 <> goodN 2 <> goodN 1 <> goodN 3)
+      okOrder = map eventSeq evs5 == [1, 2, 3] && irOutOfOrder st5 == 2
+      -- Wrong protocol version is rejected.
+      v2 = encodeEventLine ((ev 9 (PayloadUnitStarted "x")) { eventVersion = 2 })
+      (evs6, st6) = feedIpcBuffer emptyIpcReader v2
+      okVersion = null evs6 && irMalformed st6 == 1
+      results = [("malformed counted", okMalformed), ("oversized dropped", okOversized), ("buffer bounded", okBounded), ("resync", okRecover)
+                , ("ordering", okOrder), ("version", okVersion)]
+  forM_ results $ \(nm, ok) -> unless ok (putStrLn ("  R-11 failed: " <> nm))
+  pure (all snd results)
+
+-- Wrapper stdout recognition and failed-module settlement (real-data bug)
+
+runGhcStdoutTests :: IO Bool
+runGhcStdoutTests = do
+  let cases =
+        [ ("[1 of 2] Compiling A                ( src/A.hs, dist/A.o, dist/A.dyn_o )"
+          , GhcCompiling 1 2 "A" "src/A.hs" "dist/A.o" Nothing)
+        , ("[3 of 9] Compiling Data.Foo.Bar ( src/Data/Foo/Bar.hs, d/Bar.o ) [Source file changed]"
+          , GhcCompiling 3 9 "Data.Foo.Bar" "src/Data/Foo/Bar.hs" "d/Bar.o" (Just "Source file changed"))
+        , ("Renamer/typechecker [Data.Foo]: alloc=15728640 time=12.6", GhcTiming (Just "Data.Foo") "Renamer/typechecker" 13 15728640)
+        , ("WriteIface [dist/A.hi]: alloc=1152016 time=0.116", GhcTiming (Just "dist/A.hi") "WriteIface" 0 1152016)
+        , ("systool:as: alloc=100240 time=0.122", GhcTiming Nothing "systool:as" 0 100240)
+        , ("*** Parser [A]:", GhcDumpNoise)
+        , ("*** RenaParser [A]: alloc=84776 time=0.095", GhcDumpNoise)   -- -j interleaving
+        , ("Linking dist/build/app/app ...", GhcOther)
+        , ("[2 of 3] Linking dist/app", GhcOther)
+        , ("Allocation is a word in prose, time is too", GhcOther)
+        ]
+      -- Multi-line Simplifier entry exactly as GHC 9.10 prints it under -ddump-timings.
+      simpl = [ "Simplifier (SimplMode {sm_names = [SimplifierPhase 2],"
+              , "                   sm_phase = Phase 2,"
+              , "                   Consts = True,"
+              , "                   OverSatApps = False}) [Data.Foo]: alloc=2048 time=3.4" ]
+      joined = foldl (\(st, out) l -> let (st', c) = stepDumpJoin st l in (st', out <> maybe [] pure c)) (Nothing, []) simpl
+      hdr = [ "*** Simplifier (SimplMode {sm_names = [SimplifierPhase 2],", "   Consts = True,", "   OverSatApps = True}) [M]:", "plain output" ]
+      joinedHdr = foldl (\(st, out) l -> let (st', c) = stepDumpJoin st l in (st', out <> maybe [] pure c)) (Nothing, []) hdr
+      joinOk = case joined of
+                 (Nothing, [one]) -> parseGhcStdoutLine one == GhcTiming (Just "Data.Foo") "Simplifier" 3 2048
+                 _ -> False
+      hdrOk = case joinedHdr of
+                (Nothing, [h, p]) -> parseGhcStdoutLine h == GhcDumpNoise && p == "plain output"
+                _ -> False
+      -- ordinary unbalanced output is never held back
+      passOk = stepDumpJoin Nothing "warning: (unterminated" == (Nothing, Just "warning: (unterminated")
+      bad = [ (l, got, want) | (l, want) <- cases, let got = parseGhcStdoutLine l, got /= want ]
+            <> [ ("simplifier join", GhcOther, GhcDumpNoise) | not joinOk ]
+            <> [ ("header join", GhcOther, GhcDumpNoise) | not hdrOk ]
+            <> [ ("passthrough", GhcOther, GhcDumpNoise) | not passOk ]
+  forM_ bad $ \(l, got, want) -> putStrLn ("  wrapper stdout: " <> show l <> "\n    got  " <> show got <> "\n    want " <> show want)
+  pure (null bad)
+
+runFailedModuleTests :: IO Bool
+runFailedModuleTests = do
+  let u = "demo-inplace"
+      plan = ev 0 (PayloadPlanReady [pu u "demo"])
+      graph = ev 1 (PayloadGraphKnown u [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False, ModuleNode "C" "src/C.hs" False, ModuleNode "D" "src/D.hs" False]
+                     [GraphEdge (Just "B") "A" False, GraphEdge (Just "C") "B" False])
+      started mn k = ev (10 + fromIntegral k) (PayloadModuleStarted u mn k 4 ("src/" <> T.unpack (unModuleName mn) <> ".hs") "" Nothing)
+      diagB = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/B.hs" 4 5 4 11) ["Couldn't match"] [] Nothing
+      warnD = DiagnosticPayload SeverityWarning Nothing (SourceSpan "src/D.hs" 1 1 1 2) ["unused"] [] Nothing
+      evs = [ plan, graph, started "A" 1, ev 20 (PayloadModuleFinished u "A")
+            , started "B" 2, started "D" 3
+            , ev 30 (PayloadDiagnostic (Just u) diagB), ev 31 (PayloadDiagnostic (Just u) warnD)
+            , ev 40 (PayloadUnitFailed u 1 Nothing) ]
+      m = foldEvents initialModel evs
+      st n = miStatus <$> (Map.lookup u (bmUnits m) >>= Map.lookup n . uiModules)
+      ok = [ ("A done", case st "A" of Just (ModDone _ _) -> True; _ -> False)
+           , ("B failed with 1 error", st "B" == Just (ModFailed 1))
+           , ("C blocked by B", st "C" == Just (ModBlocked "B"))
+           , ("D interrupted, warning only", st "D" == Just ModNotReached)
+           , ("invariants", checkModelInvariants m) ]
+  forM_ ok $ \(nm, b) -> unless b (putStrLn ("  failed-module settlement: " <> nm <> " -> " <> show (map (\x -> (x, st x)) ["A","B","C","D"])))
+  pure (all snd ok)
+
+-- Replay controls (report §12.3)
+
+genTrace :: Gen [Event]
+genTrace = do
+  ps <- listOf genPayload
+  ts <- vectorOf (length ps) (choose (0, 5000000000))   -- timestamps may be out of order
+  let plan = ev 0 (PayloadPlanReady [pu "a-1.0-inplace" "a", pu "b-1.0-inplace" "b"])
+  pure (plan : [ mkEvent i t SrcGhc ValueObserved p | (i, t, p) <- zip3 [1 ..] ts ps ])
+
+prop_replayStepMatchesFold :: Property
+prop_replayStepMatchesFold = forAll genTrace $ \evs -> forAll (choose (0, length evs + 3)) $ \k ->
+  let st = iterate (applyReplayCmd CmdStep) (newReplay 1 False evs) !! k
+      k' = min k (length evs)
+  in rsApplied st == k' && rsModel st == foldEvents initialModel (take k' evs) && rsPaused st == (k > 0)
+
+prop_replayStepBackInverts :: Property
+prop_replayStepBackInverts = forAll genTrace $ \evs -> forAll (choose (1, max 1 (length evs))) $ \k ->
+  let st = iterate (applyReplayCmd CmdStep) (newReplay 1 False evs) !! k
+      back = applyReplayCmd CmdStepBack st
+  in rsModel back == foldEvents initialModel (take (rsApplied st - 1) evs)
+
+prop_replayTimingMonotonic :: Property
+prop_replayTimingMonotonic = forAll genTrace $ \evs -> forAll (listOf (choose (0, 2000000000))) $ \ticks ->
+  let st0 = newReplay 1 False evs
+      sts = scanl (flip advanceReplay) st0 ticks
+      applied = map rsApplied sts
+      final = advanceReplay maxBound (foldl (flip advanceReplay) st0 ticks)
+      dueOk = and (zipWith (<=) (rsDue st0) (drop 1 (rsDue st0)))
+  in and (zipWith (<=) applied (drop 1 applied))
+     && replayAtEnd final && rsModel final == foldEvents initialModel evs && dueOk
+
+prop_replayPausedHolds :: Property
+prop_replayPausedHolds = forAll genTrace $ \evs -> forAll (choose (0, 10000000000)) $ \dt ->
+  let st = newReplay 4 True evs in advanceReplay dt st == st
+
+runReplayUnitTests :: IO Bool
+runReplayUnitTests = do
+  -- speed doubles/halves within bounds; keys map as documented
+  let st = newReplay 1 False []
+      ok = [ rsSpeed (applyReplayCmd CmdFaster st) == 2
+           , rsSpeed (iterate (applyReplayCmd CmdSlower) st !! 10) == 0.125
+           , rsSpeed (iterate (applyReplayCmd CmdFaster) st !! 20) == 256
+           , map replayKey " npgGq+-" == map Just [CmdTogglePause, CmdStep, CmdStepBack, CmdToStart, CmdToEnd, CmdQuit, CmdFaster, CmdSlower]
+           , replayKey 'z' == Nothing
+           , replayAtEnd st ]
+  unless (and ok) (putStrLn ("  replay unit checks: " <> show ok))
+  pure (and ok)
+
+-- Previous-build comparison (report §6.3 C)
+
+runCompareTests :: IO Bool
+runCompareTests = do
+  let u = "demo-inplace"
+      warnAt line msg = DiagnosticPayload SeverityWarning (Just 38417) (SourceSpan "src/B.hs" line 1 line 5) [msg] [] Nothing
+      build compiled warns =
+        foldEvents initialModel $
+          [ ev 0 (PayloadPlanReady [pu u "demo"])
+          , ev 1 (PayloadGraphKnown u [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False] []) ]
+          <> concat [ [ ev (10 + i) (PayloadModuleStarted u m 1 2 "" "" Nothing)
+                      , ev (20 + i) (PayloadModulePhase u m "tc" ms 1)
+                      , ev (30 + i) (PayloadModuleFinished u m) ]
+                    | (i, (m, ms)) <- zip [0 ..] compiled ]
+          <> [ ev 50 (PayloadDiagnostic (Just u) w) | w <- warns ]
+          <> [ ev 60 (PayloadBuildDone BuildSuccess (BuildCounts 0 0 0 0 0) 1) ]
+      summ opt = summarizeBuild "/p" "9.10.1" "3.12.1.0" opt (Just 4)
+      s1 = summ "cabal-default" 2000000000 (build [("A", 40), ("B", 30)] [warnAt 4 "unused x"])
+      -- line moved 4 -> 9 but same warning: must count as unchanged, not new+resolved
+      s2 = summ "cabal-default" 1500000000 (build [("B", 50)] [warnAt 9 "unused x", warnAt 2 "shadowing"])
+      c = compareBuilds s1 s2
+      ok1 = case c of
+        Comparable c' -> cmpCompiled c' == ["demo-inplace/B"] && cmpUpToDate c' == 1
+                      && length (cmpNewWarnings c') == 1 && null (cmpResolved c') && cmpUnchangedWarn c' == 1
+                      && cmpWallPrevMs c' == 2000 && cmpWallCurMs c' == 1500
+                      && cmpBiggestDeltas c' == [ModuleDelta "demo-inplace/B" 30 50]
+        _ -> False
+      ok2 = case compareBuilds s1 (summ "-O2" 1 (build [] [])) of
+        Incomparable [r] -> "optimisation" `T.isPrefixOf` r
+        _                -> False
+      ok3 = case compareBuilds s1 s1 { bsGhcVersion = "9.12.2" } of
+        Incomparable rs -> any ("GHC 9.10.1 -> 9.12.2" ==) rs
+        _               -> False
+      ok4 = bsOutcome s1 == "success"
+      results = [("deltas", ok1), ("incomparable opt", ok2), ("incomparable ghc", ok3), ("outcome", ok4)]
+  forM_ results $ \(n, b) -> unless b (putStrLn ("  compare failed: " <> n <> "  " <> show c))
+  pure (all snd results)
+
+-- Critical path: linear-time DP must equal brute force (perf regression found
+-- by scripts/bench-overhead.sh: the old path enumeration took 12 s at 40 modules)
+
+-- | Random module graph within one unit; edges may form cycles.
+genGraphModel :: Gen BuildModel
+genGraphModel = do
+  n <- choose (1, 9 :: Int)
+  let names = [ ModuleName ("M" <> T.pack (show i)) | i <- [1 .. n] ]
+  mods <- mapM (\nm -> do
+            deps <- sublistOf (filter (/= nm) names)
+            done <- arbitrary
+            ms <- choose (0, 500)
+            let st = if done then ModDone ms 1 else ModPending
+            pure (nm, mkModuleInfo nm "u" st (Set.fromList deps) done Map.empty)) names
+  pure initialModel { bmUnits = Map.singleton "u" (mkUnitInfo "u" "u" UnitPlanned (Map.fromList mods)) }
+
+-- | Exhaustive: heaviest simple chain following dependency edges.
+bruteForcePath :: BuildModel -> Int64
+bruteForcePath m =
+  let mods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits m))
+      byName = Map.fromList [ (miName x, x) | x <- mods ]
+      w x = case miStatus x of ModDone d _ -> d; _ -> 0
+      go seen x = w x + maximum (0 : [ go (miName x : seen) d | dn <- Set.toList (miDependencies x)
+                                                            , dn `notElem` (miName x : seen)
+                                                            , Just d <- [Map.lookup dn byName] ])
+  in maximum (0 : map (go []) mods)
+
+prop_criticalPathMatchesBruteForceOnDags :: Property
+prop_criticalPathMatchesBruteForceOnDags = forAll genGraphModel $ \m ->
+  let acyclic = isAcyclic m
+      (path, tot) = computeWeightedCriticalPath m
+  in acyclic ==> counterexample (show (path, tot, bruteForcePath m)) (tot == bruteForcePath m && validChain m path)
+
+-- | On any graph (cycles included) the result is a real dependency chain whose
+-- tot is exactly the sum of its members' measured times.
+prop_criticalPathIsRealChain :: Property
+prop_criticalPathIsRealChain = forAll genGraphModel $ \m ->
+  let (path, tot) = computeWeightedCriticalPath m
+      byName = Map.fromList [ (unModuleName (miName x), x) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
+      w x = case miStatus x of ModDone d _ -> d; _ -> 0
+  in validChain m path && tot == sum [ w x | p <- path, Just x <- [Map.lookup p byName] ]
+
+validChain :: BuildModel -> [Text] -> Bool
+validChain m path =
+  let byName = Map.fromList [ (unModuleName (miName x), x) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
+  in and [ maybe False (Set.member (ModuleName a) . miDependencies) (Map.lookup b byName) | (a, b) <- zip path (drop 1 path) ]
+
+isAcyclic :: BuildModel -> Bool
+isAcyclic m =
+  let mods = Map.fromList [ (miName x, Set.toList (miDependencies x)) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
+      visit stack k = k `notElem` stack && all (visit (k : stack)) (Map.findWithDefault [] k mods)
+  in all (visit []) (Map.keys mods)
+
+runCriticalPathScaleTest :: IO Bool
+runCriticalPathScaleTest = do
+  -- 2,000 modules, each depending on up to 8 earlier ones: astronomically many paths.
+  let n = 2000 :: Int
+      nm i = ModuleName ("M" <> T.pack (show i))
+      mods = Map.fromList
+        [ (nm i, mkModuleInfo (nm i) "u" (ModDone (fromIntegral (1 + i `mod` 7)) 1)
+                    (Set.fromList [ nm j | k <- [1, 2, 3, 5, 8, 13, 21, 34], let j = i - k, j >= 0 ]) True Map.empty)
+        | i <- [0 .. n - 1] ]
+      m = initialModel { bmUnits = Map.singleton "u" (mkUnitInfo "u" "u" UnitPlanned mods) }
+  t0 <- getMonotonicTimeNSec
+  let (p, w) = computeWeightedCriticalPath m
+  _ <- evaluate (sum (map T.length p) + fromIntegral w)
+  t1 <- getMonotonicTimeNSec
+  let secs = fromIntegral (t1 - t0) / 1e9 :: Double
+  putStrLn ("  critical path at 2,000 modules / ~16,000 edges: " <> show secs <> " s (bound 2 s), length " <> show (length p))
+  pure (secs < 2 && validChain m p)
+
+-- VIS-3 height budget and live bottleneck
+
+genBigModel :: Gen BuildModel
+genBigModel = do
+  nUnits <- choose (1, 4)
+  nMods <- choose (0, 60)
+  sts <- vectorOf (nUnits * nMods) (elements [0 :: Int .. 5])
+  let names i = ModuleName ("Mod" <> T.pack (show i))
+      unit k = UnitId ("u" <> T.pack (show k))
+      st c = case c of
+        0 -> ModPending
+        1 -> ModCompiling 1000
+        2 -> ModDone 40 1
+        3 -> ModFailed 1
+        4 -> ModBlocked "Mod0"
+        _ -> ModNotReached
+      mods k = Map.fromList [ (names i, mkModuleInfo (names i) (unit k) (st c) (Set.fromList [names (i - 1) | i > 0]) True Map.empty)
+                            | (i, c) <- zip [0 .. nMods - 1] (drop (k * nMods) sts) ]
+  pure initialModel
+    { bmUnits = Map.fromList [ (unit k, mkUnitInfo (unit k) (PackageName ("p" <> T.pack (show k))) (UnitBuilding 0) (mods k)) | k <- [0 .. nUnits - 1] ]
+    , bmClockNs = 5000000000 }
+
+-- Property 59: the graph frame never needs more rows than the window gives it.
+prop_frameHeightBoundedByDimensions :: Property
+prop_frameHeightBoundedByDimensions = forAll genBigModel $ \m -> forAll (choose (10, 60)) $ \rows ->
+  forAll (choose (40, 200)) $ \cols ->
+    let frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions rows cols) (Just 0) m
+        n = length (T.lines frame)
+    in counterexample (show (rows, n)) (n <= rows - 1)
+
+runLiveViewTests :: IO Bool
+runLiveViewTests = do
+  -- A <- B <- C and A <- D: A compiling (started at 1 s), clock at 3.5 s.
+  let u = "u"
+      mi n st deps = (n, mkModuleInfo n u st (Set.fromList deps) False Map.empty)
+      mods = Map.fromList [ mi "A" (ModCompiling 1000000000) [], mi "B" ModPending ["A"], mi "C" ModPending ["B"]
+                          , mi "D" ModPending ["A"], mi "E" (ModDone 10 1) [] ]
+      m = initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitBuilding 0) mods), bmClockNs = 3500000000
+                       , bmRecentDone = [(u, "E")] }
+      frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 100) Nothing m
+      plain = stripAnsi frame
+      ok = [ ("bottleneck names A, 3 waiting, 2.5s", "Bottleneck: A compiling 2.5s · 3 modules wait on it" `T.isInfixOf` plain)
+           , ("recent done shown", "E" `elem` concatMap T.words (T.lines plain))
+           , ("waiting folded", "3 waiting" `T.isInfixOf` plain)
+           , ("no waiting rows listed", not ("C [" `T.isInfixOf` plain)) ]
+      -- the model tracks the three most recent finishes, newest first
+      evs = [ ev 0 (PayloadPlanReady [pu u "p"]) ] <> concat
+              [ [ ev (2 * k) (PayloadModuleStarted u (ModuleName ("M" <> T.pack (show k))) 1 5 "" "" Nothing)
+                , ev (2 * k + 1) (PayloadModuleFinished u (ModuleName ("M" <> T.pack (show k)))) ] | k <- [1 .. 5] ]
+      m2 = foldEvents initialModel evs
+      okRecent = map snd (bmRecentDone m2) == ["M5", "M4", "M3"] && bmClockNs m2 == 11
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  live view: " <> n <> "\n" <> T.unpack plain))
+  unless okRecent (putStrLn ("  recent done: " <> show (bmRecentDone m2)))
+  pure (all snd ok && okRecent)
+
+stripAnsi :: Text -> Text
+stripAnsi = T.pack . go . T.unpack
+  where go ('\ESC':'[':cs) = go (drop 1 (dropWhile (\c -> not (c >= '@' && c <= '~')) cs))
+        go (c:cs) = c : go cs
+        go [] = []
+
+-- Protocol conformance: the spec's own example and every shipped trace decode
+
+runProtocolConformanceTests :: IO Bool
+runProtocolConformanceTests = do
+  let specDiag = BSC8.pack (concat
+        [ "{\"v\": 1, \"seq\": 8, \"t\": 140000000, \"src\": \"ghc\", \"valueKind\": \"reported\","
+        , " \"kind\": \"Diagnostic\", \"unit\": \"buildr-0.1.0.0-inplace\","
+        , " \"diagnostic\": {\"severity\": \"Error\", \"code\": 12345,"
+        , " \"span\": {\"file\": \"src/Buildr/Model.hs\", \"startLine\": 42, \"startCol\": 10, \"endLine\": 42, \"endCol\": 25},"
+        , " \"message\": [\"Couldn't match type 'Int' with 'Bool'\"], \"hints\": [\"In the first argument of 'not'\"],"
+        , " \"flag\": \"-Wdeferred-type-errors\"}}" ])
+      specOk = case eventPayload <$> decodeEventLine specDiag of
+        Just (PayloadDiagnostic (Just "buildr-0.1.0.0-inplace") d) ->
+          diagSeverity d == SeverityError && diagCode d == Just 12345 && spanStartLine (diagSpan d) == 42
+        _ -> False
+      -- and what buildr itself writes still round-trips
+      own = ev 3 (PayloadDiagnostic (Just "u") (DiagnosticPayload SeverityWarning Nothing (SourceSpan "a.hs" 1 2 3 4) ["m"] [] Nothing))
+      ownOk = decodeEventLine (encodeEventLine own) == Just own
+      traces = [ "examples/demo/single/events/clean-build.jsonl", "examples/demo/single/events/failure-build.jsonl"
+               , "examples/demo/multi/events/multi-clean.jsonl", "examples/demo/multi/events/multi-failure.jsonl"
+               , "fixtures/sample-success.jsonl", "fixtures/sample-failure.jsonl" ]
+  bad <- fmap concat $ mapM (\f -> do
+           fp <- requireFixture f
+           ls <- filter (not . BSC8.null) . BSC8.lines <$> BSC8.readFile fp
+           pure [ f <> ":" <> show i | (i, l) <- zip [1 :: Int ..] ls, Nothing <- [decodeEventLine l] ]) traces
+  unless specOk (putStrLn "  protocol: spec §3.8 Diagnostic example does not decode")
+  unless ownOk (putStrLn "  protocol: own Diagnostic encoding does not round-trip")
+  forM_ bad $ \b -> putStrLn ("  protocol: undecodable line " <> b)
+  pure (specOk && ownOk && null bad)
+
+-- Small defects E1-E3
+
+runSmallDefectTests :: IO Bool
+runSmallDefectTests = do
+  let local = PlanUnit "app-inplace" "app" "1" "lib" StyleLocal [] Nothing
+      dep   = PlanUnit "base-4.20" "base" "4.20" "lib" StyleStore [] Nothing
+      evs = [ ev 0 (PayloadPlanReady [local, dep])
+            , ev 1 (PayloadModuleStarted "app-inplace" "A" 1 1 "" "" Nothing)
+            , ev 2 (PayloadModulePhase "app-inplace" "A" "Parser" 1 1)
+            , ev 3 (PayloadModulePhase "app-inplace" "A" "Renamer/typechecker" 5 1) ]
+      m = foldEvents initialModel evs
+      plain = stripAnsi (renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 120) Nothing m)
+      e1 = "(last: Renamer/typechecker)" `T.isInfixOf` plain
+      e2 = "Units: 1 local · 1 deps" `T.isInfixOf` plain
+      key mo = HistoryKey "/p" "app-inplace" mo "9.10.1" "3.12" "cabal-default" Nothing
+      other = HistoryKey "/other" "x" "Gone" "9.10.1" "3.12" "cabal-default" Nothing
+      cache = foldl (\c k -> insertTiming k 10 1 c) emptyHistoryCache [key "A", key "Deleted", other]
+      HistoryCache pruned = pruneHistory (\k -> hkProjectPath k == "/p") (\k -> hkModule k == "A") cache
+      e3 = Set.fromList (Map.keys pruned) == Set.fromList [key "A", other]   -- deleted module dropped, other project kept
+           && Map.size (let HistoryCache c = foldl (\c' i -> insertTiming (key (T.pack (show i))) 1 1 c') emptyHistoryCache [1 .. 3 :: Int]
+                        in c) == 3
+      results = [("E1 last phase", e1), ("E2 local/deps", e2), ("E3 prune", e3)]
+  forM_ results $ \(n, b) -> unless b (putStrLn ("  " <> n <> " failed\n" <> T.unpack plain))
+  pure (all snd results)
+
+-- | Every JSON example in docs/event-protocol-v1.md must decode, and buildr's
+-- re-encoding must use exactly the spec's field names (pending A1).
+runSpecExamplesTest :: IO Bool
+runSpecExamplesTest = do
+  docPath <- requireFixture "docs/event-protocol-v1.md"
+  doc <- TIO.readFile docPath
+  let blocks = [ b | (i, b) <- zip [0 :: Int ..] (T.splitOn "```" doc), odd i, "json\n" `T.isPrefixOf` b ]
+      candidates = [ T.strip l | b <- blocks, l <- jsonObjects (T.drop 5 b) ]
+      envelopeOnly c = case Aeson.decodeStrict (TE.encodeUtf8 c) :: Maybe Aeson.Value of
+        Just (Aeson.Object o) -> all (`elem` ["v", "seq", "t", "src", "valueKind", "kind"]) (map K.toText (KM.keys o))
+        _                     -> False
+      -- §2 shows the bare envelope, not a complete event
+      events = [ c | c <- candidates, "\"kind\"" `T.isInfixOf` c, "\"seq\"" `T.isInfixOf` c, not (envelopeOnly c) ]
+      check c = case (Aeson.decodeStrict (TE.encodeUtf8 c) :: Maybe Aeson.Value, decodeEventLine (TE.encodeUtf8 c)) of
+        (Just specV, Just ev') ->
+          let ours = Aeson.toJSON ev'
+              missing = keyPaths specV `Set.difference` keyPaths ours
+          in if Set.null missing then Nothing else Just (c, "buildr does not write: " <> show (Set.toList missing))
+        (_, Nothing) -> Just (c, "does not decode")
+        (Nothing, _) -> Just (c, "not valid JSON")
+      bad = mapMaybe check events
+  putStrLn ("  spec examples checked: " <> show (length events))
+  forM_ bad $ \(c, why) -> putStrLn ("  spec example " <> why <> "\n    " <> T.unpack (T.take 140 c))
+  pure (not (null events) && null bad)
+  where
+    -- a block holds either one pretty-printed object or one object per line
+    jsonObjects b = let ls = filter (not . T.null . T.strip) (T.lines b)
+                    in if all ("{" `T.isPrefixOf`) (map T.strip ls) then ls else [T.unwords ls]
+    keyPaths :: Aeson.Value -> Set.Set Text
+    keyPaths = go ""
+      where
+        go pre (Aeson.Object o) = Set.unions
+          [ Set.insert (pre <> K.toText k) (go (pre <> K.toText k <> ".") v) | (k, v) <- KM.toList o ]
+        go pre (Aeson.Array a) = case foldr (:) [] a of
+          (v : _) -> go pre v
+          []      -> Set.empty
+        go _ _ = Set.empty
+
+-- B1 remaining-time estimate
+
+runEstimateTests :: IO Bool
+runEstimateTests = do
+  let u = "u"
+      mi n st = (n, mkModuleInfo n u st Set.empty False Map.empty)
+      model mods = initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitBuilding 0) (Map.fromList mods))
+                                , bmClockNs = 3000000000, bmTotalSlots = 1 }
+      m = model [ mi "A" (ModDone 50 1), mi "B" (ModCompiling 2000000000), mi "C" ModPending, mi "D" ModPending ]
+      hist _ n = lookup n [("B", 1500), ("C", 400)]       -- D has no history
+      e = estimateRemaining hist m
+      ok = [ ("partial", e == Estimate 900 2 3 1)        -- B: 1500 - 1000 elapsed = 500, + C 400
+           , ("label", maybe False ("2/3 remaining modules" `T.isInfixOf`) (renderEstimate e))
+           , ("unknown", estimateRemaining (\_ _ -> Nothing) m == NoHistory 3)
+           , ("unknown text", maybe False ("unknown" `T.isInfixOf`) (renderEstimate (NoHistory 3)))
+           , ("nothing left", estimateRemaining hist (model [mi "A" (ModDone 50 1)]) == NothingLeft
+                               && renderEstimate NothingLeft == Nothing)
+           , ("never negative", case estimateRemaining (\_ _ -> Just 10) m of Estimate w _ _ _ -> w >= 0; _ -> False) ]
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  estimate: " <> n <> " failed: " <> show e))
+  pure (all snd ok)
+
+-- B2 diagnostic digest
+runDigestTests :: IO Bool
+runDigestTests = do
+  let u = "u"
+      mi n st deps = (n, mkModuleInfo n u st (Set.fromList deps) False Map.empty)
+      err f l c msg = DiagnosticPayload SeverityError (Just c) (SourceSpan f l 1 l 2) [msg] [] Nothing
+      warn f = DiagnosticPayload SeverityWarning (Just 38417) (SourceSpan f 1 1 1 2) ["no sig"] [] Nothing
+      m = initialModel
+        { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitFailed 1 Nothing) (Map.fromList
+            [ mi "A" (ModFailed 2) [], mi "B" (ModBlocked "A") ["A"], mi "C" ModNotReached ["B"], mi "D" (ModFailed 1) [] ]))
+        , bmDiagnostics = reverse [ err "src/A.hs" 3 83865 "Couldn't match\nmore", err "src/D.hs" 1 88464 "Variable not in scope"
+                                  , err "src/A.hs" 9 83865 "second", warn "src/X.hs", warn "src/Y.hs" ] }
+      out = diagnosticDigest m
+      has t = any (t `T.isInfixOf`) out
+      ok = [ ("count", has "Errors: 3 in 2 files")
+           , ("group A", has "src/A.hs  2 errors (GHC-83865 ×2) → blocks 2 modules")
+           , ("group D", has "src/D.hs  1 error (GHC-88464)" && not (has "src/D.hs  1 error (GHC-88464) → blocks"))
+           , ("first", has "Fix first: src/A.hs:3:1 [GHC-83865] Couldn't match" && not (has "more"))
+           , ("warnings", has "Warnings: 2" && has "GHC-38417  ×2")
+           , ("empty", null (diagnosticDigest initialModel)) ]
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  digest " <> n <> " failed:\n" <> T.unpack (T.unlines out)))
+  pure (all snd ok)
+
+-- Two wrappers connected at once: the second one's events must not wait for
+-- the first to disconnect (one thread per connection).
+runConcurrentClientsTest :: IO Bool
+runConcurrentClientsTest = do
+  dirE <- createPrivateSessionDir
+  case dirE of
+    Left e -> putStrLn ("  concurrent clients: no session dir " <> show e) >> pure False
+    Right dir -> do
+      let path = sessionEndpoint dir
+      got <- newEmptyMVar
+      srvE <- startIpcServer path (\e -> putMVar got (eventPayload e))
+      case srvE of
+        Left e -> putStrLn ("  concurrent clients: server " <> show e) >> pure False
+        Right srv -> do
+          Right c1 <- openIpcClient path
+          Right c2 <- openIpcClient path
+          _ <- sendIpcClient c1 (ev 1 (PayloadUnitStarted "first"))
+          r1 <- timeout 2000000 (takeMVar got)
+          _ <- sendIpcClient c2 (ev 1 (PayloadUnitStarted "second"))   -- c1 still open
+          r2 <- timeout 2000000 (takeMVar got)
+          closeIpcClient c1 >> closeIpcClient c2 >> stopIpcServer srv
+          let ok = r1 == Just (PayloadUnitStarted "first") && r2 == Just (PayloadUnitStarted "second")
+          unless ok (putStrLn ("  concurrent clients: got " <> show (r1, r2)))
+          pure ok
+
+-- A diagnostic GHC sends without a location (GHC-32850 does) must never be
+-- shown at an invented "<unknown>:1:1".
+runNoLocationTest :: IO Bool
+runNoLocationTest = do
+  let raw = "{\"version\":\"1.0\",\"ghcVersion\":\"ghc-9.10.1\",\"span\":null,\"severity\":\"Warning\",\"code\":32850,\"message\":[\"These modules are needed for compilation but not listed\"],\"hints\":[]}"
+  case parseGhcDiagnosticJson raw of
+    Nothing -> putStrLn "  no-location: GHC JSON did not parse" >> pure False
+    Just d -> do
+      let classic = formatDiagnosticWithStyle ErrorClassic d
+          friendly = formatDiagnosticWithStyle ErrorFriendly d
+          withCaps = formatDiagnosticWithCaps defaultCaps ErrorFriendly d
+          m = foldEvents initialModel [ev 1 (PayloadDiagnostic (Just "u") d)]
+          ci = renderPlainViewCi m
+          editor = eventToEditorMessages (ev 1 (PayloadDiagnostic (Just "u") d))
+          invented t = "<unknown>" `T.isInfixOf` t || ":1:1" `T.isInfixOf` t
+          ok = [ ("span unknown", not (spanKnown (diagSpan d)))
+               , ("classic", not (invented classic) && "(no source location)" `T.isInfixOf` classic)
+               , ("friendly", not (invented friendly) && "(no source location)" `T.isInfixOf` friendly)
+               , ("caps", not (invented withCaps))
+               , ("ci annotation has no file=", "::warning ::" `T.isInfixOf` ci && not ("file=" `T.isInfixOf` ci))
+               , ("editor skips it", null editor)
+               , ("digest", not (any invented (diagnosticDigest m)) && any ("GHC-32850" `T.isInfixOf`) (diagnosticDigest m)) ]
+      forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-location " <> n <> " failed:\n" <> T.unpack classic <> T.unpack ci))
+      pure (all snd ok)
+
+-- Multi-package projects: component sources from the .cabal file, and a
+-- failing package stops the packages that depend on it.
+runMultiPackageTests :: IO Bool
+runMultiPackageTests = do
+  let cabal = T.unlines
+        [ "cabal-version: 3.0", "name: p", "", "common warnings", "    ghc-options: -Wall", ""
+        , "library", "    import: warnings", "    hs-source-dirs:   src, gen", "    exposed-modules: A"
+        , "", "library internal", "    hs-source-dirs: internal"
+        , "", "executable p-cli", "    main-is: Main.hs", "    hs-source-dirs: app"
+        , "", "test-suite spec", "    hs-source-dirs: \"test\"", "", "benchmark bench", "    main-is: B.hs" ]
+      parseOk = [ parseHsSourceDirs "lib" cabal == Just ["src", "gen"]
+                , parseHsSourceDirs "lib:internal" cabal == Just ["internal"]
+                , parseHsSourceDirs "exe:p-cli" cabal == Just ["app"]
+                , parseHsSourceDirs "test:spec" cabal == Just ["test"]
+                , parseHsSourceDirs "bench:bench" cabal == Just ["."]       -- cabal's default
+                , parseHsSourceDirs "exe:missing" cabal == Nothing ]
+      pu' uid deps = PlanUnit uid (PackageName (unUnitId uid)) "1" "lib" StyleLocal deps Nothing
+      graph uid mods = ev 2 (PayloadGraphKnown uid [ ModuleNode mn "" False | mn <- mods ] [])
+      evs = [ ev 1 (PayloadPlanReady [ pu' "core" [], pu' "mid" ["core"], pu' "top" ["mid"], pu' "other" [] ])
+            , graph "core" ["Core.A"], graph "mid" ["Mid.A", "Mid.B"], graph "top" ["Top.A"], graph "other" ["O.A"]
+            , ev 3 (PayloadUnitStarted "other")
+            , ev 4 (PayloadModuleStarted "core" "Core.A" 1 1 "" "" Nothing)
+            , ev 5 (PayloadUnitFailed "core" 1 Nothing) ]
+      m = foldEvents initialModel evs
+      st u = uiStatus <$> Map.lookup u (bmUnits m)
+      mst u n = miStatus <$> (Map.lookup u (bmUnits m) >>= Map.lookup n . uiModules)
+      cascadeOk = [ st "mid" == Just UnitStopped, st "top" == Just UnitStopped
+                  , mst "mid" "Mid.B" == Just ModNotReached, mst "top" "Top.A" == Just ModNotReached
+                  , st "other" /= Just UnitStopped                    -- unrelated and already running
+                  , checkModelInvariants m ]
+  unless (and parseOk) (putStrLn ("  parseHsSourceDirs: " <> show parseOk))
+  unless (and cascadeOk) (putStrLn ("  cross-package stop: " <> show cascadeOk))
+  pure (and parseOk && and cascadeOk)
+
+-- Dependency rule: pure modules import no IO adapter and
+-- have no IO in their signatures. Compare is pure except its persistence.
+-- Layering rule (M-03c): every Buildr.* module may only import from its own
+-- layer or lower (foundation < protocol < pureCore < render < adapter < cli).
+runArchitectureTest :: IO Bool
+runArchitectureTest = do
+  let pureMods =
+        [ "Event", "Event/Protocol", "Event/GhcParse", "Event/Validate"
+        , "Error", "Grammar", "Theme", "Model", "Replay", "Estimate"
+        , "View", "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen"
+        , "Dashboard", "Dashboard/Layout", "Dashboard/Projection", "Dashboard/Render"
+        , "Render/Diagnostic", "Editor", "Caps"
+        , "Width", "Compare", "Terminal/Sanitize"
+        ]
+      adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
+      ioAllowed = ["Compare"]
+      -- Layer table (0 = foundation .. 5 = cli).
+      layerOf :: Text -> Maybe Int
+      layerOf m = lookup m
+        [ ("Buildr.Error", 0), ("Buildr.Exception", 0), ("Buildr.Grammar", 0)
+        , ("Buildr.Theme", 0), ("Buildr.Width", 0), ("Buildr.Terminal.Sanitize", 0)
+        , ("Buildr.Event.Protocol", 0)
+        , ("Buildr.Event.GhcParse", 1), ("Buildr.Event.Validate", 1), ("Buildr.Event", 1)
+        , ("Buildr.Model", 2), ("Buildr.Editor", 2), ("Buildr.Estimate", 2)
+        , ("Buildr.Replay", 2), ("Buildr.Caps", 2), ("Buildr.Render.Diagnostic", 2)
+        , ("Buildr.Dashboard", 3), ("Buildr.View", 3), ("Buildr.Core", 3)
+        , ("Buildr.Dashboard.Layout", 3), ("Buildr.Dashboard.Projection", 3), ("Buildr.Dashboard.Render", 3)
+        , ("Buildr.View.Common", 3), ("Buildr.View.Graph", 3), ("Buildr.View.Mosaic", 3)
+        , ("Buildr.View.Plain", 3), ("Buildr.View.Summary", 3), ("Buildr.View.Zen", 3)
+        , ("Buildr.Utf8", 4), ("Buildr.Lock", 4), ("Buildr.History", 4)
+        , ("Buildr.Compare", 4), ("Buildr.Config", 4), ("Buildr.Graph", 4)
+        , ("Buildr.Hinsight", 4), ("Buildr.Ipc", 4), ("Buildr.Plan", 4)
+        , ("Buildr.Signal", 4), ("Buildr.Terminal", 4), ("Buildr.Benchmark", 4)
+        , ("Buildr.Cli.Args", 5), ("Buildr.Cli.Watch", 5), ("Buildr.Cli.Toolchain", 5)
+        , ("Buildr.Cli.Tui", 5), ("Buildr.Cli.Replay", 5), ("Buildr.Cli.Build", 5)
+        , ("Buildr.Cli.Build.Plan", 5), ("Buildr.Cli.Build.Stream", 5), ("Buildr.Cli.Build.Finalize", 5)
+        , ("Buildr.Cli", 5)
+        ]
+      allLayeredMods =
+        [ "Error", "Exception", "Grammar", "Theme", "Width", "Terminal/Sanitize"
+        , "Event/Protocol", "Event/GhcParse", "Event/Validate", "Event"
+        , "Model", "Editor", "Estimate", "Replay", "Caps", "Render/Diagnostic"
+        , "Dashboard/Projection", "Dashboard/Layout", "Dashboard/Render", "Dashboard"
+        , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
+        , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
+        , "Ipc", "Plan", "Signal", "Terminal", "Benchmark"
+        , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay"
+        , "Cli/Build/Plan", "Cli/Build/Stream", "Cli/Build/Finalize", "Cli/Build", "Cli"
+        ]
+      importedMod ws = case filter (/= "qualified") (drop 1 ws) of
+        (x : _) -> x
+        []      -> ""
+  bad <- fmap concat $ forM pureMods $ \m -> do
+    src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
+    let ls = T.lines src
+        imports = [ T.words l | l <- ls, "import " `T.isPrefixOf` l ]
+        badImports = [ importedMod ws | ws <- imports, importedMod ws `elem` adapters ]
+        ioSigs = [ l | l <- ls, "::" `T.isInfixOf` l, any (`T.isInfixOf` l) [" IO ", "-> IO", ":: IO"] ]
+    pure ([ m <> " imports " <> i | i <- badImports ]
+          <> [ m <> " has IO: " <> T.strip l | m `notElem` ioAllowed, l <- ioSigs ])
+  layerBad <- fmap concat $ forM allLayeredMods $ \m -> do
+    let modName = "Buildr." <> T.replace "/" "." m
+    src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
+    let imports = [ importedMod (T.words l) | l <- T.lines src, "import " `T.isPrefixOf` l ]
+        bImports = [ i | i <- imports, "Buildr." `T.isPrefixOf` i ]
+    case layerOf modName of
+      Nothing -> pure [ "unlayered module: " <> modName ]
+      Just myLayer -> pure $ concatMap (\imp ->
+        case layerOf imp of
+          Nothing -> [ modName <> " imports unlayered " <> imp ]
+          Just impLayer
+            | impLayer > myLayer ->
+                [ modName <> " (layer " <> T.pack (show myLayer) <> ") imports higher layer " <> imp <> " (layer " <> T.pack (show impLayer) <> ")" ]
+            | otherwise -> []
+        ) bImports
+  -- H-01: Buildr.Cli.Tui.consolePrintAbove must accept SafeText, never raw Text.
+  tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
+  let cpaSigOk = any (\l -> "consolePrintAbove ::" `T.isPrefixOf` l && "SafeText -> IO ()" `T.isInfixOf` l) (T.lines tuiSrc)
+  -- M-03c: Buildr.Cli Console effect captures command output without touching stdout.
+  conRef <- newIORef ([] :: [Text])
+  let capConsole = Console
+        { conOut   = \t -> modifyIORef' conRef (<> [t])
+        , conOutLn = \t -> modifyIORef' conRef (<> [t <> "\n"])
+        , conErrLn = \t -> modifyIORef' conRef (<> ["ERR:" <> t <> "\n"])
+        }
+  runThemeWith capConsole ["list"]
+  conLines <- readIORef conRef
+  let conOk = any ("Available themes:" `T.isInfixOf`) conLines && any ("rasika" `T.isInfixOf`) conLines
+      bad' = (if cpaSigOk then [] else ["Tui.consolePrintAbove does not require SafeText"])
+          <> (if conOk then [] else ["Cli.runThemeWith did not write through Console effect"])
+          <> bad
+          <> layerBad
+  forM_ bad' $ \b -> putStrLn ("  architecture: " <> T.unpack b)
+  pure (null bad')
+
+-- Item 10: with the ASCII glyph set every byte buildr renders is ASCII, and
+-- lines still fit the terminal.
+
+asciiCaps :: TerminalCaps
+asciiCaps = defaultCaps { tcGlyphSet = GlyphAscii7, tcColorDepth = DepthAnsi16 }
+
+genModelWithDiags :: Gen BuildModel
+genModelWithDiags = do
+  m <- genBigModel
+  n <- choose (0, 6)
+  ds <- vectorOf n $ do
+    sev <- elements [SeverityError, SeverityWarning]
+    msg <- elements ["Couldn\x2019t match \x2018Text\x2019", "plain ascii", "\x65e5\x672c\x8a9e module \x2192 here", "caf\xe9 \x2026"]
+    file <- elements ["src/Mod1.hs", "src/Mod2.hs", "", "src/\x65e5.hs"]
+    line <- choose (0, 40)
+    pure (DiagnosticPayload sev (Just 83865) (SourceSpan file line 1 line 2) [msg] ["hint \x2022"] Nothing)
+  pure m { bmDiagnostics = ds, bmLifecycle = BuildFinished BuildFailed }
+
+isAsciiText :: Text -> Bool
+isAsciiText = T.all (< '\x80')
+
+prop_asciiGlyphSetRendersOnlyAscii :: Property
+prop_asciiGlyphSetRendersOnlyAscii = forAll genModelWithDiags $ \m ->
+  forAll (choose (4, 60)) $ \rows -> forAll (choose (20, 200)) $ \cols ->
+    let dims = TerminalDimensions rows cols
+        views = [ renderViewWithDimsAndCaps asciiCaps rasikaTheme dims v (Just 0) m
+                | v <- [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
+        summary = renderSummaryBlockWithCaps asciiCaps rasikaTheme m 1234567890
+        diags = [ formatDiagnosticWithCaps asciiCaps st d | d <- bmDiagnostics m, st <- [ErrorClassic, ErrorFriendly] ]
+        estimate = maybe "" (asciiFor GlyphAscii7) (renderEstimate (NoHistory 3))
+        outputs = views <> [summary, estimate] <> diags
+        frameFits = all (\l -> visibleWidth l <= cols) (concatMap T.lines (take 2 views))  -- graph and zen are width-bound
+        bad = filter (not . isAsciiText) outputs
+    in counterexample (T.unpack (T.take 300 (T.concat bad))) (null bad && frameFits)
+
+prop_unicodeGlyphSetUnchanged :: Property
+prop_unicodeGlyphSetUnchanged = forAll genModelWithDiags $ \m ->
+  let rich = defaultCaps { tcGlyphSet = GlyphRichUnicode }
+      dims = TerminalDimensions 30 120
+  in asciiFor GlyphRichUnicode (renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m)
+       == renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m
+     && any (not . isAsciiText) [renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m, renderSummaryBlockWithCaps rich rasikaTheme m 1]
+
+runAsciiUnitTests :: IO Bool
+runAsciiUnitTests = do
+  let ok = [ asciiOnly "a \x00b7 b \x2026 \x2192 \x00d7 \x250c\x2500\x2502\x2514" == "a . b ~ > x +-|+"
+           , T.length (asciiOnly "\x65e5\x672c") == 2                       -- one char each, never longer
+           , all (\t -> T.length (asciiOnly t) == T.length t) ["\x2026\x2026", "\x00b7x\x2192", "plain"]
+           , asciiFor GlyphBasicUtf8 "\x00b7" == "\x00b7" ]
+  unless (and ok) (putStrLn ("  ascii unit checks: " <> show ok))
+  pure (and ok)
+
+-- Item 7 / vision B3: a no-op build prints exactly one line.
+
+runNoOpTests :: IO Bool
+runNoOpTests = do
+  let u = "u"
+      mods st = Map.fromList [ (n, mkModuleInfo n u st Set.empty False Map.empty) | n <- ["A", "B", "C"] ]
+      model st outcome diags = initialModel
+        { bmUnits = Map.singleton u (mkUnitInfo u "p" (UnitCompleted 0) (mods st))
+        , bmLifecycle = outcome, bmDiagnostics = diags }
+      warn = DiagnosticPayload SeverityWarning Nothing (SourceSpan "A.hs" 1 1 1 2) ["w"] [] Nothing
+      noop = model ModPending (BuildFinished BuildSuccess) []
+      line = renderNoOpLine defaultCaps False noop 47000000
+      ok = [ ("no-op recognised", isNoOpBuild noop)
+           , ("compiled module is not a no-op", not (isNoOpBuild (model (ModDone 5 1) (BuildFinished BuildSuccess) [])))
+           , ("warning is not a no-op", not (isNoOpBuild (model ModPending (BuildFinished BuildSuccess) [warn])))
+           , ("failure is not a no-op", not (isNoOpBuild (model ModPending (BuildFinished BuildFailed) [])))
+           , ("cancelled is not a no-op", not (isNoOpBuild (model ModPending (BuildFinished BuildCancelled) [])))
+           , ("unfinished is not a no-op", not (isNoOpBuild (model ModPending BuildRunning [])))
+           , ("no graph still a no-op", isNoOpBuild initialModel { bmLifecycle = BuildFinished BuildSuccess })
+           , ("exact line", line == "buildr: up to date \x00b7 3 modules \x00b7 47ms\n")
+           , ("one line", length (T.lines line) == 1)
+           , ("was failing", renderNoOpLine defaultCaps True noop 47000000 == "buildr: up to date \x00b7 3 modules \x00b7 47ms \x00b7 was failing\n")
+           , ("singular", "1 module " `T.isInfixOf` renderNoOpLine defaultCaps False
+                (initialModel { bmUnits = Map.singleton u (mkUnitInfo u "p" UnitPlanned (Map.singleton "A" (mkModuleInfo "A" u ModPending Set.empty False Map.empty))) }) 1000000)
+           , ("no count without a graph", renderNoOpLine defaultCaps False initialModel 1000000 == "buildr: up to date \x00b7 1ms\n")
+           , ("ascii", renderNoOpLine asciiCaps False noop 47000000 == "buildr: up to date . 3 modules . 47ms\n") ]
+      parsed = partitionCliArgs False ["build", "--summary", "-j4", "lib:x"]
+      parseOk = case parsed of
+        InvokeCommand (CmdBuild o) -> cboSummary o && cboCabalArgs o == ["-j4"] && cboTargets o == ["lib:x"]
+        _ -> False
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-op: " <> n <> " failed: " <> show line))
+  unless parseOk (putStrLn ("  no-op: --summary parse failed: " <> show parsed))
+  pure (all snd ok && parseOk)
+
+-- Item 8 / vision B5: every number buildr displays traces to the events.
+
+-- | A random but well-formed build: plan, module graph, starts, phases with
+-- random times and allocations, finishes or failures, diagnostics, BuildDone.
+-- Timestamps advance by random non-round amounts so that a coincidental
+-- match with an invented number is unlikely.
+genEventStream :: Gen [Event]
+genEventStream = do
+  nUnits <- choose (1, 3)
+  let unitIds = [ UnitId ("u" <> T.pack (show k)) | k <- [1 .. nUnits] ]
+  modsPer <- vectorOf nUnits (choose (1, 5 :: Int))
+  let modsOf = [ (u, [ ModuleName ("M" <> T.pack (show j)) | j <- [1 .. n] ]) | (u, n) <- zip unitIds modsPer ]
+  steps <- infiniteListOf (choose (1000003, 400000000 :: Int64))
+  let ts = scanl1 (+) (1000000000 : steps)
+  body <- fmap concat $ forM modsOf $ \(u, ms) -> fmap concat $ forM (zip [1 :: Int ..] ms) $ \(k, mn) -> do
+    nPh <- choose (0, 3)
+    phs <- vectorOf nPh ((,,) <$> elements ["Parser", "Renamer/typechecker", "CodeGen"] <*> choose (2, 900) <*> choose (1000, 200000000))
+    outcome <- frequency [(6, pure (0 :: Int)), (1, pure 1), (1, pure 2)]
+    diag <- frequency [(3, pure Nothing), (1, Just <$> ((,,) <$> elements [SeverityError, SeverityWarning] <*> choose (1, 300) <*> choose (1, 80)))]
+    pure ( [PayloadModuleStarted u mn k (length ms) ("src/" <> T.unpack (unModuleName mn) <> ".hs") "" Nothing]
+        <> [ PayloadModulePhase u mn ph pms al | (ph, pms, al) <- phs ]
+        <> [ PayloadDiagnostic (Just u) (DiagnosticPayload sev (Just 30000) (SourceSpan ("src/" <> T.unpack (unModuleName mn) <> ".hs") ln col ln col) ["msg"] [] Nothing) | Just (sev, ln, col) <- [diag] ]
+        <> (case outcome of
+              0 -> [PayloadModuleFinished u mn]
+              1 -> [PayloadUnitFailed u 1 Nothing]
+              _ -> []) )
+  busy <- choose (0, 4)
+  totalSlots <- choose (1, 8)
+  let plan = PayloadPlanReady [ PlanUnit u (PackageName ("p" <> unUnitId u)) "1" "lib" StyleLocal [] Nothing | u <- unitIds ]
+      graphs = [ PayloadGraphKnown u [ ModuleNode mn "" False | mn <- ms ] [ GraphEdge (Just b) a False | (a, b) <- zip ms (drop 1 ms) ] | (u, ms) <- modsOf ]
+      payloads = [plan, PayloadSlotsChanged busy totalSlots] <> graphs <> map (\(_, x) -> x) [ (0 :: Int, b) | b <- body ]
+  pure [ mkEvent i t SrcGhc ValueReported p | (i, t, p) <- zip3 [1 ..] ts payloads ]
+
+data NumTok = TokMs Int64 | TokSec Text | TokSize Text | TokPlain Integer deriving stock (Eq, Show)
+
+-- | Numbers in rendered text, classified by unit. Digits inside identifiers
+-- (Mod12, GHC-83865, u1, x1.0) are skipped: they come from the event text.
+numberTokens :: Text -> [NumTok]
+numberTokens = go ' ' . T.unpack
+  where
+    go _ [] = []
+    go prev s@(c : cs)
+      | isDigitC c && not (isAlphaC prev || prev == '-' || prev == '_' || prev == '.' || prev == '/') =
+          let (intPart, r1) = span isDigitC s
+              (frac, r2) = case r1 of
+                ('.' : d : rest) | isDigitC d -> let (f, r) = span isDigitC (d : rest) in ('.' : f, r)
+                _ -> ("", r1)
+              numTxt = intPart <> frac
+              lastC = last numTxt
+          in case r2 of
+               ('m' : 's' : r) | not (startsAlpha r) -> TokMs (read intPart) : go 's' r
+               ('s' : r) | not (startsAlpha r) -> TokSec (T.pack numTxt) : go 's' r
+               (' ' : r) | Just (u, r') <- sizeUnit r -> TokSize (T.pack (intPart <> " " <> u)) : go 'B' r'
+               _ | null frac -> TokPlain (read intPart) : go lastC r2
+                 | otherwise -> go lastC r2
+      | otherwise = go c cs
+    sizeUnit r = case r of
+      ('K' : 'B' : r') | not (startsAlpha r') -> Just ("KB", r')
+      ('M' : 'B' : r') | not (startsAlpha r') -> Just ("MB", r')
+      ('G' : 'B' : r') | not (startsAlpha r') -> Just ("GB", r')
+      ('B' : r') | not (startsAlpha r') -> Just ("B", r')
+      _ -> Nothing
+    startsAlpha r = case r of (x : _) -> isAlphaC x; [] -> False
+    isDigitC x = x >= '0' && x <= '9'
+    isAlphaC x = (x >= 'a' && x <= 'z') || (x >= 'A' && x <= 'Z')
+
+prop_everyDisplayedNumberTracesToEvents :: Property
+prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
+  forAll (elements [BuildSuccess, BuildFailed]) $ \outcome ->
+  let lastT = maximum (0 : map eventTimestamp evs0)
+      firstT = minimum (map eventTimestamp evs0)
+      wallNs = lastT - firstT
+      evs = evs0 <> [mkEvent 9999 (lastT + 1) SrcBuildr ValueDerived (PayloadBuildDone outcome (BuildCounts 0 0 0 0 0) wallNs)]
+      m = foldEvents initialModel evs
+      dims = TerminalDimensions 80 400
+      rendered = [ stripAnsi (renderViewWithDimsAndCaps defaultCaps rasikaTheme dims v Nothing m) | v <- [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear] ]
+              <> [ stripAnsi (renderSummaryBlockWithCaps defaultCaps rasikaTheme m wallNs) ]
+      toks = concatMap numberTokens rendered
+      -- what the events actually contain
+      phaseMs = [ ms | e <- evs, PayloadModulePhase _ _ _ ms _ <- [eventPayload e] ]
+      allocs  = [ a | e <- evs, PayloadModulePhase _ _ _ _ a <- [eventPayload e] ]
+      perModule f = [ sum xs | xs <- Map.elems (Map.fromListWith (<>) [ ((u, mn), [f p]) | e <- evs, p@(PayloadModulePhase u mn _ _ _) <- [eventPayload e] ]) ]
+      msOf (PayloadModulePhase _ _ _ ms _) = ms
+      msOf _ = 0
+      alOf (PayloadModulePhase _ _ _ _ a) = a
+      alOf _ = 0
+      stamps = map eventTimestamp evs
+      diffsMs = [ (a - b) `div` 1000000 | a <- stamps, b <- stamps, a >= b ]
+      round10Diffs = [ ((a - b + 5000000) `div` 10000000) * 10 | a <- stamps, b <- stamps, a >= b ]
+      -- independent critical path: brute force within each unit (modules are keyed by unit)
+      perUnitPath = [ bruteForcePath m { bmUnits = Map.singleton k u } | (k, u) <- Map.toList (bmUnits m) ]
+      -- Dashboard Rev 1.2 §11 also weights compiling/incomplete modules by reported phase sum or elapsed ms.
+      bruteForceMeasuredPath um =
+        let mods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits um))
+            byName = Map.fromList [ (miName x, x) | x <- mods ]
+            w x =
+              let psum = sum (map fst (Map.elems (miPhases x)))
+              in if psum > 0
+                   then psum
+                   else case miTiming x of
+                          Just t | Just d <- mtDurationMs t, d > 0 -> d
+                          _ -> case miStatus x of
+                                 ModDone d _ | d > 0 -> d
+                                 ModCompiling _ | Just s <- miStartNs x, bmClockNs um > s -> (bmClockNs um - s) `div` 1000000
+                                 _ -> 0
+            go seen x = w x + maximum (0 : [ go (miName x : seen) d | dn <- Set.toList (miDependencies x)
+                                                                   , dn `notElem` (miName x : seen)
+                                                                   , Just d <- [Map.lookup dn byName] ])
+        in maximum (0 : map (go []) mods)
+      perUnitMeasuredPath = [ bruteForceMeasuredPath m { bmUnits = Map.singleton k u } | (k, u) <- Map.toList (bmUnits m) ]
+      timeCands = phaseMs <> perModule msOf <> diffsMs <> round10Diffs <> perUnitPath <> perUnitMeasuredPath <> [wallNs `div` 1000000, 0]
+      sizeCands = allocs <> perModule alOf <> [0]
+      rawInts = [ read (T.unpack d) :: Integer | d <- digitRuns (T.pack (concatMap (BSC8.unpack . encodeEventLine) evs)) ]
+      nMods = sum [ Map.size (uiModules u) | u <- Map.elems (bmUnits m) ]
+      bound = toInteger (nMods + Map.size (bmUnits m) + length (bmDiagnostics m))
+      phasePercents = map (toInteger . psPercent)
+        (phaseDistributionLargestRemainder (Map.fromListWith (+) [ (ph, ms) | e <- evs, PayloadModulePhase _ _ ph ms _ <- [eventPayload e], ms > 0 ]))
+      percents = [ (100 * a) `div` b | a <- [0 .. bound], b <- [1 .. bound], a <= b ] <> phasePercents
+      secOf ms = formatDurationMs ms
+      okTok t = case t of
+        TokMs v   -> v `elem` timeCands
+        TokSec v  -> (v <> "s") `elem` map secOf timeCands
+        TokSize v -> v `elem` map formatBytes sizeCands
+        TokPlain v -> v `elem` rawInts || (v >= 0 && v <= bound) || v `elem` percents || v `elem` map toInteger timeCands
+      bad = filter (not . okTok) toks
+  in counterexample ("untraceable numbers: " <> show (take 8 bad)) (null bad)
+  where
+    digitRuns t = filter (not . T.null) (T.split (\c -> c < '0' || c > '9') t)
+
+-- | Fewest facts: modules that finish with no timing at all must not get an
+-- invented duration (the model used to say 1ms).
+runNullDataTest :: IO Bool
+runNullDataTest = do
+  let u = "u"
+      evs = [ ev 1 (PayloadPlanReady [pu u "p"])
+            , ev 2 (PayloadModuleFinished u "Never.Started")
+            , ev 3 (PayloadModuleStarted u "A" 1 1 "" "" Nothing)
+            , ev 3 (PayloadModuleFinished u "A") ]     -- same timestamp: elapsed 0
+      m = foldEvents initialModel evs
+      st n = miStatus <$> (Map.lookup u (bmUnits m) >>= Map.lookup n . uiModules)
+      ok = st "Never.Started" == Just (ModDone 0 0) && st "A" == Just (ModDone 0 0)
+  unless ok (putStrLn ("  null data: " <> show (st "Never.Started", st "A")))
+  pure ok
+
+-- | F-29: Live render FPS cap is unified at 15 fps in Buildr.Caps and shared
+-- across Buildr.Benchmark and Buildr.Cli.Tui.liveRenderLoop.
+runFpsCapTests :: IO Bool
+runFpsCapTests = do
+  tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
+  let pureOk = targetRenderFps == 15
+            && renderMinIntervalNs == (1_000_000_000 `div` 15)
+            && throttleMinIntervalMs == renderMinIntervalMs
+      usesShared = "minGapNs = renderMinIntervalNs" `T.isInfixOf` tuiSrc
+                && not ("50000000" `T.isInfixOf` tuiSrc)
+                && not ("50_000_000" `T.isInfixOf` tuiSrc)
+      ok = pureOk && usesShared
+  unless ok $
+    putStrLn ("  F-29 fps cap mismatch: pureOk=" <> show pureOk <> " usesShared=" <> show usesShared)
+  pure ok
+
+prop_estimateCpuMatchesTargetFps :: NonNegative Double -> Property
+prop_estimateCpuMatchesTargetFps (NonNegative frameMs) =
+  estimateCpuUsageAt15Fps frameMs === estimateCpuUsageAtTargetFps frameMs
+
+-- | F-19: parseTimingLine locks real GHC 9.10.3 -ddump-timings lines (ms units),
+-- preserves 0 ms for sub-0.5 ms phases, and rejects non-finite/negative values.
+runTimingLineTests :: IO Bool
+runTimingLineTests = do
+  let cases =
+        [ parseTimingLine "Parser [T]: alloc=92232 time=0.105"
+            == Just ("Parser", 0, 92232)
+        , parseTimingLine "Renamer/typechecker [T]: alloc=13577736 time=12.595"
+            == Just ("Renamer/typechecker", 13, 13577736)
+        , parseTimingLine "CodeGen [T]: alloc=965736 time=0.503"
+            == Just ("CodeGen", 1, 965736)
+        , parseTimingLine "Parser [T]: alloc=92232 time=NaN" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=Infinity" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=-Infinity" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=-0.2" == Nothing
+        , parseTimingLine "Parser [T]: alloc=-1 time=0.2" == Nothing
+        , parseTimingLine "Parser [T]: alloc=92232 time=1e30" == Nothing
+        ]
+      ok = and cases
+  unless ok (putStrLn ("  F-19 parseTimingLine cases failed: " <> show cases))
+  pure ok
+
+prop_parseTimingLineNoFloor :: Property
+prop_parseTimingLineNoFloor = forAll (choose (0.0 :: Double, 0.49)) $ \t ->
+  let line = "Parser [M]: alloc=100 time=" <> T.pack (show t)
+  in parseTimingLine line === Just ("Parser", 0, 100)
+
+prop_parseTimingLineRejectsNegative :: Positive Double -> Property
+prop_parseTimingLineRejectsNegative (Positive t) =
+  let line = "Parser [M]: alloc=100 time=-" <> T.pack (show t)
+  in parseTimingLine line === Nothing
+
