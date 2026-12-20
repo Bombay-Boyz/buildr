@@ -18,6 +18,7 @@
 module Main (main) where
 
 import Audit (runAuditTests)
+import TestPaths (requireFixture)
 import Buildr.Benchmark
 import Buildr.Cli
 import Buildr.Config
@@ -452,39 +453,36 @@ runBoundaryTests = do
       pure False
 
 -- | Replay log golden tests against stored fixtures (§21).
+-- Fails loudly if required fixtures are missing (no silent skip; audit H-04).
 runGoldenReplayTests :: IO Bool
 runGoldenReplayTests = do
   putStrLn "Running Golden Replay log tests..."
-  let successLogPath = "fixtures/sample-success.jsonl"
-      failureLogPath = "fixtures/sample-failure.jsonl"
+  successLogPath <- requireFixture "fixtures/sample-success.jsonl"
+  failureLogPath <- requireFixture "fixtures/sample-failure.jsonl"
+  -- Negative check: requireFixture must throw on a missing asset.
+  missingRes <- try (requireFixture "fixtures/__definitely_missing__.jsonl") :: IO (Either SomeException FilePath)
+  let missingOk = case missingRes of
+        Left _  -> True
+        Right _ -> False
+  succBytes <- BS.readFile successLogPath
+  let succEvents = mapMaybe decodeEventLine (BSC8.lines succBytes)
+      succModel = foldEvents initialModel succEvents
+      succZen = renderZenView succModel
+      succLinear = renderLinearView succModel
+      succInv = checkModelInvariants succModel
+      succOk = T.isInfixOf "3/3" succZen && T.isInfixOf "100 percent" succLinear && succInv
 
-  succExists <- doesFileExist successLogPath
-  failExists <- doesFileExist failureLogPath
+  failBytes <- BS.readFile failureLogPath
+  let failEvents = mapMaybe decodeEventLine (BSC8.lines failBytes)
+      failModel = foldEvents initialModel failEvents
+      failInv = checkModelInvariants failModel
+      failOk = failInv
 
-  if not (succExists && failExists)
-    then do
-      putStrLn "  Skipping golden tests: fixture files missing"
-      pure True
-    else do
-      succBytes <- BS.readFile successLogPath
-      let succEvents = mapMaybe decodeEventLine (BSC8.lines succBytes)
-          succModel = foldEvents initialModel succEvents
-          succZen = renderZenView succModel
-          succLinear = renderLinearView succModel
-          succInv = checkModelInvariants succModel
-          succOk = T.isInfixOf "3/3" succZen && T.isInfixOf "100 percent" succLinear && succInv
-
-      failBytes <- BS.readFile failureLogPath
-      let failEvents = mapMaybe decodeEventLine (BSC8.lines failBytes)
-          failModel = foldEvents initialModel failEvents
-          failInv = checkModelInvariants failModel
-          failOk = failInv
-
-      let goldenOk = succOk && failOk
-      if goldenOk
-        then putStrLn "  Golden Replay log tests: PASS"
-        else putStrLn "  Golden Replay log tests: FAIL"
-      pure goldenOk
+  let goldenOk = succOk && failOk && missingOk
+  if goldenOk
+    then putStrLn "  Golden Replay log tests: PASS"
+    else putStrLn ("  Golden Replay log tests: FAIL (succ=" <> show succOk <> ", fail=" <> show failOk <> ", missingGuard=" <> show missingOk <> ")")
+  pure goldenOk
 
 -- | Generator for ViewMode
 genViewMode :: Gen ViewMode
@@ -1302,15 +1300,9 @@ firstJustM f (x : xs) = f x >>= maybe (firstJustM f xs) (pure . Just)
 runNonHaskellProducerTests :: IO Bool
 runNonHaskellProducerTests = do
   putStrLn "Running non-Haskell compiler producer integration test (buildr-clang, §23 Phase 3)..."
-  let producerScript = "examples/clang-producer/buildr-clang"
-      sourceFile = "examples/clang-producer/main.c"
-  scriptExists <- doesFileExist producerScript
-  srcExists <- doesFileExist sourceFile
-  if not (scriptExists && srcExists)
-    then do
-      putStrLn "  Non-Haskell producer test skipped: source files not found"
-      pure False
-    else do
+  producerScript <- requireFixture "examples/clang-producer/buildr-clang"
+  sourceFile <- requireFixture "examples/clang-producer/main.c"
+  do
       -- A real compiler, if any is installed. Without one the producer must
       -- report a failure (it used to "simulate" a successful compile).
       mCc <- firstJustM findExecutable ["clang", "gcc", "cc"]

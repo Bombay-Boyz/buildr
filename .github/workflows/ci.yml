@@ -96,13 +96,17 @@ jobs:
           ! grep -q "cannot encode" c-locale.txt
 
   sdist-check:
-    name: cabal check & sdist test (GHC ${{ matrix.ghc }})
-    runs-on: ubuntu-latest
+    name: cabal check & sdist test (${{ matrix.os }} / GHC ${{ matrix.ghc }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-latest]
         ghc: ["9.10.1", "9.12.2"]
+        include:
+          - os: windows-latest
+            ghc: "9.10.1"
     steps:
       - uses: actions/checkout@v4
       - uses: haskell-actions/setup@v2
@@ -112,6 +116,7 @@ jobs:
       - name: cabal check
         run: cabal check
       - name: Unpack sdist and run test suite (no -Werror)
+        shell: bash
         run: |
           cabal sdist
           d=$(mktemp -d)

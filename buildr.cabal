@@ -166,7 +166,9 @@ test-suite buildr-test
     import:           warnings
     type:             exitcode-stdio-1.0
     main-is:          Spec.hs
-    other-modules:    Audit
+    other-modules:
+        Audit
+        TestPaths
     hs-source-dirs:   test
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
     build-depends:

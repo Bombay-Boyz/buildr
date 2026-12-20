@@ -90,6 +90,7 @@ import System.Process ( StdStream (..), createProcess, getPid, waitForProcess )
 #endif
 import System.Timeout ( timeout )
 import Test.QuickCheck
+import TestPaths (requireFixture)
 
 -- Minimal VT screen emulator (R-01)
 --
@@ -672,7 +673,8 @@ runProtocolConformanceTests = do
                , "examples/demo/multi/events/multi-clean.jsonl", "examples/demo/multi/events/multi-failure.jsonl"
                , "fixtures/sample-success.jsonl", "fixtures/sample-failure.jsonl" ]
   bad <- fmap concat $ mapM (\f -> do
-           ls <- filter (not . BSC8.null) . BSC8.lines <$> BSC8.readFile f
+           fp <- requireFixture f
+           ls <- filter (not . BSC8.null) . BSC8.lines <$> BSC8.readFile fp
            pure [ f <> ":" <> show i | (i, l) <- zip [1 :: Int ..] ls, Nothing <- [decodeEventLine l] ]) traces
   unless specOk (putStrLn "  protocol: spec §3.8 Diagnostic example does not decode")
   unless ownOk (putStrLn "  protocol: own Diagnostic encoding does not round-trip")
@@ -708,7 +710,8 @@ runSmallDefectTests = do
 -- re-encoding must use exactly the spec's field names (pending A1).
 runSpecExamplesTest :: IO Bool
 runSpecExamplesTest = do
-  doc <- TIO.readFile "docs/event-protocol-v1.md"
+  docPath <- requireFixture "docs/event-protocol-v1.md"
+  doc <- TIO.readFile docPath
   let blocks = [ b | (i, b) <- zip [0 :: Int ..] (T.splitOn "```" doc), odd i, "json\n" `T.isPrefixOf` b ]
       candidates = [ T.strip l | b <- blocks, l <- jsonObjects (T.drop 5 b) ]
       envelopeOnly c = case Aeson.decodeStrict (TE.encodeUtf8 c) :: Maybe Aeson.Value of
@@ -2190,7 +2193,8 @@ runStep4DashboardTests = do
 
       -- DASH-13: Checked-in fixtures decode cleanly (and malformed reports incomplete)
       loadFixture p = do
-        raw <- BSC8.lines <$> BSC8.readFile ("fixtures/dashboard" </> p)
+        fp <- requireFixture ("fixtures/dashboard" </> p)
+        raw <- BSC8.lines <$> BSC8.readFile fp
         pure (validateEventLines raw)
   vrOk <- loadFixture "complete-success.jsonl"
   vrWarn <- loadFixture "partial-warnings.jsonl"
