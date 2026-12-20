@@ -881,26 +881,88 @@ runMultiPackageTests = do
 
 -- Dependency rule: pure modules import no IO adapter and
 -- have no IO in their signatures. Compare is pure except its persistence.
+-- Layering rule (M-03c): every Buildr.* module may only import from its own
+-- layer or lower (foundation < protocol < pureCore < render < adapter < cli).
 runArchitectureTest :: IO Bool
 runArchitectureTest = do
-  let pureMods = ["Event", "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "View", "Dashboard", "Editor", "Caps", "Width", "Compare", "Terminal/Sanitize"]
+  let pureMods =
+        [ "Event", "Event/Protocol", "Event/GhcParse", "Event/Validate"
+        , "Error", "Grammar", "Theme", "Model", "Replay", "Estimate"
+        , "View", "Dashboard", "Render/Diagnostic", "Editor", "Caps"
+        , "Width", "Compare", "Terminal/Sanitize"
+        ]
       adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
       ioAllowed = ["Compare"]
+      -- Layer table (0 = foundation .. 5 = cli).
+      layerOf :: Text -> Maybe Int
+      layerOf m = lookup m
+        [ ("Buildr.Error", 0), ("Buildr.Exception", 0), ("Buildr.Grammar", 0)
+        , ("Buildr.Theme", 0), ("Buildr.Width", 0), ("Buildr.Terminal.Sanitize", 0)
+        , ("Buildr.Event.Protocol", 0)
+        , ("Buildr.Event.GhcParse", 1), ("Buildr.Event.Validate", 1), ("Buildr.Event", 1)
+        , ("Buildr.Model", 2), ("Buildr.Editor", 2), ("Buildr.Estimate", 2)
+        , ("Buildr.Replay", 2), ("Buildr.Caps", 2), ("Buildr.Render.Diagnostic", 2)
+        , ("Buildr.Dashboard", 3), ("Buildr.View", 3), ("Buildr.Core", 3)
+        , ("Buildr.Utf8", 4), ("Buildr.Lock", 4), ("Buildr.History", 4)
+        , ("Buildr.Compare", 4), ("Buildr.Config", 4), ("Buildr.Graph", 4)
+        , ("Buildr.Hinsight", 4), ("Buildr.Ipc", 4), ("Buildr.Plan", 4)
+        , ("Buildr.Signal", 4), ("Buildr.Terminal", 4), ("Buildr.Benchmark", 4)
+        , ("Buildr.Cli.Args", 5), ("Buildr.Cli.Watch", 5), ("Buildr.Cli.Toolchain", 5)
+        , ("Buildr.Cli.Tui", 5), ("Buildr.Cli.Replay", 5), ("Buildr.Cli.Build", 5)
+        , ("Buildr.Cli", 5)
+        ]
+      allLayeredMods =
+        [ "Error", "Exception", "Grammar", "Theme", "Width", "Terminal/Sanitize"
+        , "Event/Protocol", "Event/GhcParse", "Event/Validate", "Event"
+        , "Model", "Editor", "Estimate", "Replay", "Caps", "Render/Diagnostic"
+        , "Dashboard", "View", "Core"
+        , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
+        , "Ipc", "Plan", "Signal", "Terminal", "Benchmark"
+        , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay", "Cli/Build", "Cli"
+        ]
+      importedMod ws = case filter (/= "qualified") (drop 1 ws) of
+        (x : _) -> x
+        []      -> ""
   bad <- fmap concat $ forM pureMods $ \m -> do
     src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
     let ls = T.lines src
         imports = [ T.words l | l <- ls, "import " `T.isPrefixOf` l ]
-        importedMod ws = case filter (/= "qualified") (drop 1 ws) of
-          (x : _) -> x
-          []      -> ""
         badImports = [ importedMod ws | ws <- imports, importedMod ws `elem` adapters ]
         ioSigs = [ l | l <- ls, "::" `T.isInfixOf` l, any (`T.isInfixOf` l) [" IO ", "-> IO", ":: IO"] ]
     pure ([ m <> " imports " <> i | i <- badImports ]
           <> [ m <> " has IO: " <> T.strip l | m `notElem` ioAllowed, l <- ioSigs ])
+  layerBad <- fmap concat $ forM allLayeredMods $ \m -> do
+    let modName = "Buildr." <> T.replace "/" "." m
+    src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
+    let imports = [ importedMod (T.words l) | l <- T.lines src, "import " `T.isPrefixOf` l ]
+        bImports = [ i | i <- imports, "Buildr." `T.isPrefixOf` i ]
+    case layerOf modName of
+      Nothing -> pure [ "unlayered module: " <> modName ]
+      Just myLayer -> pure $ concatMap (\imp ->
+        case layerOf imp of
+          Nothing -> [ modName <> " imports unlayered " <> imp ]
+          Just impLayer
+            | impLayer > myLayer ->
+                [ modName <> " (layer " <> T.pack (show myLayer) <> ") imports higher layer " <> imp <> " (layer " <> T.pack (show impLayer) <> ")" ]
+            | otherwise -> []
+        ) bImports
   -- H-01: Buildr.Cli.Tui.consolePrintAbove must accept SafeText, never raw Text.
   tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
   let cpaSigOk = any (\l -> "consolePrintAbove ::" `T.isPrefixOf` l && "SafeText -> IO ()" `T.isInfixOf` l) (T.lines tuiSrc)
-      bad' = if cpaSigOk then bad else "Tui.consolePrintAbove does not require SafeText" : bad
+  -- M-03c: Buildr.Cli Console effect captures command output without touching stdout.
+  conRef <- newIORef ([] :: [Text])
+  let capConsole = Console
+        { conOut   = \t -> modifyIORef' conRef (<> [t])
+        , conOutLn = \t -> modifyIORef' conRef (<> [t <> "\n"])
+        , conErrLn = \t -> modifyIORef' conRef (<> ["ERR:" <> t <> "\n"])
+        }
+  runThemeWith capConsole ["list"]
+  conLines <- readIORef conRef
+  let conOk = any ("Available themes:" `T.isInfixOf`) conLines && any ("rasika" `T.isInfixOf`) conLines
+      bad' = (if cpaSigOk then [] else ["Tui.consolePrintAbove does not require SafeText"])
+          <> (if conOk then [] else ["Cli.runThemeWith did not write through Console effect"])
+          <> bad
+          <> layerBad
   forM_ bad' $ \b -> putStrLn ("  architecture: " <> T.unpack b)
   pure (null bad')
 

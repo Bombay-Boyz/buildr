@@ -31,19 +31,29 @@ module Buildr.Cli
   , isCabalQueryArg
   , parseJobSlots
   , validateTraceTargets
+    -- * Console Effect (audit M-03)
+  , Console (..)
+  , ioConsole
     -- * Execution & Routing
   , runBuildrCli
   , runCabalBuildrCli
   , executeInvocation
+  , executeInvocationWith
   , executeCabalQuery
   , runCommand
+  , runCommandWith
   , runBuild
   , runWatch
   , runWhy
+  , runWhyWith
   , runReplay
+  , runReplayWith
   , runStats
+  , runStatsWith
   , runTheme
+  , runThemeWith
   , runDoctor
+  , runDoctorWith
   , resolveCompanionBinary
     -- * Watch Mode Helpers (§18)
   , isSourceFile
@@ -139,7 +149,7 @@ import System.Environment ( getEnvironment )
 import System.Exit
     ( ExitCode(..), exitFailure, exitSuccess, exitWith )
 import System.FilePath ( (</>) )
-import System.IO ( hIsTerminalDevice, hPutStrLn, stderr, stdin, stdout )
+import System.IO ( hIsTerminalDevice, stderr, stdin, stdout )
 import System.Process
     ( CreateProcess(..),
       StdStream(..),
@@ -155,10 +165,25 @@ import qualified Data.ByteString.Char8 as BSC8 ( lines )
 import Control.Monad ( when )
 import qualified Data.Map.Strict as Map ( toList )
 import Data.Text ( Text )
-import qualified Data.Text as T ( breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines, unpack )
+import qualified Data.Text as T ( breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines )
 import qualified Data.Text.Encoding as TE ( encodeUtf8 )
 import qualified Data.Text.IO as TIO
     ( hPutStrLn, putStr, putStrLn )
+
+-- | Console output sink record for testable CLI command execution (audit M-03).
+data Console = Console
+  { conOut   :: Text -> IO ()
+  , conOutLn :: Text -> IO ()
+  , conErrLn :: Text -> IO ()
+  }
+
+-- | Default production console writing to @stdout@ and @stderr@.
+ioConsole :: Console
+ioConsole = Console
+  { conOut   = TIO.putStr
+  , conOutLn = TIO.putStrLn
+  , conErrLn = TIO.hPutStrLn stderr
+  }
 
 -- | Direct execution entry point for standalone @buildr@ binary.
 runBuildrCli :: [String] -> IO ()
@@ -172,19 +197,23 @@ runCabalBuildrCli args =
 
 -- | Executes a parsed invocation according to CLI dispatch rules (§18).
 executeInvocation :: Bool -> CliInvocation -> IO ()
-executeInvocation isPlugin = \case
+executeInvocation = executeInvocationWith ioConsole
+
+-- | Executes a parsed invocation using the provided 'Console' sink.
+executeInvocationWith :: Console -> Bool -> CliInvocation -> IO ()
+executeInvocationWith con isPlugin = \case
   InvokeCabalQuery qtype cabalArgs ->
     executeCabalQuery qtype cabalArgs
   InvokeCommand cmd ->
-    runCommand cmd
+    runCommandWith con cmd
   InvokeHelp maybeTopic -> do
-    putStrLn (formatCliHelp isPlugin maybeTopic)
+    conOutLn con (T.pack (formatCliHelp isPlugin maybeTopic))
     exitSuccess
   InvokeVersion -> do
-    putStrLn formatCliVersion
+    conOutLn con (T.pack formatCliVersion)
     exitSuccess
   InvokeFailure errText -> do
-    TIO.hPutStrLn stderr errText
+    conErrLn con errText
     exitWith (ExitFailure 2)
 
 -- | Executes informational and query operations directly through Cabal (§18).
@@ -204,9 +233,13 @@ executeCabalQuery qtype args = do
 
 -- | Executes the selected CLI command.
 runCommand :: Command -> IO ()
-runCommand = \case
-  CmdDoctor -> runDoctor
-  CmdReplay opts -> runReplay opts
+runCommand = runCommandWith ioConsole
+
+-- | Executes the selected CLI command using the provided 'Console' sink.
+runCommandWith :: Console -> Command -> IO ()
+runCommandWith con = \case
+  CmdDoctor -> runDoctorWith con
+  CmdReplay opts -> runReplayWith con opts
   CmdBuild cliOpts -> do
     let cliConfig = BuildConfig
           { cfgViewMode     = cboViewMode cliOpts
@@ -218,7 +251,7 @@ runCommand = \case
     res <- resolveEffectiveConfig cliConfig
     case res of
       Left err -> do
-        TIO.hPutStrLn stderr (describeConfigError err)
+        conErrLn con (describeConfigError err)
         exitWith (ExitFailure 2)
       Right resolved -> do
         let opts = BuildOpts
@@ -236,9 +269,9 @@ runCommand = \case
         buildRes <- runBuild opts
         exitWith (runBuildResultToExitCode buildRes)
   CmdWatch (WatchOpts targets) -> runWatch targets
-  CmdWhy (WhyOpts modName maybeUnit) -> runWhy modName maybeUnit
-  CmdStats (StatsOpts maybeDir) -> runStats maybeDir
-  CmdTheme (ThemeOpts subargs) -> runTheme subargs
+  CmdWhy (WhyOpts modName maybeUnit) -> runWhyWith con modName maybeUnit
+  CmdStats (StatsOpts maybeDir) -> runStatsWith con maybeDir
+  CmdTheme (ThemeOpts subargs) -> runThemeWith con subargs
 
 -- | Severity for an individual @buildr doctor@ environment check (audit F-22).
 data DoctorStatus
@@ -297,8 +330,12 @@ roundTo1dp x = fromIntegral (round (x * 10.0) :: Int) / 10.0
 
 -- | Environment diagnostic and compatibility validator per §7, §8.3, §15, §18, and §19.
 runDoctor :: IO ()
-runDoctor = do
-  putStrLn "buildr doctor: running environment health check..."
+runDoctor = runDoctorWith ioConsole
+
+-- | Environment diagnostic using the provided 'Console' sink.
+runDoctorWith :: Console -> IO ()
+runDoctorWith con = do
+  conOutLn con "buildr doctor: running environment health check..."
   resCabal <- trySync (readProcessWithExitCode "cabal" ["--numeric-version"] "")
   resGhc <- trySync (readProcessWithExitCode "ghc" ["--numeric-version"] "")
   let cabalVer = case resCabal of
@@ -340,7 +377,7 @@ runDoctor = do
         DocWarning -> "WARN"
         DocBlocker -> "BLOCKER"
   mapM_ (\(st, name, detail) ->
-    TIO.putStrLn ("  [" <> statusTag st <> "] " <> name <> ": " <> detail)
+    conOutLn con ("  [" <> statusTag st <> "] " <> name <> ": " <> detail)
     ) checks
 
   -- Check IPC transport abstraction (§7, §23, §24)
@@ -349,57 +386,61 @@ runDoctor = do
       ipcDesc = case ipcTransport of
         TransportWindowsNamedPipe -> "Windows Named Pipe per session (\\\\.\\pipe\\buildr-<session>; untested on Windows)"
         TransportUnixSocket       -> "Unix domain socket per session, in a private (0700) per-user directory"
-  putStrLn ("  IPC transport: " <> ipcDesc)
+  conOutLn con ("  IPC transport: " <> ipcDesc)
 
   -- Check Terminal Dimensions and VT Sequence Capabilities (§7, §17, §19)
   dims <- getTerminalDimensions
   caps <- detectTerminalCaps
-  putStrLn ("  Terminal size: " <> show (tdCols dims) <> " cols x " <> show (tdRows dims) <> " rows")
+  conOutLn con ("  Terminal size: " <> T.pack (show (tdCols dims)) <> " cols x " <> T.pack (show (tdRows dims)) <> " rows")
   let colorDesc = case tcColorDepth caps of
         DepthTrueColor24 -> "24-bit TrueColor"
         DepthPalette256  -> "ANSI 256 color (automatic downgrade)"
         DepthAnsi16      -> "ANSI 16 color (high-intensity)"
         DepthMonochrome  -> "monochrome (NO_COLOR set)"
-  putStrLn ("  Color support: " <> colorDesc)
+  conOutLn con ("  Color support: " <> colorDesc)
   let vtFeatures = filter (not . null)
         [ if tcOsc8Hyperlinks caps then "OSC 8 Hyperlinks" else ""
         , if tcOsc9Progress caps then "OSC 9;4 Taskbar Progress" else ""
         , if tcUndercurl caps then "SGR 4:3 Undercurl" else ""
         ]
       vtDesc = if null vtFeatures then "standard ANSI escapes" else intercalate ", " vtFeatures
-  putStrLn ("  VT features:   " <> vtDesc)
+  conOutLn con ("  VT features:   " <> T.pack vtDesc)
 
   -- §15 hinsight exact version gate verification
   gate <- checkHinsightGate (T.pack ghcVer)
-  TIO.putStrLn ("  hinsight:      " <> formatGateNote gate)
+  conOutLn con ("  hinsight:      " <> formatGateNote gate)
 
   let blockers = length [ () | (DocBlocker, _, _) <- checks ]
       warnings = length [ () | (DocWarning, _, _) <- checks ]
   if blockers > 0
     then do
-      hPutStrLn stderr ("buildr doctor: " <> show blockers <> " blocker(s), " <> show warnings <> " warning(s).")
+      conErrLn con ("buildr doctor: " <> T.pack (show blockers) <> " blocker(s), " <> T.pack (show warnings) <> " warning(s).")
       exitFailure
     else if warnings > 0
-      then putStrLn ("Environment usable with " <> show warnings <> " warning(s).")
-      else putStrLn "Environment is ready for buildr."
+      then conOutLn con ("Environment usable with " <> T.pack (show warnings) <> " warning(s).")
+      else conOutLn con "Environment is ready for buildr."
 
 -- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
 runReplay :: ReplayOpts -> IO ()
-runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = do
+runReplay = runReplayWith ioConsole
+
+-- | Replays a recorded Event Protocol v1 JSON log file using the provided 'Console' sink.
+runReplayWith :: Console -> ReplayOpts -> IO ()
+runReplayWith con (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
       vr = validateEventLines rawLines
       events = svrAcceptedEvents vr
   -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies (audit F-18)
-  mapM_ (\a -> TIO.hPutStrLn stderr ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
+  mapM_ (\a -> conErrLn con ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
   when (length (svrAnomalies vr) > 10) $
-    hPutStrLn stderr ("buildr replay: ... and " <> show (length (svrAnomalies vr) - 10) <> " more protocol anomaly(ies)")
+    conErrLn con ("buildr replay: ... and " <> T.pack (show (length (svrAnomalies vr) - 10)) <> " more protocol anomaly(ies)")
   case svrFinality vr of
-    StreamIncomplete msg -> hPutStrLn stderr ("buildr replay: trace incomplete (" <> T.unpack msg <> ")")
+    StreamIncomplete msg -> conErrLn con ("buildr replay: trace incomplete (" <> msg <> ")")
     StreamComplete       -> pure ()
   if null events && not (null rawLines)
     then do
-      TIO.putStrLn "Warning: no valid Event Protocol v1 events decoded from log."
+      conOutLn con "Warning: no valid Event Protocol v1 events decoded from log."
       exitFailure
     else do
       let partialConfig = BuildConfig
@@ -415,7 +456,7 @@ runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = 
           Just t  -> pure (fromMaybe rasikaTheme (getThemeByName (T.pack t)))
           Nothing -> pure rasikaTheme
         Left err -> do
-          TIO.hPutStrLn stderr (describeConfigError err)
+          conErrLn con (describeConfigError err)
           exitWith (ExitFailure 2)
 
       dims <- getTerminalDimensions
@@ -432,19 +473,23 @@ runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = 
                   finality = case svrFinality vr of
                     StreamIncomplete _ -> FinalInterrupted
                     StreamComplete     -> bmFinality finalModel
-              TIO.putStr (renderDashboard caps theme dims opts finality finalModel)
+              conOut con (renderDashboard caps theme dims opts finality finalModel)
             else do
               let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
-              TIO.putStr (if "\n" `T.isSuffixOf` out then out else out <> "\n")
+              conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
         else runTimedReplay caps theme viewMode speed startPaused events
       exitSuccess
 
 -- | Why mode showing rebuild reasons and interface diffs (§14, §18).
 runWhy :: String -> Maybe String -> IO ()
-runWhy modName maybeUnit = do
-  putStrLn "================================================================================"
-  putStrLn ("=== buildr why: Inspecting Rebuild Reasons for " <> modName <> " ===")
-  putStrLn "================================================================================"
+runWhy = runWhyWith ioConsole
+
+-- | Why mode using the provided 'Console' sink.
+runWhyWith :: Console -> String -> Maybe String -> IO ()
+runWhyWith con modName maybeUnit = do
+  conOutLn con "================================================================================"
+  conOutLn con ("=== buildr why: Inspecting Rebuild Reasons for " <> T.pack modName <> " ===")
+  conOutLn con "================================================================================"
   curEnv <- getEnvironment
   let whyEnv = ("BUILDR_WHY", "1") : curEnv
       unitArgs = maybe [] (\u -> [u]) maybeUnit
@@ -453,35 +498,39 @@ runWhy modName maybeUnit = do
   (exitCode, stdoutStr, stderrStr) <- readCreateProcessWithExitCode cabalProc ""
   let fullOutput = T.pack (stdoutStr <> "\n" <> stderrStr)
       diffs = parseHiDiffs fullOutput
-  TIO.putStr (formatRebuildDiff (T.pack modName) diffs)
-  putStrLn "================================================================================"
+  conOut con (formatRebuildDiff (T.pack modName) diffs)
+  conOutLn con "================================================================================"
   exitWith exitCode
 
 -- | Stats mode displaying estimate accuracy and timing statistics (§10.3, §18).
 runStats :: Maybe FilePath -> IO ()
-runStats maybeDir = do
+runStats = runStatsWith ioConsole
+
+-- | Stats mode using the provided 'Console' sink.
+runStatsWith :: Console -> Maybe FilePath -> IO ()
+runStatsWith con maybeDir = do
   histPath <- case maybeDir of
     Just d  -> pure (d </> "history.json")
     Nothing -> defaultHistoryPath
   cache <- loadHistoryCache histPath
   let entries = Map.toList (hcEntries cache)
-  putStrLn "================================================================================"
-  putStrLn "=== buildr: Compilation Timing & Estimate Accuracy Statistics ==="
-  putStrLn "================================================================================"
-  putStrLn ("History file: " <> histPath)
-  putStrLn ("Total recorded modules: " <> show (length entries))
-  putStrLn "\n--- Top Slowest Modules (by median compile time) ---"
+  conOutLn con "================================================================================"
+  conOutLn con "=== buildr: Compilation Timing & Estimate Accuracy Statistics ==="
+  conOutLn con "================================================================================"
+  conOutLn con ("History file: " <> T.pack histPath)
+  conOutLn con ("Total recorded modules: " <> T.pack (show (length entries)))
+  conOutLn con "\n--- Top Slowest Modules (by median compile time) ---"
   let slowest = take 5 (getSlowestModules cache)
   if null slowest
-    then putStrLn "  No module timings recorded yet."
-    else mapM_ (\(k, dur) -> putStrLn ("  " <> T.unpack (hkModule k) <> ": " <> show dur <> " ms")) slowest
-  putStrLn "\n--- Top Heaviest Modules (by peak allocation) ---"
+    then conOutLn con "  No module timings recorded yet."
+    else mapM_ (\(k, dur) -> conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show dur) <> " ms")) slowest
+  conOutLn con "\n--- Top Heaviest Modules (by peak allocation) ---"
   let heaviest = take 5 (getHeaviestModules cache)
   if null heaviest
-    then putStrLn "  No module allocations recorded yet."
-    else mapM_ (\(k, bytes) -> putStrLn ("  " <> T.unpack (hkModule k) <> ": " <> show (bytes `div` 1048576) <> " MB")) heaviest
+    then conOutLn con "  No module allocations recorded yet."
+    else mapM_ (\(k, bytes) -> conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show (bytes `div` 1048576)) <> " MB")) heaviest
 
-  putStrLn "\n--- Estimate Quality & Accuracy Metrics (§5 B6, §10.3) ---"
+  conOutLn con "\n--- Estimate Quality & Accuracy Metrics (§5 B6, §10.3) ---"
   let mMae = computeMedianAbsoluteError cache
       mMape = computeMedianAbsolutePercentageError cache
       overruns = countHistoricalOverruns cache
@@ -489,25 +538,29 @@ runStats maybeDir = do
     (Just mae, Just mape) -> do
       let maeVal = roundTo1dp mae
           mapeVal = roundTo1dp mape
-      putStrLn ("  Median Absolute Error (MAE):       " <> show maeVal <> " ms")
-      putStrLn ("  Median Absolute Pct Error (MAPE):   " <> show mapeVal <> "%")
+      conOutLn con ("  Median Absolute Error (MAE):       " <> T.pack (show maeVal) <> " ms")
+      conOutLn con ("  Median Absolute Pct Error (MAPE):   " <> T.pack (show mapeVal) <> "%")
       let b6Status = if mapeVal < 20.0
                        then "PASS (< 20.0% error target)"
                        else "FAIL (>= 20.0% error target)"
-      putStrLn ("  Benchmark Criterion B6 Status:      " <> b6Status)
-    _ -> putStrLn "  Estimate Accuracy (MAE / MAPE):    Insufficient historical samples (requires >= 2 runs per module)"
-  putStrLn ("  Historical Overruns (> 1.5x usual): " <> show overruns <> " occurrences recorded")
-  putStrLn "================================================================================"
+      conOutLn con ("  Benchmark Criterion B6 Status:      " <> b6Status)
+    _ -> conOutLn con "  Estimate Accuracy (MAE / MAPE):    Insufficient historical samples (requires >= 2 runs per module)"
+  conOutLn con ("  Historical Overruns (> 1.5x usual): " <> T.pack (show overruns) <> " occurrences recorded")
+  conOutLn con "================================================================================"
 
 -- | Theme management subcommand router (§17, §18).
 runTheme :: [String] -> IO ()
-runTheme = \case
+runTheme = runThemeWith ioConsole
+
+-- | Theme management subcommand router using the provided 'Console' sink.
+runThemeWith :: Console -> [String] -> IO ()
+runThemeWith con = \case
   [] -> do
-    putStrLn "Available themes: "
-    mapM_ (TIO.putStrLn . ("  * " <>) . themeName) builtinThemes
+    conOutLn con "Available themes: "
+    mapM_ (conOutLn con . ("  * " <>) . themeName) builtinThemes
   ("list":_) -> do
-    putStrLn "Available themes: "
-    mapM_ (TIO.putStrLn . ("  * " <>) . themeName) builtinThemes
+    conOutLn con "Available themes: "
+    mapM_ (conOutLn con . ("  * " <>) . themeName) builtinThemes
   ("preview":name:_) -> do
     isFile <- doesFileExist name
     if isFile
@@ -515,16 +568,16 @@ runTheme = \case
         content <- readUtf8File name
         case parseThemeToml content of
           Left err -> do
-            TIO.hPutStrLn stderr ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+            conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
             exitFailure
-          Right t  -> TIO.putStr (previewTheme t)
+          Right t  -> conOut con (previewTheme t)
       else case getThemeByName (T.pack name) of
-        Just t  -> TIO.putStr (previewTheme t)
+        Just t  -> conOut con (previewTheme t)
         Nothing -> do
-          TIO.hPutStrLn stderr ("Unknown theme or file not found: " <> T.pack name)
+          conErrLn con ("Unknown theme or file not found: " <> T.pack name)
           exitFailure
   ("preview":[]) ->
-    TIO.putStr (previewTheme rasikaTheme)
+    conOut con (previewTheme rasikaTheme)
   ("check":name:_) -> do
     isFile <- doesFileExist name
     if isFile
@@ -532,32 +585,32 @@ runTheme = \case
         content <- readUtf8File name
         case parseThemeToml content of
           Left err -> do
-            TIO.hPutStrLn stderr ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+            conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
             exitFailure
           Right t -> do
-            putStrLn ("Checking contrast ratios for theme file '" <> name <> "' against WCAG 2.1 (minimum 4.5:1):")
+            conOutLn con ("Checking contrast ratios for theme file '" <> T.pack name <> "' against WCAG 2.1 (minimum 4.5:1):")
             let results = checkThemeContrast t
             mapM_ (\(role, ratio, pass) ->
               let status = if pass then "PASS" else "FAIL"
                   ratioVal = roundTo1dp ratio
-                  ratioStr = show ratioVal <> ":1"
-              in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
+                  ratioStr = T.pack (show ratioVal) <> ":1"
+              in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
               ) results
       else case getThemeByName (T.pack name) of
         Just t -> do
-          putStrLn ("Checking contrast ratios for theme '" <> name <> "' against WCAG 2.1 (minimum 4.5:1):")
+          conOutLn con ("Checking contrast ratios for theme '" <> T.pack name <> "' against WCAG 2.1 (minimum 4.5:1):")
           let results = checkThemeContrast t
           mapM_ (\(role, ratio, pass) ->
             let status = if pass then "PASS" else "FAIL"
                 ratioVal = roundTo1dp ratio
-                ratioStr = show ratioVal <> ":1"
-            in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
+                ratioStr = T.pack (show ratioVal) <> ":1"
+            in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
             ) results
         Nothing -> do
-          TIO.hPutStrLn stderr ("Unknown theme or file not found: " <> T.pack name)
+          conErrLn con ("Unknown theme or file not found: " <> T.pack name)
           exitFailure
   ("check":[]) ->
-    runTheme ["check", "rasika"]
+    runThemeWith con ["check", "rasika"]
   ("use":name:_) ->
     case getThemeByName (T.pack name) of
       Just _ -> do
@@ -568,16 +621,16 @@ runTheme = \case
             eContent <- readUtf8Strict projectConfPath
             case eContent of
               Left err -> do
-                TIO.hPutStrLn stderr ("Refusing to rewrite non-UTF-8 " <> T.pack projectConfPath <> ": " <> err)
+                conErrLn con ("Refusing to rewrite non-UTF-8 " <> T.pack projectConfPath <> ": " <> err)
                 exitFailure
               Right content -> pure (updateThemeInToml (T.pack name) content)
           else pure ("# buildr project configuration\ntheme = \"" <> T.pack name <> "\"\n")
         writeFileAtomic projectConfPath (BSL.fromStrict (TE.encodeUtf8 updated))
-        putStrLn ("Active theme set to: " <> name <> " (persisted to " <> projectConfPath <> ")")
+        conOutLn con ("Active theme set to: " <> T.pack name <> " (persisted to " <> T.pack projectConfPath <> ")")
       Nothing -> do
         let accepted = T.intercalate ", " (map themeName builtinThemes)
-        TIO.hPutStrLn stderr ("Unknown theme: " <> T.pack name <> ". Available themes: " <> accepted)
+        conErrLn con ("Unknown theme: " <> T.pack name <> ". Available themes: " <> accepted)
         exitFailure
   (other:_) -> do
-    hPutStrLn stderr ("Unknown theme command: " <> other <> ". Use 'list', 'preview', 'check', or 'use'.")
+    conErrLn con ("Unknown theme command: " <> T.pack other <> ". Use 'list', 'preview', 'check', or 'use'.")
     exitFailure
