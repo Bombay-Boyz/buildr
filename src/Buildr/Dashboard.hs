@@ -63,6 +63,7 @@ import Buildr.Model
   , UnitStatus (..)
   , countModulesByStatus
   )
+import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
 import Buildr.Theme (ColorDepth (..), SemanticRole (..), Theme (..), renderColorByDepth, semanticRoleToAnsi16)
 import Buildr.Width (truncateToCols, visibleWidth)
 import Data.Int (Int64)
@@ -692,7 +693,7 @@ renderTopTimingsLine :: DashboardProjection -> Maybe Text
 renderTopTimingsLine proj = case dpTopTimings proj of
   [] -> Nothing
   xs ->
-    let items = [ unModuleName mn <> " " <> fmtDurMs ms | ((_, mn), ms) <- xs ]
+    let items = [ sanPlain (unModuleName mn) <> " " <> fmtDurMs ms | ((_, mn), ms) <- xs ]
         more = if dpOmittedTimings proj > 0
                  then ["+" <> T.pack (show (dpOmittedTimings proj)) <> " others"]
                  else []
@@ -710,7 +711,7 @@ renderCriticalPathLine proj = case dpCriticalPath proj of
   CpEmpty -> Nothing
   CpCyclic -> Just "dependency graph cyclic; critical path unavailable"
   CpNoEdges (Just ((_, mn), ms)) ->
-    Just ("longest measured module: " <> unModuleName mn <> " " <> fmtDurMs ms)
+    Just ("longest measured module: " <> sanPlain (unModuleName mn) <> " " <> fmtDurMs ms)
   CpNoEdges Nothing ->
     Just "longest measured module: unavailable"
   CpPath (CriticalPathInfo dur _ partial incomplete estN) ->
@@ -768,15 +769,15 @@ buildHierarchyRows caps theme opts _proj model hierW showVersion =
         let ver = maybe "" puVersion (Map.lookup (uiId u) (doUnitMeta opts))
         in (uiPackage u, ver)
       compLabel u =
-        maybe (unUnitId (uiId u)) puComponent (Map.lookup (uiId u) (doUnitMeta opts))
+        sanPlain (maybe (unUnitId (uiId u)) puComponent (Map.lookup (uiId u) (doUnitMeta opts)))
       grouped = Map.toAscList (Map.fromListWith (<>) [ (pkgKey u, [u]) | u <- shownUnits ])
 
       renderPkg ((pkg, ver), us) =
         let sortedUs = sortOn (\u -> (compLabel u, uiId u)) us
             pkgTitle =
               if showVersion && not (T.null ver)
-                then unPackageName pkg <> "-" <> ver
-                else unPackageName pkg
+                then sanPlain (unPackageName pkg) <> "-" <> sanPlain ver
+                else sanPlain (unPackageName pkg)
             pkgDur = maybe "" fmtDurMs (packageGroupDurationMs sortedUs)
             pkgStage = if any (\u -> case uiStatus u of UnitFailed _ _ -> True; _ -> False) sortedUs
                          then "failed"
@@ -811,7 +812,7 @@ buildHierarchyRows caps theme opts _proj model hierW showVersion =
       renderMod uid gset mi =
         let (vis, stageTxt, pinned) = modVisualAndStage model uid mi
             glyph = stateGlyphForSet gset vis
-            nameTxt = "    " <> glyph <> " " <> unModuleName (miName mi)
+            nameTxt = "    " <> glyph <> " " <> sanPlain (unModuleName (miName mi))
             (mMs, _) = moduleMeasuredMs (bmClockNs model) mi
             tTxt = maybe "" fmtDurMs mMs
         in HierRow pinned (formatColumns hierW nameTxt stageTxt tTxt)
@@ -872,12 +873,15 @@ modVisualAndStage model uid mi = case miStatus mi of
   ModFailed n ->
     (VisFailed, "failed (" <> T.pack (show n) <> ")", True)
   ModBlocked b ->
-    (VisBlocked, "blocked: " <> unModuleName b, True)
+    (VisBlocked, "blocked: " <> sanPlain (unModuleName b), True)
   ModDone _ _ ->
     (VisDone, "done", False)
   ModSkipped r ->
-    (VisSkipped, if T.null r then "skipped" else r, False)
+    (VisSkipped, if T.null r then "skipped" else sanPlain r, False)
   ModPending ->
     (VisWaiting, "waiting", False)
   ModNotReached ->
     (VisNotReached, "not reached", False)
+
+sanPlain :: Text -> Text
+sanPlain = unSafeText . sanitize StripAll

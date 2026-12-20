@@ -46,6 +46,7 @@ import Buildr.Grammar
       pureDetectGlyphSet,
       GlyphSet(GlyphRichUnicode),
       ViewMode(ViewZen) )
+import Buildr.Terminal.Sanitize ( SanitizePolicy(SgrOnly, StripAll), sanitize, unSafeText )
 import Buildr.Theme ( ColorDepth(..) )
 import Data.Char ( isDigit, ord )
 import Data.List ( isInfixOf )
@@ -243,8 +244,10 @@ formatOsc9Progress caps st pct
 -- | Formats a diagnostic using detected terminal capabilities for hyperlinks and undercurls.
 formatDiagnosticWithCaps :: TerminalCaps -> ErrorStyle -> DiagnosticPayload -> Text
 formatDiagnosticWithCaps caps style diag = asciiFor (tcGlyphSet caps) $
-  let span' = diagSpan diag
-      rawLoc = spanLocation span'
+  let sanPol = if tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
+      san = unSafeText . sanitize sanPol
+      span' = diagSpan diag
+      rawLoc = san (spanLocation span')
       loc = if spanKnown span' then formatFileHyperlink caps (spanFile span') rawLoc else rawLoc
 
       sevStr = case diagSeverity diag of
@@ -256,7 +259,7 @@ formatDiagnosticWithCaps caps style diag = asciiFor (tcGlyphSet caps) $
         Just c  -> " [GHC-" <> T.pack (show c) <> "]"
         Nothing -> ""
       flagStr = case diagFlag diag of
-        Just f  -> " [" <> f <> "]"
+        Just f  -> " [" <> san f <> "]"
         Nothing -> ""
 
       docUrl c = "https://errors.haskell.org/messages/GHC-" <> T.pack (show c)
@@ -264,8 +267,8 @@ formatDiagnosticWithCaps caps style diag = asciiFor (tcGlyphSet caps) $
   in case style of
        ErrorClassic ->
          let header = loc <> ": " <> sevStr <> ":" <> codeStr <> flagStr
-             msgLines = map ("    " <>) (diagMessage diag)
-             hintLines = map (\h -> "    • Help: " <> h) (diagHints diag)
+             msgLines = map (("    " <>) . san) (diagMessage diag)
+             hintLines = map (\h -> "    • Help: " <> san h) (diagHints diag)
              docLine = case diagCode diag of
                Just c  -> ["    • Documentation: " <> docLink c <> " (derived)"]
                Nothing -> []
@@ -274,10 +277,10 @@ formatDiagnosticWithCaps caps style diag = asciiFor (tcGlyphSet caps) $
          let header = "┌─ " <> sevStr <> codeStr <> flagStr <> "\n"
                    <> "│  Location: " <> loc <> "\n"
                    <> "│"
-             msgLines = map ("│  " <>) (diagMessage diag)
+             msgLines = map (("│  " <>) . san) (diagMessage diag)
              hintLines = if null (diagHints diag)
                            then []
-                           else "│" : map (\h -> "│  • Suggestion: " <> h) (diagHints diag)
+                           else "│" : map (\h -> "│  • Suggestion: " <> san h) (diagHints diag)
              docLine = case diagCode diag of
                Just c  -> ["│  • Error docs: " <> docLink c <> " (derived)"]
                Nothing -> []

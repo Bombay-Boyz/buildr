@@ -30,7 +30,7 @@ import Buildr.Caps
       formatOsc9Progress,
       renderMinIntervalNs,
       TaskbarState(TaskbarNormal, TaskbarError),
-      TerminalCaps(tcGlyphSet),
+      TerminalCaps(tcColorDepth, tcGlyphSet),
       TerminalDimensions(tdRows, tdCols) )
 import Buildr.Cli.Toolchain ( toolVersion )
 import Buildr.Estimate ( estimateRemaining, renderEstimate )
@@ -43,7 +43,7 @@ import Buildr.Event
       UnitId )
 import Buildr.Grammar
     ( asciiFor, ViewMode(ViewDashboard, ViewGraph, ViewMosaic, ViewZen) )
-import Buildr.Terminal.Sanitize ( SafeText, SanitizePolicy(SgrOnly), sanitize, unSafeText )
+import Buildr.Terminal.Sanitize ( SafeText, SanitizePolicy(SgrOnly, StripAll), sanitize, unSafeText )
 import Buildr.Hinsight
     ( applyHoleFitToFile,
       checkHinsightGate,
@@ -55,7 +55,7 @@ import Buildr.Model
     ( bmCompleted, countModulesByStatus, BuildModel(bmDiagnostics) )
 import Buildr.Terminal
     ( paintFrame, truncateToCols, getTerminalDimensions )
-import Buildr.Theme ( Theme )
+import Buildr.Theme ( ColorDepth(DepthMonochrome), Theme )
 import Buildr.View ( renderViewWithDimsAndCaps )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.MVar
@@ -168,7 +168,8 @@ interactiveInputLoop console caps tuiVar modelVar = forever $ do
     Nothing -> pure ()
     Just key -> handleKey key
   where
-    say txt = consolePrintAbove console (sanitize SgrOnly (asciiFor (tcGlyphSet caps) txt))
+    sanPol = if tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
+    say txt = consolePrintAbove console (sanitize sanPol (asciiFor (tcGlyphSet caps) txt))
     visibleDiags s m =
       let ds = bmDiagnostics m
       in if tsShowWarnings s then ds else filter ((/= SeverityWarning) . diagSeverity) ds

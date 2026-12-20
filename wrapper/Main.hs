@@ -49,8 +49,16 @@ import Buildr.Ipc
   )
 import Buildr.Terminal
   ( configureLocaleSafeIO
+  , pureDetectColorDepth
   , tolerantInput
   )
+import Buildr.Terminal.Sanitize
+  ( SanitizePolicy (SgrOnly, StripAll)
+  , sanitize
+  , sanitizeLine
+  , unSafeText
+  )
+import Buildr.Theme (ColorDepth (DepthMonochrome))
 import Control.Concurrent.Async (async, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (bracket)
@@ -116,11 +124,13 @@ main = do
                     [ "-fdiagnostics-as-json"
                     , "-ddump-timings"
                     ] <> [ "-ddump-hi-diffs" | whyMode == Just "1" ]
-              glyphs <- pureDetectGlyphSet <$> getEnvironment
+              env <- getEnvironment
+              let glyphs = pureDetectGlyphSet env
+                  sanPol = if pureDetectColorDepth env == DepthMonochrome then StripAll else SgrOnly
               styleEnv <- lookupEnv "BUILDR_ERROR_STYLE"
               let style = if styleEnv == Just "friendly" then ErrorFriendly else ErrorClassic
               code <- bracket (pure client) closeIpcClient $ \c ->
-                runGhcObserved c glyphs style (extractUnitId args) args extraFlags
+                runGhcObserved c glyphs sanPol style (extractUnitId args) args extraFlags
               exitWith code
 
 -- | Executes real GHC directly.
@@ -147,8 +157,8 @@ resolveModule p name
   | otherwise = Just (ModuleName name)
 
 -- | Runs GHC with stdout and stderr piped, translating both into events.
-runGhcObserved :: IpcClient -> GlyphSet -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
-runGhcObserved client glyphs style unitId userArgs extraFlags = do
+runGhcObserved :: IpcClient -> GlyphSet -> SanitizePolicy -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
+runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
   handles <- createProcess (proc "ghc" (userArgs <> extraFlags))
     { std_in  = Inherit
     , std_out = CreatePipe
@@ -197,15 +207,16 @@ runGhcObserved client glyphs style unitId userArgs extraFlags = do
 
     handleOut :: MVar Progress -> Text -> IO ()
     handleOut progress line =
-        case parseGhcStdoutLine line of
+        let sanOut = unSafeText (sanitizeLine sanPol line)
+        in case parseGhcStdoutLine line of
           GhcCompiling k n m src obj reason -> do
-            TIO.putStrLn line >> hFlush stdout
+            TIO.putStrLn sanOut >> hFlush stdout
             modifyMVar progress (\p -> pure (p { pgStarted = m : pgStarted p
                                                , pgByStem = if null obj then pgByStem p
                                                             else Map.insert (dropExtension obj) m (pgByStem p) }, ()))
             emit ValueObserved (PayloadModuleStarted unitId m k n src obj reason)
           GhcTiming (Just name) phase ms alloc -> do
-            unless ownDump (TIO.putStrLn line >> hFlush stdout)
+            unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
             p0 <- readMVar progress
             case resolveModule p0 name of
               Nothing -> pure ()   -- names a file we never saw compiled: not attributable
@@ -218,7 +229,7 @@ runGhcObserved client glyphs style unitId userArgs extraFlags = do
                 if firstIface then emit ValueReported (PayloadModuleFinished unitId m) else pure ()
           GhcTiming Nothing _ _ _ | ownDump -> pure ()   -- link/assembler timings: not attributable to a module
           GhcDumpNoise | ownDump -> pure ()
-          _ -> TIO.putStrLn line >> hFlush stdout   -- everything else, or a dump the user asked for
+          _ -> TIO.putStrLn sanOut >> hFlush stdout   -- everything else, or a dump the user asked for
 
     -- The timing dump is ours to hide only if the user did not ask for it
     -- (their own -ddump-timings or -v2 and above).
@@ -244,8 +255,8 @@ runGhcObserved client glyphs style unitId userArgs extraFlags = do
         case parseGhcDiagnosticJson line of
           Just diag -> do
             emit ValueReported (PayloadDiagnostic (Just unitId) diag)
-            TIO.hPutStr stderr (asciiFor glyphs (formatDiagnosticWithStyle style diag))
+            TIO.hPutStr stderr (unSafeText (sanitize sanPol (asciiFor glyphs (formatDiagnosticWithStyle style diag))))
           Nothing
             | ownDump && isDumpNoise line -> pure ()
-            | otherwise -> TIO.hPutStrLn stderr line
+            | otherwise -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
         hFlush stderr

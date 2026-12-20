@@ -24,7 +24,17 @@ import Buildr.Signal
 import Buildr.Terminal
 import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, planIsFresh, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
-import Buildr.Terminal.Sanitize ( SanitizePolicy (SgrOnly), sanitize )
+import Buildr.Terminal.Sanitize
+  ( SanitizePolicy (SgrOnly, StripAll)
+  , flushSan
+  , initialSanState
+  , isSgrSequence
+  , sanitize
+  , sanitizeChunk
+  , sanitizeLine
+  , unSafeText
+  )
+import Data.Char ( isControl )
 import Buildr.Cli.Watch
   ( FileFingerprint (..)
   , SnapshotResult (..)
@@ -856,7 +866,7 @@ runMultiPackageTests = do
 -- have no IO in their signatures. Compare is pure except its persistence.
 runArchitectureTest :: IO Bool
 runArchitectureTest = do
-  let pureMods = ["Event", "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "View", "Dashboard", "Editor", "Caps", "Width", "Compare"]
+  let pureMods = ["Event", "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "View", "Dashboard", "Editor", "Caps", "Width", "Compare", "Terminal/Sanitize"]
       adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
       ioAllowed = ["Compare"]
   bad <- fmap concat $ forM pureMods $ \m -> do
@@ -870,8 +880,12 @@ runArchitectureTest = do
         ioSigs = [ l | l <- ls, "::" `T.isInfixOf` l, any (`T.isInfixOf` l) [" IO ", "-> IO", ":: IO"] ]
     pure ([ m <> " imports " <> i | i <- badImports ]
           <> [ m <> " has IO: " <> T.strip l | m `notElem` ioAllowed, l <- ioSigs ])
-  forM_ bad $ \b -> putStrLn ("  architecture: " <> T.unpack b)
-  pure (null bad)
+  -- H-01: Buildr.Cli.Tui.consolePrintAbove must accept SafeText, never raw Text.
+  tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
+  let cpaSigOk = any (\l -> "consolePrintAbove ::" `T.isPrefixOf` l && "SafeText -> IO ()" `T.isInfixOf` l) (T.lines tuiSrc)
+      bad' = if cpaSigOk then bad else "Tui.consolePrintAbove does not require SafeText" : bad
+  forM_ bad' $ \b -> putStrLn ("  architecture: " <> T.unpack b)
+  pure (null bad')
 
 -- Item 10: with the ASCII glyph set every byte buildr renders is ASCII, and
 -- lines still fit the terminal.
@@ -2306,6 +2320,133 @@ runStep5Tests = do
     isLeftE (Left _)   = True
     isLeftE (Right _)  = False
 
+-- | H-01: Adversarial text generator and escape-sequence sanitizer invariants.
+genAdversarialText :: Gen Text
+genAdversarialText = T.concat <$> listOf genPiece
+  where
+    genPiece = frequency
+      [ (4, elements
+          [ "hello", " world", "αβγ", "src/A.hs", "\n", "\t"
+          , "\ESC[1;31m", "\ESC[0m", "\ESC[m", "\ESC[38:2:255:0:0m"
+          , "\ESC]52;c;ZXZpbA==\a", "\ESC]52;c;ZXZpbA==\ESC\\"
+          , "\ESC]0;spoofed title\a", "\ESC]8;;https://evil.example\ESC\\click\ESC]8;;\ESC\\"
+          , "\ESC[2J", "\ESC[1A", "\ESC[?2026h", "\ESC[999;999H"
+          , "\x9b" <> "2J", "\x9d" <> "0;title\a"
+          , "\r", "\x00", "\x07", "\x1f", "\x7f"
+          , "\ESC[" <> T.replicate 70 "1" <> "m"
+          , "\ESC", "\ESC[", "\ESC[1;3"
+          ])
+      , (1, T.singleton <$> arbitrary)
+      ]
+
+prop_sanitizeIdempotent :: Property
+prop_sanitizeIdempotent = forAll genAdversarialText $ \t ->
+  let check pol =
+        let san1 = unSafeText (sanitize pol t)
+        in unSafeText (sanitize pol san1) === san1
+  in conjoin [check SgrOnly, check StripAll]
+
+prop_onlySgrSurvives :: Property
+prop_onlySgrSurvives = forAll genAdversarialText $ \t ->
+  let out = unSafeText (sanitize SgrOnly t)
+      escTails = drop 1 (T.splitOn "\ESC" out)
+      allControlsOk = T.all (\c -> c == '\ESC' || c == '\n' || c == '\t' || not (isControl c)) out
+      allEscSgr = all isSgrSequence escTails
+  in counterexample (show out) $
+       allControlsOk .&&. allEscSgr
+
+prop_stripAllNoControls :: Property
+prop_stripAllNoControls = forAll genAdversarialText $ \t ->
+  let out = unSafeText (sanitize StripAll t)
+  in counterexample (show out) $
+       property (T.all (\c -> c == '\n' || c == '\t' || not (isControl c)) out)
+       .&&. property (not ("\ESC" `T.isInfixOf` out))
+
+prop_chunkInvariant :: Property
+prop_chunkInvariant = forAll genAdversarialText $ \t ->
+  forAll (choose (0, T.length t)) $ \i ->
+    let (a, b) = T.splitAt i t
+        check pol =
+          let whole = unSafeText (sanitize pol t)
+              (s1, st1) = sanitizeChunk pol initialSanState a
+              (s2, st2) = sanitizeChunk pol st1 b
+              s3 = flushSan pol st2
+          in unSafeText (s1 <> s2 <> s3) === whole
+    in conjoin [check SgrOnly, check StripAll]
+
+runSanitizeTests :: IO Bool
+runSanitizeTests = do
+  let osc52 = "\ESC]52;c;ZXZpbA==\a"
+      osc0  = "\ESC]0;evil\a"
+      csi2J = "\ESC[2J"
+      csi1A = "\ESC[1A"
+      overlong = "\ESC[" <> T.replicate 70 "1" <> "m"
+      validSgr = "\ESC[1;31merr\ESC[0m"
+      sgrRes = unSafeText (sanitize SgrOnly (osc52 <> osc0 <> csi2J <> csi1A <> "\x9b" <> "2J\r\x00" <> overlong <> validSgr))
+      stripRes = unSafeText (sanitize StripAll validSgr)
+      okCore = not ("\ESC]52" `T.isInfixOf` sgrRes)
+            && not ("\ESC]0" `T.isInfixOf` sgrRes)
+            && not ("\ESC[2J" `T.isInfixOf` sgrRes)
+            && not ("\ESC[1A" `T.isInfixOf` sgrRes)
+            && not ("\x9b" `T.isInfixOf` sgrRes)
+            && not ("\r" `T.isInfixOf` sgrRes)
+            && not ("\x00" `T.isInfixOf` sgrRes)
+            && not (overlong `T.isInfixOf` sgrRes)
+            && validSgr `T.isInfixOf` sgrRes
+            && stripRes == "err"
+      evilDiag = DiagnosticPayload
+        SeverityError (Just 83865)
+        (SourceSpan ("src/A" <> T.unpack osc0 <> ".hs") 1 1 1 2)
+        ["boom " <> osc52 <> csi1A <> "\rFAKE"]
+        ["hint " <> csi2J]
+        (Just ("-W" <> osc52))
+      classicTxt = formatDiagnosticWithStyle ErrorClassic evilDiag
+      friendlyTxt = formatDiagnosticWithStyle ErrorFriendly evilDiag
+      okDiag = all (\txt -> not ("\ESC]52" `T.isInfixOf` txt)
+                         && not ("\ESC]0" `T.isInfixOf` txt)
+                         && not ("\ESC[1A" `T.isInfixOf` txt)
+                         && not ("\ESC[2J" `T.isInfixOf` txt)
+                         && not ("\r" `T.isInfixOf` txt))
+                   [classicTxt, friendlyTxt]
+      ciModel = foldEvents initialModel
+        [ mkEvent 1 1000 SrcBuildr ValueReported (PayloadDiagnostic (Just "u1")
+            (DiagnosticPayload SeverityWarning Nothing
+              (SourceSpan "src/A.hs\n::error::spoof" 1 1 1 2)
+              ["msg\n::warning::spoof" <> osc52] [] Nothing)) ]
+      ciTxt = renderPlainViewCi ciModel
+      okCi = not ("\ESC]52" `T.isInfixOf` ciTxt)
+          && null (filter ("::error" `T.isPrefixOf`) (T.lines ciTxt))
+          && length (filter ("::warning" `T.isPrefixOf`) (T.lines ciTxt)) == 1
+  tmpBase <- getTemporaryDirectory
+  nonce <- getMonotonicTimeNSec
+  let work = tmpBase </> ("buildr-h01-test-" <> show nonce)
+  okConsole <- bracket
+    (createDirectoryIfMissing True work >> pure work)
+    removeDirectoryRecursive
+    $ \dir -> do
+      let logPath = dir </> "lc.log"
+      h <- openFile logPath WriteMode
+      console <- newLiveConsole h
+      consolePrintAbove console (sanitizeLine SgrOnly ("warn: " <> osc52 <> csi1A <> validSgr))
+      consoleClear console
+      hClose h
+      logged <- TIO.readFile logPath
+      pure (not ("\ESC]52" `T.isInfixOf` logged)
+            && not ("\ESC[1A" `T.isInfixOf` logged)
+            && validSgr `T.isInfixOf` logged)
+  let streamIn = "a\ESC[1;31mred\ESC[0m\ESC]52;c;xx\ab"
+      chunks = ["a\ESC", "[1;3", "1mred\ESC[0", "m\ESC]", "52;c;xx\ab"]
+      feedAll pol =
+        let (outs, st) = foldl' (\(acc, s) c -> let (o, s') = sanitizeChunk pol s c in (acc <> [o], s')) ([], initialSanState) chunks
+        in unSafeText (mconcat outs <> flushSan pol st)
+      okStream = feedAll SgrOnly == unSafeText (sanitize SgrOnly streamIn)
+              && feedAll StripAll == unSafeText (sanitize StripAll streamIn)
+  let ok = okCore && okDiag && okCi && okConsole && okStream
+  unless ok $
+    putStrLn ("  H-01 sanitize failed: core=" <> show okCore <> " diag=" <> show okDiag
+              <> " ci=" <> show okCi <> " console=" <> show okConsole <> " stream=" <> show okStream)
+  pure ok
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2365,6 +2506,11 @@ runAuditTests = do
   r3b  <- timed "Step 3B tests" runStep3BTests
   r4   <- timed "Step 4 Dashboard tests" runStep4DashboardTests
   r5   <- timed "Step 5 packaging/CLI tests" runStep5Tests
+  rh01 <- timed "H-01 escape-sequence sanitizer" runSanitizeTests
+  qh01a <- isSuccess <$> quickCheckResult (withNumTests 500 prop_sanitizeIdempotent)
+  qh01b <- isSuccess <$> quickCheckResult (withNumTests 500 prop_onlySgrSurvives)
+  qh01c <- isSuccess <$> quickCheckResult (withNumTests 500 prop_stripAllNoControls)
+  qh01d <- isSuccess <$> quickCheckResult (withNumTests 500 prop_chunkInvariant)
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
@@ -2376,6 +2522,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

@@ -30,11 +30,11 @@ module Buildr.Cli.Build
   ) where
 
 import Buildr.Exception (ignoreSync, trySync)
-import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly), sanitize, sanitizeLine)
+import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitize, sanitizeLine, unSafeText)
 import Buildr.Caps
     ( formatOsc9Progress,
       TaskbarState(TaskbarClear),
-      TerminalCaps(tcGlyphSet),
+      TerminalCaps(tcColorDepth, tcGlyphSet),
       TerminalDimensions(TerminalDimensions) )
 import Buildr.Cli.Args
     ( buildrVersionString,
@@ -141,7 +141,7 @@ import Buildr.Signal
       withWindowResizeHandler )
 import Buildr.Terminal
     ( detectTerminalCaps, getTerminalDimensions, tolerantInput )
-import Buildr.Theme ( getThemeByName, rasikaTheme )
+import Buildr.Theme ( ColorDepth(DepthMonochrome), getThemeByName, rasikaTheme )
 import Buildr.Utf8 ( readUtf8File )
 import Buildr.View
     ( ViewMode(ViewZen, ViewPlain, ViewLinear),
@@ -387,12 +387,13 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 Nothing -> pure ()
 
               caps <- detectTerminalCaps
+              let sanPol = if not outTty || tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
               console <- newLiveConsole humanH
               -- typical (median) time per module from this project's history, same toolchain
               let usualTime uid mn = computeUsualTime
                     (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx))
                     initialCache
-              let handler ev = onIpcEventWithConsole console (tcGlyphSet caps) hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
+              let handler ev = onIpcEventWithConsole sanPol console (tcGlyphSet caps) hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
               gate <- newPlanGate (isJust upfront)
               let gated = gatedEvent gate handler
                   openWith us = openPlanGate gate handler $ do
@@ -541,12 +542,12 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                         bracket (createProcess cabalProc) cleanupChild $ \case
                           (_, Just hOut, mErr, ph) -> do
                             mapM_ tolerantInput (hOut : maybe [] pure mErr)
-                            errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
+                            errWorker <- async (mapM_ (forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console) mErr)
                             loader <- startPlanLoader
-                            cabalWorker <- async (readCabalStdout humanH gated hOut viewMode nonTtyNoteRef)
+                            cabalWorker <- async (readCabalStdout sanPol humanH gated hOut viewMode nonTtyNoteRef)
                             finalizeAndReport loader errWorker cabalWorker ph
                           (_, Nothing, mErr, ph) -> do
-                            errWorker <- async (mapM_ (forwardStderr (asciiFor (tcGlyphSet caps)) console) mErr)
+                            errWorker <- async (mapM_ (forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console) mErr)
                             loader <- startPlanLoader
                             noopWorker <- async (pure ())
                             finalizeAndReport loader errWorker noopWorker ph
@@ -678,13 +679,13 @@ planIsFresh planPath = do
                   go (Set.insert cd visited) (subDirs <> ds) (relFiles <> acc)
 
 -- | Copies cabal/GHC stderr to the terminal above the live frame, line by line.
-forwardStderr :: (Text -> Text) -> LiveConsole -> Handle -> IO ()
-forwardStderr toTerm console h = do
+forwardStderr :: SanitizePolicy -> (Text -> Text) -> LiveConsole -> Handle -> IO ()
+forwardStderr sanPol toTerm console h = do
   eof <- hIsEOF h
   unless eof $ do
     line <- TIO.hGetLine h
-    consolePrintAbove console (sanitizeLine SgrOnly (toTerm line))
-    forwardStderr toTerm console h
+    consolePrintAbove console (sanitizeLine sanPol (toTerm line))
+    forwardStderr sanPol toTerm console h
 
 -- | History pruning for this build (pending E3): drop this project's and
 -- toolchain's entries for modules that no longer exist in a unit this build
@@ -809,7 +810,7 @@ attachFailedStoreLogs model = do
         eTxt <- trySync (readUtf8File path)
         case eTxt of
           Right txt ->
-            let allLines = T.lines txt
+            let allLines = map (unSafeText . sanitize StripAll) (T.lines txt)
                 tail20 = reverse (take 20 (reverse allLines))
             in pure (attachStoreLog pkg path tail20 m)
           Left _ -> pure m
@@ -857,14 +858,15 @@ discoverLocalUnitGraphs units = do
 -- When @nonTtyNoteRef@ is @Just ref@, Cabal's bare @"Up to date"@ line is held back
 -- (so Vision B3 no-op builds stay a single line) and the non-TTY fallback note is
 -- emitted once to @stderr@ on the first substantive output line.
-readCabalStdout :: Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
-readCabalStdout humanH handler hOut viewMode nonTtyNoteRef = do
+readCabalStdout :: SanitizePolicy -> Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
+readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef = do
   eof <- hIsEOF hOut
   unless eof $ do
     line <- TIO.hGetLine hOut
+    let safeLine = unSafeText (sanitizeLine sanPol line)
     when (viewMode == ViewPlain) $ case nonTtyNoteRef of
       Nothing -> do
-        TIO.hPutStrLn humanH line
+        TIO.hPutStrLn humanH safeLine
         hFlush humanH
       Just ref
         | T.null (T.strip line) || T.strip line == "Up to date" -> pure ()
@@ -874,7 +876,7 @@ readCabalStdout humanH handler hOut viewMode nonTtyNoteRef = do
               writeIORef ref True
               TIO.hPutStrLn stderr "buildr: stdout is not a TTY; falling back to --view plain"
               hFlush stderr
-            TIO.hPutStrLn humanH line
+            TIO.hPutStrLn humanH safeLine
             hFlush humanH
     case parseCabalLifecycleLine line of
       Just payload -> do
@@ -882,7 +884,7 @@ readCabalStdout humanH handler hOut viewMode nonTtyNoteRef = do
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
         handler ev
       Nothing -> pure ()
-    readCabalStdout humanH handler hOut viewMode nonTtyNoteRef
+    readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef
 
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =
@@ -896,8 +898,8 @@ lookupModule uid modName m =
 -- | Event sink routing typed-hole suggestions through 'LiveConsole' with
 -- glyph-tier ASCII transliteration so live TUI frames are never corrupted
 -- (audit F-16).
-onIpcEventWithConsole :: LiveConsole -> GlyphSet -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
-onIpcEventWithConsole console glyphs hctx modelVar cacheVar record explainHoles ev = do
+onIpcEventWithConsole :: SanitizePolicy -> LiveConsole -> GlyphSet -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
+onIpcEventWithConsole sanPol console glyphs hctx modelVar cacheVar record explainHoles ev = do
   m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
   case eventPayload ev of
     PayloadModuleFinished uid modName ->
@@ -912,13 +914,13 @@ onIpcEventWithConsole console glyphs hctx modelVar cacheVar record explainHoles 
         let block = T.unlines $
               ("  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
               : [ "    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f | f <- fits ]
-        consolePrintAbove console (sanitize SgrOnly (asciiFor glyphs block))
+        consolePrintAbove console (sanitize sanPol (asciiFor glyphs block))
     _ -> pure ()
   record ev
 
 -- | Event sink processing incoming wrapper messages over Unix domain socket.
-onIpcEvent :: Handle -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
-onIpcEvent humanH hctx modelVar cacheVar record explainHoles ev = do
+onIpcEvent :: SanitizePolicy -> Handle -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
+onIpcEvent sanPol humanH hctx modelVar cacheVar record explainHoles ev = do
   m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
   case eventPayload ev of
     PayloadModuleFinished uid modName ->
@@ -933,8 +935,9 @@ onIpcEvent humanH hctx modelVar cacheVar record explainHoles ev = do
     PayloadDiagnostic _ diag | explainHoles -> do
       let fits = parseHoleFits (diagMessage diag <> diagHints diag)
       unless (null fits) $ do
-        TIO.hPutStrLn humanH ("\n  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
-        mapM_ (\f -> TIO.hPutStrLn humanH ("    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f)) fits
+        let san = unSafeText . sanitizeLine sanPol
+        TIO.hPutStrLn humanH ("\n  [Typed-hole suggestions for " <> san (T.pack (spanFile (diagSpan diag))) <> ":]")
+        mapM_ (\f -> TIO.hPutStrLn humanH ("    [" <> T.pack (show (hfIndex f)) <> "] " <> san (hfExpr f) <> " :: " <> san (hfType f))) fits
         hFlush humanH
     _ -> pure ()
   record ev

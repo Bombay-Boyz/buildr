@@ -118,6 +118,7 @@ import Buildr.Model
       UnitInfo(uiPackage, uiStatus, uiId, uiModules),
       UnitStatus(UnitStopped, UnitPlanned, UnitBuilding, UnitCompleted,
                  UnitFailed) )
+import Buildr.Terminal.Sanitize ( SanitizePolicy(StripAll), sanitize, unSafeText )
 import Buildr.Theme
     ( ColorDepth(..),
       SemanticRole(..),
@@ -677,11 +678,12 @@ renderPlainViewWithSet :: GlyphSet -> BuildModel -> Text
 renderPlainViewWithSet gs model =
   let units = Map.elems (bmUnits model)
       renderUnitPlain u =
-        let mods = Map.elems (uiModules u)
+        let san = unSafeText . sanitize StripAll
+            mods = Map.elems (uiModules u)
             modLines = map (\m -> "  " <> stateGlyphForSet gs (statusToVisual (miStatus m))
-                                    <> " " <> unModuleName (miName m) <> " ("
+                                    <> " " <> san (unModuleName (miName m)) <> " ("
                                     <> stateName (statusToVisual (miStatus m)) <> ")") mods
-        in "Unit " <> unUnitId (uiId u) <> ":\n" <> T.unlines modLines
+        in "Unit " <> san (unUnitId (uiId u)) <> ":\n" <> T.unlines modLines
       diags = bmDiagnostics model
       diagSection = if null diags
                       then ""
@@ -691,27 +693,28 @@ renderPlainViewWithSet gs model =
 -- | Renders the Plain view tailored for GitHub Actions with collapsible groups and annotations (§19).
 renderPlainViewCi :: BuildModel -> Text
 renderPlainViewCi model =
-  let units = Map.elems (bmUnits model)
+  let sanLine = T.replace "\n" " " . unSafeText . sanitize StripAll
+      units = Map.elems (bmUnits model)
       renderUnitCi u =
         let mods = Map.elems (uiModules u)
             modLines = map (\m -> "  " <> T.singleton (stateGlyph (statusToVisual (miStatus m)))
-                                    <> " " <> unModuleName (miName m) <> " ("
+                                    <> " " <> sanLine (unModuleName (miName m)) <> " ("
                                     <> stateName (statusToVisual (miStatus m)) <> ")") mods
-        in "::group::Unit " <> unPackageName (uiPackage u) <> " (" <> unUnitId (uiId u) <> ")\n"
+        in "::group::Unit " <> sanLine (unPackageName (uiPackage u)) <> " (" <> sanLine (unUnitId (uiId u)) <> ")\n"
              <> T.unlines modLines
              <> "::endgroup::\n"
       diags = bmDiagnostics model
       renderDiagCi d =
         let sp = diagSpan d
-            file = spanFile sp
+            file = sanLine (T.pack (spanFile sp))
             line = spanStartLine sp
             col = spanStartCol sp
             cmd = if diagSeverity d == SeverityError then "::error " else "::warning "
             -- GitHub accepts an annotation without a location; never invent one
             loc = if spanKnown sp
-                    then "file=" <> T.pack file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
+                    then "file=" <> file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
                     else "::"
-            msg = T.intercalate " " (diagMessage d)
+            msg = sanLine (T.intercalate " " (diagMessage d))
         in cmd <> loc <> msg <> "\n"
       diagSection = if null diags
                       then ""
