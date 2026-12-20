@@ -85,6 +85,14 @@ import System.IO
       mkTextEncoding,
       stderr,
       stdout )
+#if defined(mingw32_HOST_OS)
+import Data.Bits ((.|.))
+import Data.Word (Word32)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Ptr (Ptr, intPtrToPtr, nullPtr)
+import Foreign.Storable (peek)
+#endif
 import qualified System.Console.Terminal.Size as TS ( size )
 
 -- | Reads current terminal dimensions dynamically via the ioctl/TIOCGWINSZ boundary.
@@ -130,10 +138,48 @@ isWindowsHost = True
 isWindowsHost = False
 #endif
 
--- | Initializes virtual terminal processing on the Windows Console API (ENABLE_VIRTUAL_TERMINAL_PROCESSING).
--- On non-Windows platforms, this is a safe no-op returning True.
+-- | Initializes virtual terminal processing on the Windows Console API
+-- (@ENABLE_VIRTUAL_TERMINAL_PROCESSING@) for stdout and stderr.
+-- Returns 'True' when stdout supports VT processing (always 'True' on POSIX).
 enableVirtualTerminalProcessing :: IO Bool
+#if defined(mingw32_HOST_OS)
+enableVirtualTerminalProcessing = do
+  outOk <- enableOnHandle sTD_OUTPUT_HANDLE
+  _ <- enableOnHandle sTD_ERROR_HANDLE
+  pure outOk
+  where
+    sTD_OUTPUT_HANDLE :: Word32
+    sTD_OUTPUT_HANDLE = 0xFFFFFFF5 -- (DWORD)-11
+    sTD_ERROR_HANDLE :: Word32
+    sTD_ERROR_HANDLE = 0xFFFFFFF4 -- (DWORD)-12
+    eNABLE_VIRTUAL_TERMINAL_PROCESSING :: Word32
+    eNABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+    invalidHandle :: Ptr ()
+    invalidHandle = intPtrToPtr (-1)
+    enableOnHandle stdId = do
+      h <- c_GetStdHandle stdId
+      if h == nullPtr || h == invalidHandle
+        then pure False
+        else alloca $ \modePtr -> do
+          got <- c_GetConsoleMode h modePtr
+          if got == 0
+            then pure False
+            else do
+              cur <- peek modePtr
+              set <- c_SetConsoleMode h (cur .|. eNABLE_VIRTUAL_TERMINAL_PROCESSING)
+              pure (set /= 0)
+
+foreign import ccall "windows.h GetStdHandle"
+  c_GetStdHandle :: Word32 -> IO (Ptr ())
+
+foreign import ccall "windows.h GetConsoleMode"
+  c_GetConsoleMode :: Ptr () -> Ptr Word32 -> IO CInt
+
+foreign import ccall "windows.h SetConsoleMode"
+  c_SetConsoleMode :: Ptr () -> Word32 -> IO CInt
+#else
 enableVirtualTerminalProcessing = pure True
+#endif
 
 -- | Detects terminal capabilities from environment variables.
 detectTerminalCaps :: IO TerminalCaps

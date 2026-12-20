@@ -165,15 +165,20 @@ import System.Timeout ( timeout )
 import System.Directory
     ( canonicalizePath,
       createDirectoryIfMissing,
-      createFileLink,
       doesDirectoryExist,
       doesFileExist,
+      exeExtension,
       findExecutable,
       getModificationTime,
-      getSymbolicLinkTarget,
       listDirectory,
       removeDirectoryRecursive,
       renamePath )
+#if defined(mingw32_HOST_OS)
+import Control.Exception ( onException )
+import System.Directory ( copyFile, getFileSize, removeFile )
+#else
+import System.Directory ( createFileLink, getSymbolicLinkTarget )
+#endif
 import System.Environment ( getEnvironment )
 import System.Exit ( ExitCode(..), exitWith )
 import System.FilePath
@@ -368,15 +373,15 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
               -- Locate buildr-ghc with canonical absolute path
               absWrapperPath <- resolveCompanionBinary "buildr-ghc"
 
-              let ghcLink = wrapBinDir </> "ghc"
-              ensureSymlink absWrapperPath ghcLink
+              let ghcLink = wrapBinDir </> ("ghc" <> exeExtension)
+              ensureShim absWrapperPath ghcLink
 
-              -- Also link real ghc-pkg if available
+              -- Also expose real ghc-pkg next to the shim if available
               mGhcPkgPath <- findExecutable "ghc-pkg"
               case mGhcPkgPath of
                 Just pkgPath -> do
                   absPkgPath <- canonicalizePath pkgPath
-                  ensureSymlink absPkgPath (wrapBinDir </> "ghc-pkg")
+                  ensureShim absPkgPath (wrapBinDir </> ("ghc-pkg" <> exeExtension))
                 Nothing -> pure ()
 
               caps <- detectTerminalCaps
@@ -590,19 +595,43 @@ reportComparison humanH glyphs hctx wallNs m = do
   hFlush humanH
   savePreviousSummary path cur
 
--- | Points @link@ at @target@. Untouched if already correct; otherwise a
--- uniquely named link is created and renamed over it, so a concurrent buildr
--- session never sees a missing or half-made shim.
-ensureSymlink :: FilePath -> FilePath -> IO ()
-ensureSymlink target link = do
-  current <- try (getSymbolicLinkTarget link) :: IO (Either SomeException FilePath)
+-- | Places a shim executable for @target@ at @dst@.
+-- On POSIX, atomically creates or updates a symlink.
+-- On Windows, atomically copies the executable (avoiding Developer Mode /
+-- admin privileges required for file symlinks) and skips copying when size
+-- and mtime are already up to date.
+ensureShim :: FilePath -> FilePath -> IO ()
+ensureShim target dst = do
+#if defined(mingw32_HOST_OS)
+  upToDate <- do
+    dstExists <- doesFileExist dst
+    if not dstExists
+      then pure False
+      else do
+        eCheck <- try $ do
+          szSrc <- getFileSize target
+          szDst <- getFileSize dst
+          mtSrc <- getModificationTime target
+          mtDst <- getModificationTime dst
+          pure (szSrc == szDst && mtDst >= mtSrc)
+        case eCheck of
+          Right ok -> pure ok
+          Left (_ :: SomeException) -> pure False
+  unless upToDate $ do
+    n <- getMonotonicTimeNSec
+    let tmp = dst <> ".tmp" <> show n
+    copyFile target tmp `onException` handle (\(_ :: SomeException) -> pure ()) (removeFile tmp)
+    renamePath tmp dst `onException` handle (\(_ :: SomeException) -> pure ()) (removeFile tmp)
+#else
+  current <- try (getSymbolicLinkTarget dst) :: IO (Either SomeException FilePath)
   case current of
     Right t | t == target -> pure ()
     _ -> do
       n <- getMonotonicTimeNSec
-      let tmp = link <> ".tmp" <> show n
+      let tmp = dst <> ".tmp" <> show n
       createFileLink target tmp
-      renamePath tmp link
+      renamePath tmp dst
+#endif
 
 -- | True when plan.json exists and is newer than every project/package file
 -- that can change the plan (.cabal files, cabal.project, cabal.project.local,

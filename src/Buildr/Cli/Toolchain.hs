@@ -25,6 +25,7 @@ import Data.Text ( Text )
 import System.Directory
     ( canonicalizePath,
       doesFileExist,
+      exeExtension,
       findExecutable,
       getCurrentDirectory )
 import System.Environment ( getExecutablePath )
@@ -42,7 +43,8 @@ resolveCompanionBinary :: String -> IO FilePath
 resolveCompanionBinary binaryName = do
   currentExe <- getExecutablePath
   exeDir <- canonicalizePath (takeDirectory currentExe)
-  let siblingPath = exeDir </> binaryName
+  let exeName = binaryName <> exeExtension
+      siblingPath = exeDir </> exeName
   siblingExists <- doesFileExist siblingPath
   if siblingExists
     then canonicalizePath siblingPath
@@ -51,19 +53,19 @@ resolveCompanionBinary binaryName = do
       case mPath of
         Just p  -> canonicalizePath p
         Nothing -> do
-          distCandidate <- findInDistNewstyle exeDir binaryName
+          distCandidate <- findInDistNewstyle exeDir binaryName exeName
           case distCandidate of
             Just p  -> canonicalizePath p
-            Nothing -> pure binaryName
+            Nothing -> pure exeName
   where
-    findInDistNewstyle dir name = do
+    findInDistNewstyle dir name exeName = do
       let parent = takeDirectory dir
       if parent == dir
         then pure Nothing
         else do
-          let c1 = parent </> name </> name
-              c2 = parent </> name </> "build" </> name </> name
-              c3 = parent </> "x" </> name </> "build" </> name </> name
+          let c1 = parent </> name </> exeName
+              c2 = parent </> name </> "build" </> name </> exeName
+              c3 = parent </> "x" </> name </> "build" </> name </> exeName
           e1 <- doesFileExist c1
           if e1
             then pure (Just c1)
@@ -75,7 +77,7 @@ resolveCompanionBinary binaryName = do
                   e3 <- doesFileExist c3
                   if e3
                     then pure (Just c3)
-                    else findInDistNewstyle parent name
+                    else findInDistNewstyle parent name exeName
 
 -- | Real toolchain identity used to key timing history.
 data HistoryCtx = HistoryCtx

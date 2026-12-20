@@ -14,8 +14,9 @@
 module Main (main) where
 
 import Buildr.Cli (runCabalBuildrCli)
-import Buildr.Terminal (configureLocaleSafeIO)
+import Buildr.Terminal (configureLocaleSafeIO, enableVirtualTerminalProcessing)
+import Control.Monad (void)
 import System.Environment (getArgs)
 
 main :: IO ()
-main = configureLocaleSafeIO >> getArgs >>= runCabalBuildrCli
+main = configureLocaleSafeIO >> void enableVirtualTerminalProcessing >> getArgs >>= runCabalBuildrCli

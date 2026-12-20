@@ -8,8 +8,9 @@
 module Main (main) where
 
 import Buildr.Cli (runBuildrCli)
-import Buildr.Terminal (configureLocaleSafeIO)
+import Buildr.Terminal (configureLocaleSafeIO, enableVirtualTerminalProcessing)
+import Control.Monad (void)
 import System.Environment (getArgs)
 
 main :: IO ()
-main = configureLocaleSafeIO >> getArgs >>= runBuildrCli
+main = configureLocaleSafeIO >> void enableVirtualTerminalProcessing >> getArgs >>= runBuildrCli

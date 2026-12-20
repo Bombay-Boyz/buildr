@@ -10,16 +10,18 @@
 -- Manages POSIX signal interception, child process group propagation, terminal mode
 -- restoration, and partial cancellation summary rendering per §20.
 -- On Windows, process-tree termination relies on the child having been spawned
--- with @use_process_jobs = True@ (see 'Buildr.Cli'): the @process@ library then
--- places it in a Win32 Job Object and 'terminateProcess' terminates the whole
--- job. Kill-on-close is not configured, and this path has no Windows CI
--- coverage yet; see README "Platform support".
+-- with @use_process_jobs = True@ (see 'Buildr.Cli.Build'), and
+-- 'withKillOnCloseJob' additionally attaches a Win32 Job Object configured
+-- with @JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE@ so descendants are terminated if
+-- @buildr@ dies unexpectedly. Note: the Windows path has no local runtime
+-- coverage on POSIX hosts; see README "Platform support".
 module Buildr.Signal
   ( -- * Signal Forwarding & Process Tree Termination
     forwardSignalToProcessGroup
   , forwardAbortSignals
   , terminateProcessTree
   , isWindowsProcessModel
+  , withKillOnCloseJob
   , withProcessGroupSignals
   , withWindowResizeHandler
     -- * Terminal State Restoration
@@ -43,8 +45,15 @@ import Buildr.Model
 import Buildr.View (renderSummaryBlock)
 import qualified Data.Map.Strict as Map
 #if defined(mingw32_HOST_OS)
-import Control.Exception (IOException, SomeException, bracket_, catch, onException)
+import Control.Exception (IOException, SomeException, bracket, bracket_, catch, onException)
 import Control.Monad (when)
+import Data.Bits ((.|.))
+import Data.Word (Word32)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Marshal.Utils (fillBytes)
+import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Storable (pokeByteOff, sizeOf)
 #else
 import Control.Concurrent (myThreadId, newMVar, modifyMVar)
 import Control.Exception (IOException, bracket, bracket_, catch, throwTo)
@@ -74,7 +83,7 @@ import System.Posix.Signals
 import System.Posix.Signals.Exts (sigWINCH)
 #endif
 #if defined(mingw32_HOST_OS)
-import System.Process (ProcessHandle, terminateProcess)
+import System.Process (ProcessHandle, getPid, terminateProcess)
 #else
 import System.Process (ProcessHandle, getPid)
 #endif
@@ -140,18 +149,89 @@ forwardAbortSignals ph = do
   forwardSignalToProcessGroup sigINT ph
   forwardSignalToProcessGroup sigTERM ph
 
+-- | Attaches a Win32 Job Object with @JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE@ to
+-- the child process for the duration of @action@ so the OS terminates any
+-- surviving descendants if @buildr@ crashes or exits unexpectedly.
+-- Falls back safely if nested job assignment is unavailable; on POSIX this is
+-- a no-op.
+withKillOnCloseJob :: ProcessHandle -> IO a -> IO a
+#if defined(mingw32_HOST_OS)
+withKillOnCloseJob ph action = do
+  mPid <- getPid ph `catch` (\(_ :: SomeException) -> pure Nothing)
+  case mPid of
+    Nothing  -> action
+    Just pid ->
+      bracket createKillJob closeSafe $ \job ->
+        if job == nullPtr
+          then action
+          else do
+            _ <- bracket
+              (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 (fromIntegral pid))
+              closeSafe
+              (\procH -> if procH == nullPtr
+                           then pure False
+                           else (/= 0) <$> c_AssignProcessToJobObject job procH)
+            -- Even if assignment fails (e.g. legacy Windows without nested jobs),
+            -- proceed normally with use_process_jobs + terminateProcess fallback.
+            action
+  where
+    jOB_OBJECT_EXTENDED_LIMIT_INFORMATION :: CInt
+    jOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+    jOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE :: Word32
+    jOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+    pROCESS_SET_QUOTA :: Word32
+    pROCESS_SET_QUOTA = 0x0100
+    pROCESS_TERMINATE :: Word32
+    pROCESS_TERMINATE = 0x0001
+    infoSize :: Int
+    infoSize = if sizeOf (nullPtr :: Ptr ()) == 8 then 144 else 112
+    createKillJob = do
+      job <- c_CreateJobObjectW nullPtr nullPtr
+      if job == nullPtr
+        then pure nullPtr
+        else do
+          ok <- allocaBytes infoSize $ \buf -> do
+            fillBytes buf 0 infoSize
+            pokeByteOff buf 16 jOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            c_SetInformationJobObject job jOB_OBJECT_EXTENDED_LIMIT_INFORMATION buf (fromIntegral infoSize)
+          if ok /= 0
+            then pure job
+            else closeSafe job >> pure nullPtr
+    closeSafe h =
+      when (h /= nullPtr) $ do
+        _ <- c_CloseHandle h `catch` (\(_ :: SomeException) -> pure 0)
+        pure ()
+
+foreign import ccall "windows.h CreateJobObjectW"
+  c_CreateJobObjectW :: Ptr () -> Ptr () -> IO (Ptr ())
+
+foreign import ccall "windows.h SetInformationJobObject"
+  c_SetInformationJobObject :: Ptr () -> CInt -> Ptr () -> Word32 -> IO CInt
+
+foreign import ccall "windows.h AssignProcessToJobObject"
+  c_AssignProcessToJobObject :: Ptr () -> Ptr () -> IO CInt
+
+foreign import ccall "windows.h OpenProcess"
+  c_OpenProcess :: Word32 -> CInt -> Word32 -> IO (Ptr ())
+
+foreign import ccall "windows.h CloseHandle"
+  c_CloseHandle :: Ptr () -> IO CInt
+#else
+withKillOnCloseJob _ action = action
+#endif
+
 -- | Installs signal interception for SIGINT and SIGTERM, forwarding them
 -- to the child process group and invoking the cancellation callback.
 withProcessGroupSignals :: ProcessHandle -> IO () -> IO a -> IO a
 withProcessGroupSignals ph onAbort action = do
 #if defined(mingw32_HOST_OS)
-  -- On Windows, any exception escaping the action (including the async
-  -- UserInterrupt raised by Ctrl+C) terminates the child's job and runs the
-  -- abort callback; 'onException' then rethrows the original exception in
-  -- this thread. (Previously: @throwTo undefined@, a reachable bottom — R-05.)
-  action `onException`
-    ( terminateProcess ph `catch` (\(_ :: SomeException) -> pure ())
-        >> onAbort `catch` (\(_ :: SomeException) -> pure ()) )
+  -- On Windows, attach a kill-on-close Job Object and ensure any exception
+  -- escaping the action (including Ctrl+C UserInterrupt) terminates the child
+  -- job and invokes the abort callback before rethrowing.
+  withKillOnCloseJob ph $
+    action `onException`
+      ( terminateProcess ph `catch` (\(_ :: SomeException) -> pure ())
+          >> onAbort `catch` (\(_ :: SomeException) -> pure ()) )
 #else
   mainTid <- myThreadId
   abortVar <- newMVar False
