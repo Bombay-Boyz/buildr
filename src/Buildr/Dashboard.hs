@@ -19,6 +19,8 @@ module Buildr.Dashboard
   , PhaseShare (..)
   , CriticalPathInfo (..)
   , CriticalPathResult (..)
+  , Topo (..)
+  , mkTopo
   , DashboardProjection (..)
     -- * Pure Analytics Helpers
   , deduplicateDiagnostics
@@ -260,6 +262,49 @@ moduleMeasuredMs clockNs mi =
            _ -> (Nothing, False)
 
 -- | Deterministic Kahn critical-path computation over intra-unit non-@SOURCE@ edges (§11).
+-- | Verified topological ordering built by 'mkTopo'.
+-- Counts any dangling, self, or duplicate edges dropped during validation so
+-- callers can surface degraded graph completeness explicitly instead of
+-- silently discarding edges.
+data Topo a = Topo
+  { topoOrder   :: ![a]
+  , topoPreds   :: !(Map a [a])
+  , topoDropped :: !Int
+  } deriving stock (Eq, Show)
+
+-- | Validates nodes and directed edges, returning either the nodes involved in
+-- a cycle ('Left') or a deterministic Kahn topological ordering ('Right').
+mkTopo :: Ord a => [a] -> [(a, a)] -> Either [a] (Topo a)
+mkTopo rawNodes rawEdges =
+  let nodeSet = Set.fromList rawNodes
+      nodes   = Set.toAscList nodeSet
+      (validSet, dropped) = foldl' classify (Set.empty, 0 :: Int) rawEdges
+      classify (seen, d) e@(u, v)
+        | u == v || not (Set.member u nodeSet) || not (Set.member v nodeSet) = (seen, d + 1)
+        | Set.member e seen = (seen, d + 1)
+        | otherwise = (Set.insert e seen, d)
+      edges = Set.toAscList validSet
+      adj = Map.fromListWith (flip (<>)) [ (u, [v]) | (u, v) <- edges ]
+      predsMap = Map.fromListWith (flip (<>)) [ (v, [u]) | (u, v) <- edges ]
+      inDeg0 = Map.fromListWith (+)
+        ([ (n, 0 :: Int) | n <- nodes ] <> [ (v, 1) | (_, v) <- edges ])
+      ready0 = Set.fromList [ n | (n, d) <- Map.toList inDeg0, d == 0 ]
+      goKahn acc deg ready
+        | Set.null ready = reverse acc
+        | otherwise =
+            let (cur, rest0) = Set.deleteFindMin ready
+                nbrs = Map.findWithDefault [] cur adj
+                (deg', ready') = foldl' dec (deg, rest0) nbrs
+            in goKahn (cur : acc) deg' ready'
+      dec (deg, rq) v =
+        let d' = Map.findWithDefault 0 v deg - 1
+            rq' = if d' == 0 then Set.insert v rq else rq
+        in (Map.insert v d' deg, rq')
+      order = goKahn [] inDeg0 ready0
+  in if length order /= Set.size nodeSet
+       then Left [ n | n <- nodes, n `notElem` order ]
+       else Right (Topo order predsMap dropped)
+
 computeDashboardCriticalPath :: DashboardOptions -> BuildModel -> CriticalPathResult
 computeDashboardCriticalPath opts model =
   let allMods =
@@ -273,30 +318,11 @@ computeDashboardCriticalPath opts model =
        then CpEmpty
        else
          let -- Directed edge (dep -> target) for non-SOURCE local dependencies within the same unit.
-             edges =
+             rawEdges =
                [ ((uid, dep), (uid, name))
                | ((uid, name), mi) <- allMods
                , dep <- Set.toList (miDependencies mi)
-               , dep /= name
-               , Map.member (uid, dep) modMap
                ]
-             adj = Map.fromListWith (flip (<>)) [ (u, [v]) | (u, v) <- edges ]
-             inDeg0 = Map.fromListWith (+)
-               ([ (n, 0 :: Int) | n <- nodes ] <> [ (v, 1) | (_, v) <- edges ])
-             ready0 = Set.fromList [ n | (n, d) <- Map.toList inDeg0, d == 0 ]
-             -- Deterministic Kahn topological sort using a Set as min-priority queue
-             goKahn acc deg ready
-               | Set.null ready = reverse acc
-               | otherwise =
-                   let (cur, rest0) = Set.deleteFindMin ready
-                       nbrs = Map.findWithDefault [] cur adj
-                       (deg', ready') = foldl' dec (deg, rest0) nbrs
-                   in goKahn (cur : acc) deg' ready'
-             dec (deg, rq) v =
-               let d' = Map.findWithDefault 0 v deg - 1
-                   rq' = if d' == 0 then Set.insert v rq else rq
-               in (Map.insert v d' deg, rq')
-             topo = goKahn [] inDeg0 ready0
              localUnits = bmLocalUnits model
              checkedUnits =
                if Set.null localUnits
@@ -321,48 +347,47 @@ computeDashboardCriticalPath opts model =
                         Just est | est > 0 -> (est, True, False)
                         _                  -> (0, False, True)
                       ModDone _ _    -> (0, False, True)
-             predsMap = Map.fromListWith (flip (<>)) [ (v, [u]) | (u, v) <- edges ]
-         in if null edges
-              then
-                let measured =
-                      [ (k, d)
-                      | (k, mi) <- allMods
-                      , (Just d, _) <- [moduleMeasuredMs (bmClockNs model) mi]
-                      , d > 0
-                      ]
-                in case sortBy (\(k1, d1) (k2, d2) -> compare (Down d1, k1) (Down d2, k2)) measured of
-                     (best : _) -> CpNoEdges (Just best)
-                     []         -> CpNoEdges Nothing
-              else if length topo /= length nodes
-                then CpCyclic
-                else
-                  let pickBest [] = (0, [], 0, False)
-                      pickBest (x : xs) = foldl' (\acc cur -> if better cur acc then cur else acc) x xs
-                      better (c1, p1, _, _) (c2, p2, _, _)
-                        | c1 /= c2  = c1 > c2
-                        | otherwise = case (p1, p2) of
-                            (h1 : _, h2 : _) -> h1 < h2
-                            _                -> False
-                      step (dp, degraded) n =
-                        case Map.lookup n modMap of
-                          Nothing -> (dp, True)
-                          Just mi ->
-                            let (w, isEst, isMiss) = nodeWeight n mi
-                                preds = Map.findWithDefault [] n predsMap
-                                found = mapMaybe (`Map.lookup` dp) preds
-                                missed = length found /= length preds
-                                (pc, pp, pest, pmiss) = pickBest found
-                                estAdd = if isEst then 1 else 0
-                            in (Map.insert n (pc + w, n : pp, pest + estAdd, pmiss || isMiss) dp, degraded || missed)
-                      (dpFinal, dpDegraded) = foldl' step (Map.empty, False) topo
-                      (dur, revPath, estN, miss) = pickBest (Map.elems dpFinal)
-                  in CpPath CriticalPathInfo
-                       { cpDurationMs     = dur
-                       , cpNodes          = reverse revPath
-                       , cpPartialGraph   = not isGraphComplete || dpDegraded
-                       , cpIncompleteTime = miss || dpDegraded
-                       , cpEstimatedNodes = estN
-                       }
+         in case mkTopo nodes rawEdges of
+              Left _ -> CpCyclic
+              Right (Topo topo predsMap dropped)
+                | Map.null predsMap ->
+                    let measured =
+                          [ (k, d)
+                          | (k, mi) <- allMods
+                          , (Just d, _) <- [moduleMeasuredMs (bmClockNs model) mi]
+                          , d > 0
+                          ]
+                    in case sortBy (\(k1, d1) (k2, d2) -> compare (Down d1, k1) (Down d2, k2)) measured of
+                         (best : _) -> CpNoEdges (Just best)
+                         []         -> CpNoEdges Nothing
+                | otherwise ->
+                    let pickBest [] = (0, [], 0, False)
+                        pickBest (x : xs) = foldl' (\acc cur -> if better cur acc then cur else acc) x xs
+                        better (c1, p1, _, _) (c2, p2, _, _)
+                          | c1 /= c2  = c1 > c2
+                          | otherwise = case (p1, p2) of
+                              (h1 : _, h2 : _) -> h1 < h2
+                              _                -> False
+                        step (dp, degraded) n =
+                          case Map.lookup n modMap of
+                            Nothing -> (dp, True)
+                            Just mi ->
+                              let (w, isEst, isMiss) = nodeWeight n mi
+                                  preds = Map.findWithDefault [] n predsMap
+                                  found = mapMaybe (`Map.lookup` dp) preds
+                                  missed = length found /= length preds
+                                  (pc, pp, pest, pmiss) = pickBest found
+                                  estAdd = if isEst then 1 else 0
+                              in (Map.insert n (pc + w, n : pp, pest + estAdd, pmiss || isMiss) dp, degraded || missed)
+                        (dpFinal, dpDegraded) = foldl' step (Map.empty, False) topo
+                        (dur, revPath, estN, miss) = pickBest (Map.elems dpFinal)
+                    in CpPath CriticalPathInfo
+                         { cpDurationMs     = dur
+                         , cpNodes          = reverse revPath
+                         , cpPartialGraph   = not isGraphComplete || dpDegraded || dropped > 0
+                         , cpIncompleteTime = miss || dpDegraded
+                         , cpEstimatedNodes = estN
+                         }
 
 -- | Compute the pure 'DashboardProjection' for a model, options, and finality.
 projectDashboard :: DashboardOptions -> BuildFinality -> BuildModel -> DashboardProjection

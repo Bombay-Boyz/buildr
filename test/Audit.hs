@@ -2607,6 +2607,50 @@ runAsyncExceptionTests = do
               <> " custom=" <> show okCustom <> " ignCancel=" <> show okIgnCancel)
   pure ok
 
+-- | M-02: Verify mkTopo handles dangling, self, duplicate, and cyclic edges cleanly
+-- and surfaces dropped edge counts into cpPartialGraph.
+runCriticalPathEdgeTests :: IO Bool
+runCriticalPathEdgeTests = do
+  let mkT :: [Text] -> [(Text, Text)] -> Either [Text] (Topo Text)
+      mkT = mkTopo
+      okDangling = case mkT ["a", "b"] [("a", "b"), ("ghost", "b"), ("a", "missing")] of
+        Right t -> topoOrder t == ["a", "b"] && topoDropped t == 2
+        Left _  -> False
+      okSelf = case mkT ["a", "b"] [("a", "a"), ("a", "b")] of
+        Right t -> topoOrder t == ["a", "b"] && topoDropped t == 1
+        Left _  -> False
+      okDup = case mkT ["a", "b"] [("a", "b"), ("a", "b"), ("a", "b")] of
+        Right t -> topoOrder t == ["a", "b"] && topoDropped t == 2
+        Left _  -> False
+      okCycle = case mkT ["a", "b", "c"] [("a", "b"), ("b", "a"), ("c", "a")] of
+        Left cyc -> "a" `elem` cyc && "b" `elem` cyc
+        Right _  -> False
+      -- Verify dangling dependency sets cpPartialGraph = True even when coverage is GraphComplete
+      uid = UnitId "u1"
+      mBase = foldEvents initialModel
+        [ mkEvent 1 100 SrcPlan ValueReported (PayloadPlanReady [PlanUnit uid "p" "1" "lib" StyleLocal [] Nothing])
+        , mkEvent 2 200 SrcGraph ValueReported
+            (PayloadGraphKnown uid
+              [ ModuleNode "A" "src/A.hs" False
+              , ModuleNode "B" "src/B.hs" False
+              ]
+              [ GraphEdge (Just "B") "A" False
+              , GraphEdge (Just "B") "Ghost" False
+              ])
+        , mkEvent 3 300 SrcGhc ValueObserved (PayloadModuleFinished uid "A")
+        , mkEvent 4 400 SrcGhc ValueObserved (PayloadModuleFinished uid "B")
+        ]
+      mMarked = mBase { bmGraphCoverage = Map.singleton uid GraphComplete }
+      okPropagate = case computeDashboardCriticalPath defaultDashboardOptions mMarked of
+        CpPath info -> cpPartialGraph info
+        _           -> False
+      ok = okDangling && okSelf && okDup && okCycle && okPropagate
+  unless ok $
+    putStrLn ("  M-02 edge tests failed: dangling=" <> show okDangling
+              <> " self=" <> show okSelf <> " dup=" <> show okDup
+              <> " cycle=" <> show okCycle <> " propagate=" <> show okPropagate)
+  pure ok
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2669,6 +2713,7 @@ runAuditTests = do
   rh01 <- timed "H-01 escape-sequence sanitizer" runSanitizeTests
   rm08 <- timed "M-08 durability & UTF-8 fidelity" runDurabilityTests
   rm01 <- timed "M-01 async-exception propagation" runAsyncExceptionTests
+  rm02 <- timed "M-02 Topo & degraded-edge checks" runCriticalPathEdgeTests
   qh01a <- isSuccess <$> quickCheckResult (withNumTests 500 prop_sanitizeIdempotent)
   qh01b <- isSuccess <$> quickCheckResult (withNumTests 500 prop_onlySgrSurvives)
   qh01c <- isSuccess <$> quickCheckResult (withNumTests 500 prop_stripAllNoControls)
@@ -2684,6 +2729,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, rm02, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
