@@ -59,7 +59,7 @@ module Buildr.Cli
   , formatCliVersion
   ) where
 
-import Buildr.Utf8 (readUtf8File, writeFileAtomic)
+import Buildr.Utf8 (readUtf8File, readUtf8Strict, writeFileAtomic)
 import Buildr.Cli.Args
     ( CliInvocation(..),
       Command(..),
@@ -564,7 +564,13 @@ runTheme = \case
         let projectConfPath = "buildr.toml"
         exists <- doesFileExist projectConfPath
         updated <- if exists
-          then updateThemeInToml (T.pack name) <$> readUtf8File projectConfPath
+          then do
+            eContent <- readUtf8Strict projectConfPath
+            case eContent of
+              Left err -> do
+                TIO.hPutStrLn stderr ("Refusing to rewrite non-UTF-8 " <> T.pack projectConfPath <> ": " <> err)
+                exitFailure
+              Right content -> pure (updateThemeInToml (T.pack name) content)
           else pure ("# buildr project configuration\ntheme = \"" <> T.pack name <> "\"\n")
         writeFileAtomic projectConfPath (BSL.fromStrict (TE.encodeUtf8 updated))
         putStrLn ("Active theme set to: " <> name <> " (persisted to " <> projectConfPath <> ")")

@@ -19,6 +19,10 @@ import Buildr.Hinsight
 import Buildr.History
 import Buildr.Ipc
 import Buildr.Lock ( LockResult (..), withFileLockOrError, withFileLockTimeout )
+import Buildr.Utf8 ( readUtf8Strict )
+#if !defined(mingw32_HOST_OS)
+import System.Posix.Files ( fileMode, getFileStatus, intersectFileModes, setFileMode )
+#endif
 import Buildr.Plan
 import Buildr.Replay
 import Buildr.Signal
@@ -51,6 +55,7 @@ import Control.Concurrent ( forkIO, threadDelay )
 import Control.Concurrent.MVar ( newEmptyMVar, newMVar, putMVar, swapMVar, takeMVar )
 import Control.Exception ( bracket, evaluate, throwIO )
 import Control.Monad ( filterM, forM, forM_, replicateM, unless, when )
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
 import qualified Data.Aeson as Aeson
@@ -2506,6 +2511,72 @@ runSanitizeTests = do
               <> " ci=" <> show okCi <> " console=" <> show okConsole <> " stream=" <> show okStream)
   pure ok
 
+-- | M-08: Strict UTF-8 decoding in rewrite paths and POSIX mode preservation
+-- across atomic writes.
+runDurabilityTests :: IO Bool
+runDurabilityTests = do
+  tmpBase <- getTemporaryDirectory
+  nonce <- getMonotonicTimeNSec
+  let work = tmpBase </> ("buildr-m08-test-" <> show nonce)
+  bracket
+    (createDirectoryIfMissing True work >> pure work)
+    removeDirectoryRecursive
+    $ \dir -> do
+      -- 1. readUtf8Strict accepts valid UTF-8 and rejects invalid bytes
+      let validP = dir </> "valid.txt"
+          badP   = dir </> "bad.hs"
+          badBytes = BS.pack [0x6D, 0x6F, 0x64, 0x20, 0xFF, 0xFE, 0x0A]
+      TIO.writeFile validP "module A where\n-- αβγ\n"
+      BS.writeFile badP badBytes
+      eValid <- readUtf8Strict validP
+      eBad <- readUtf8Strict badP
+      let okStrict = (case eValid of Right t -> "αβγ" `T.isInfixOf` t; Left _ -> False)
+                  && (case eBad of Left _ -> True; Right _ -> False)
+
+      -- 2. applyHoleFitToFileChecked refuses non-UTF-8 source file and leaves bytes untouched
+      let sp = SourceSpan badP 1 1 1 2
+          fit = HoleFit 1 "x" "Int"
+      eHole <- applyHoleFitToFileChecked Nothing badP sp fit
+      badAfter <- BS.readFile badP
+      let okHole = (case eHole of Left msg -> "non-UTF-8" `T.isInfixOf` msg; Right () -> False)
+                && badAfter == badBytes
+
+      -- 3. POSIX file mode (0600 and 0640) preserved across writeFileAtomic
+#if !defined(mingw32_HOST_OS)
+      let modeP = dir </> "secret.toml"
+      BS.writeFile modeP "theme = \"rasika\"\n"
+      setFileMode modeP 0o600
+      writeFileAtomic modeP "theme = \"plain\"\n"
+      st600 <- getFileStatus modeP
+      setFileMode modeP 0o640
+      writeFileAtomic modeP "theme = \"rasika\"\n"
+      st640 <- getFileStatus modeP
+      let okMode = (fileMode st600 `intersectFileModes` 0o777) == 0o600
+                && (fileMode st640 `intersectFileModes` 0o777) == 0o640
+#else
+      let okMode = True
+#endif
+
+      -- 4. buildr theme use refuses non-UTF-8 buildr.toml and leaves it untouched
+      let tomlP = dir </> "buildr.toml"
+      BS.writeFile tomlP badBytes
+      exe <- getExecutablePath
+      let buildrExe = takeDirectory (takeDirectory (takeDirectory (takeDirectory exe))) </> "x/buildr/build/buildr/buildr"
+      hasBuildr <- doesFileExist buildrExe
+      okTheme <- if not hasBuildr
+        then pure True
+        else withCurrentDirectory dir $ do
+          (ec, _, _) <- readCreateProcessWithExitCode (proc buildrExe ["theme", "use", "plain"]) ""
+          afterToml <- BS.readFile tomlP
+          pure (ec /= ExitSuccess && afterToml == badBytes)
+
+      let ok = okStrict && okHole && okMode && okTheme
+      unless ok $
+        putStrLn ("  M-08 durability failed: strict=" <> show okStrict
+                  <> " hole=" <> show okHole <> " mode=" <> show okMode
+                  <> " theme=" <> show okTheme)
+      pure ok
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2566,6 +2637,7 @@ runAuditTests = do
   r4   <- timed "Step 4 Dashboard tests" runStep4DashboardTests
   r5   <- timed "Step 5 packaging/CLI tests" runStep5Tests
   rh01 <- timed "H-01 escape-sequence sanitizer" runSanitizeTests
+  rm08 <- timed "M-08 durability & UTF-8 fidelity" runDurabilityTests
   qh01a <- isSuccess <$> quickCheckResult (withNumTests 500 prop_sanitizeIdempotent)
   qh01b <- isSuccess <$> quickCheckResult (withNumTests 500 prop_onlySgrSurvives)
   qh01c <- isSuccess <$> quickCheckResult (withNumTests 500 prop_stripAllNoControls)
@@ -2581,6 +2653,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok

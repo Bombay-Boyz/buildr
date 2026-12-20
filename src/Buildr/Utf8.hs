@@ -26,7 +26,7 @@ module Buildr.Utf8
   ) where
 
 import Buildr.Exception (ignoreIO, tryIO)
-import Control.Exception (bracket, onException)
+import Control.Exception (bracket, displayException, onException)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Text (Text)
@@ -41,7 +41,7 @@ import System.Directory
 import System.FilePath (takeDirectory, takeFileName)
 import System.IO (hClose, hFlush, openBinaryTempFile)
 #if !defined(mingw32_HOST_OS)
-import Control.Monad (void)
+import Foreign.C.Error (eBADF, eINVAL, eOPNOTSUPP, eROFS, getErrno, throwErrnoIfMinus1_)
 import Foreign.C.Types (CInt (..))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
 import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
@@ -50,10 +50,22 @@ import System.Posix.Types (Fd (..))
 foreign import ccall "unistd.h fsync"
   c_fsync :: CInt -> IO CInt
 
-syncPath :: FilePath -> IO ()
-syncPath p = ignoreIO $
+syncFile :: FilePath -> IO ()
+syncFile p =
   bracket (openFd p ReadOnly defaultFileFlags) closeFd $ \(Fd fd) ->
-    void (c_fsync fd)
+    throwErrnoIfMinus1_ "fsync" (c_fsync fd)
+
+syncDir :: FilePath -> IO ()
+syncDir p =
+  bracket (openFd p ReadOnly defaultFileFlags) closeFd $ \(Fd fd) -> do
+    rc <- c_fsync fd
+    if rc == 0
+      then pure ()
+      else do
+        err <- getErrno
+        if err `elem` [eINVAL, eROFS, eOPNOTSUPP, eBADF]
+          then pure ()
+          else throwErrnoIfMinus1_ "fsync(dir)" (pure rc)
 #endif
 
 -- | Reads a UTF-8 file leniently, replacing invalid bytes with @U+FFFD@.
@@ -67,7 +79,7 @@ readUtf8Strict :: FilePath -> IO (Either Text Text)
 readUtf8Strict p = do
   raw <- BS.readFile p
   pure $ case TE.decodeUtf8' raw of
-    Left err -> Left (T.pack (show err))
+    Left err -> Left (T.pack (displayException err))
     Right t  -> Right t
 
 -- | Writes UTF-8 encoded text to a file.
@@ -91,14 +103,14 @@ writeFileAtomic path bytes = do
         hFlush h
         hClose h
 #if !defined(mingw32_HOST_OS)
-        syncPath tmpPath
+        syncFile tmpPath
         case eMode of
           Right mode -> setFileMode tmpPath mode
           Left _     -> pure ()
 #endif
         renameFile tmpPath path
 #if !defined(mingw32_HOST_OS)
-        syncPath dir
+        syncDir dir
 #endif
       cleanupTmp = do
         ignoreIO (hClose h)
