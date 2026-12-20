@@ -33,13 +33,15 @@ jobs:
           ghc-version: ${{ matrix.ghc }}
           cabal-version: "3.12.1.0"
 
-      - name: Configure
-        run: cabal --project-file=cabal.project.ci configure --enable-tests
+      - name: Configure & solve plan
+        run: |
+          cabal --project-file=cabal.project.ci configure --enable-tests
+          cabal --project-file=cabal.project.ci build all --enable-tests --dry-run
 
       - uses: actions/cache@v4
         with:
           path: ${{ steps.setup.outputs.cabal-store }}
-          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project', 'cabal.project.ci') }}
+          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project', 'cabal.project.ci', 'dist-newstyle/cache/plan.json') }}
           restore-keys: ${{ runner.os }}-ghc-${{ matrix.ghc }}-
 
       - name: Build (all components, -Werror via cabal.project.ci)
@@ -137,3 +139,69 @@ jobs:
         with:
           args: --config lychee.toml README.md CHANGELOG.md docs examples
           fail: true
+
+  haddock:
+    name: haddock docs & coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.12.1.0"
+      - name: Build Haddock documentation
+        run: cabal --project-file=cabal.project.ci haddock lib:buildr
+      - name: Upload Haddock artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: haddock-docs
+          path: dist-newstyle/build/**/doc/html/buildr
+
+  lint:
+    name: hlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/hlint-setup@v2
+      - name: Run hlint
+        run: hlint --hint=.hlint.yaml src app wrapper test
+
+  weeder:
+    name: weeder dead-code check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.12.1.0"
+      - name: Build with -fwrite-ide-info
+        run: cabal --project-file=cabal.project.ci build all --enable-tests --ghc-options=-fwrite-ide-info
+      - name: Install and run weeder
+        run: |
+          cabal install weeder --overwrite-policy=always
+          weeder
+
+  cabal-versions:
+    name: cabal-install ${{ matrix.cabal }} / GHC 9.10.3
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cabal: ["3.14.1.1", "3.16.1.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: ${{ matrix.cabal }}
+      - name: Build and test
+        run: |
+          cabal --project-file=cabal.project.ci build all --enable-tests
+          cabal --project-file=cabal.project.ci test --test-show-details=direct
