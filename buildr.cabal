@@ -95,6 +95,9 @@ library
         Buildr.Error
         Buildr.Estimate
         Buildr.Event
+        Buildr.Event.GhcParse
+        Buildr.Event.Protocol
+        Buildr.Event.Validate
         Buildr.Exception
         Buildr.Grammar
         Buildr.Graph
