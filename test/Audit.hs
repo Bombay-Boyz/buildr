@@ -590,7 +590,7 @@ runCriticalPathScaleTest = do
   putStrLn ("  critical path at 2,000 modules / ~16,000 edges: " <> show secs <> " s (bound 2 s), length " <> show (length p))
   pure (secs < 2 && validChain m p)
 
--- VIS-3 height budget and live bottleneck (Visual_improvements_pending.md)
+-- VIS-3 height budget and live bottleneck
 
 genBigModel :: Gen BuildModel
 genBigModel = do
@@ -681,7 +681,7 @@ runProtocolConformanceTests = do
   forM_ bad $ \b -> putStrLn ("  protocol: undecodable line " <> b)
   pure (specOk && ownOk && null bad)
 
--- Small defects E1-E3 (pending.md)
+-- Small defects E1-E3
 
 runSmallDefectTests :: IO Bool
 runSmallDefectTests = do
@@ -872,7 +872,7 @@ runMultiPackageTests = do
   unless (and cascadeOk) (putStrLn ("  cross-package stop: " <> show cascadeOk))
   pure (and parseOk && and cascadeOk)
 
--- Dependency rule (ai/graph.md §4): pure modules import no IO adapter and
+-- Dependency rule: pure modules import no IO adapter and
 -- have no IO in their signatures. Compare is pure except its persistence.
 runArchitectureTest :: IO Bool
 runArchitectureTest = do

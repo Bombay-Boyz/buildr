@@ -1,0 +1,15 @@
+# Link-checker configuration for repository Markdown documentation (audit H-05).
+# Runs offline in CI so every relative file and anchor link is verified
+# deterministically without depending on external network availability.
+offline = true
+include_fragments = true
+no_progress = true
+exclude_path = [
+  "dist-newstyle",
+  "ai",
+  "pending.md",
+  "AI-README.md",
+  "haskell-engineering-standard.md",
+  "buildr - Forensic Audit Report-2.md",
+  "buildr-solutions-report.md",
+]

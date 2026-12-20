@@ -125,3 +125,15 @@ jobs:
           cabal build all --enable-tests -v2 | tee build-v2.log
           ! grep -q -- "-Werror" build-v2.log
           cabal test --enable-tests --test-show-details=direct
+
+  links:
+    name: markdown link check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check relative Markdown links
+        uses: lycheeverse/lychee-action@v2
+        with:
+          args: --config lychee.toml README.md CHANGELOG.md docs examples
+          fail: true
