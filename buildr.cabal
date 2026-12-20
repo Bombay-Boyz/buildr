@@ -115,6 +115,12 @@ library
         Buildr.Theme
         Buildr.Utf8
         Buildr.View
+        Buildr.View.Common
+        Buildr.View.Graph
+        Buildr.View.Mosaic
+        Buildr.View.Plain
+        Buildr.View.Summary
+        Buildr.View.Zen
         Buildr.Width
     hs-source-dirs:   src
     build-depends:

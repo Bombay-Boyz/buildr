@@ -1,0 +1,344 @@
+-- |
+-- Module      : Buildr.View.Summary
+-- Description : Build summary block, critical path, diagnostic digest, and no-op line (§16).
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+module Buildr.View.Summary
+  ( renderSummaryBlock
+  , renderSummaryBlockThemed
+  , renderSummaryBlockWithCaps
+  , computeHeaviestModule
+  , computeSlowestModule
+  , computeCriticalPath
+  , computeWeightedCriticalPath
+  , diagnosticDigest
+  , isNoOpBuild
+  , renderNoOpLine
+  ) where
+
+import Buildr.Caps ( TerminalCaps(tcGlyphSet), defaultCaps )
+import Buildr.Event
+  ( BuildOutcome(..)
+  , DiagnosticPayload(..)
+  , DiagnosticSeverity(..)
+  , ModuleName(..)
+  , PackageName(..)
+  , SourceSpan(spanFile)
+  , UnitId(..)
+  , spanLocation
+  )
+import Buildr.Grammar ( asciiFor )
+import Buildr.Model
+  ( BuildModel(bmDiagnostics, bmStoreLogs, bmUnitDeps, bmUnits)
+  , ModuleInfo(miDependencies, miName, miPhases, miStatus, miUnit)
+  , ModuleStatus(..)
+  , UnitInfo(uiId, uiModules, uiPackage, uiStatus)
+  , UnitStatus(UnitStopped)
+  , bmOutcome
+  , countModulesByStatus
+  , isModuleDone
+  , transitiveDependents
+  )
+import Buildr.Theme ( SemanticRole(..), Theme, rasikaTheme )
+import Buildr.View.Common ( formatBytes, formatDurationMs, paintBoldWithCaps )
+import Data.Int ( Int64 )
+import Data.List ( maximumBy )
+import qualified Data.Map.Strict as Map
+  ( elems
+  , empty
+  , findWithDefault
+  , fromList
+  , fromListWith
+  , insert
+  , lookup
+  , member
+  , toList
+  )
+import Data.Ord ( comparing )
+import qualified Data.Set as Set ( empty, fromList, insert, member, size, toList, unions )
+import Data.Text ( Text )
+import qualified Data.Text as T
+  ( intercalate
+  , isSuffixOf
+  , justifyRight
+  , null
+  , pack
+  , replace
+  , strip
+  , take
+  , takeWhile
+  , unlines
+  )
+
+-- | Finds the module with the highest memory allocation, returning its name, allocation, and dominant phase.
+computeHeaviestModule :: BuildModel -> Maybe (Text, Int64, Text)
+computeHeaviestModule model =
+  let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
+      doneMods = [ m | m <- allMods, isModuleDone m ]
+      extractAlloc m =
+        let phases = Map.toList (miPhases m)
+            totalAlloc = case miStatus m of ModDone _ a -> a; _ -> 0
+            domPhase = if null phases
+                         then "compile"
+                         else fst (maximumBy (comparing (snd . snd)) phases)
+        in (unModuleName (miName m), totalAlloc, domPhase)
+  in if null doneMods
+       then Nothing
+       else Just (maximumBy (comparing (\(_, a, _) -> a)) (map extractAlloc doneMods))
+
+-- | Finds the module that took the longest time to compile.
+computeSlowestModule :: BuildModel -> Maybe (Text, Int64)
+computeSlowestModule model =
+  let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
+      doneDurations = [ (unModuleName (miName m), d) | m <- allMods, ModDone d _ <- [miStatus m] ]
+  in if null doneDurations
+       then Nothing
+       else Just (maximumBy (comparing snd) doneDurations)
+
+-- | A no-op build (vision B3): it succeeded, GHC compiled no module, and
+-- there was no diagnostic. Then the full summary has nothing to say and a
+-- single line is printed instead (unless @--summary@ is given).
+isNoOpBuild :: BuildModel -> Bool
+isNoOpBuild m =
+  bmOutcome m == Just BuildSuccess
+    && null (bmDiagnostics m)
+    && all (\mi -> miStatus mi == ModPending) [ mi | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u) ]
+
+-- | @buildr: up to date · 40 modules · 0.05s@, plus @· was failing@ when
+-- the previous build of this project failed. The module count is the number
+-- of local modules buildr knows; it is left out when no module graph exists.
+renderNoOpLine :: TerminalCaps -> Bool -> BuildModel -> Int64 -> Text
+renderNoOpLine caps prevFailed m wallNs =
+  let nMods = length [ () | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u), const True mi ]
+      parts = ["buildr: up to date"]
+           <> [ T.pack (show nMods) <> (if nMods == 1 then " module" else " modules") | nMods > 0 ]
+           <> [ formatDurationMs (max 0 (wallNs `div` 1000000)) ]
+           <> [ "was failing" | prevFailed ]
+  in asciiFor (tcGlyphSet caps) (T.intercalate " · " parts) <> "\n"
+
+-- | Grouped view of the build's diagnostics (report §6.3 B). Errors are
+-- grouped by file with their GHC codes and how many modules each file's
+-- module blocks, so the root cause stands out from the cascade; the first
+-- error GHC reported is named as the place to start. Warnings are grouped by
+-- code. The raw GHC text is not replaced: it is printed above the summary
+-- and kept in the recorded trace.
+diagnosticDigest :: BuildModel -> [Text]
+diagnosticDigest model =
+  let diags = reverse (bmDiagnostics model)              -- arrival order
+      errs  = [ d | d <- diags, diagSeverity d == SeverityError ]
+      warns = [ d | d <- diags, diagSeverity d == SeverityWarning ]
+      file d = if null (spanFile (diagSpan d)) then "(no source location)" else T.pack (spanFile (diagSpan d))
+      code d = maybe "no code" (\c -> "GHC-" <> T.justifyRight 5 '0' (T.pack (show c))) (diagCode d)
+      firstLine d = case diagMessage d of
+        (l : _) -> T.strip (T.takeWhile (/= '\n') (T.strip l))
+        []      -> ""
+      tally xs = Map.toList (Map.fromListWith (+) [ (x, 1 :: Int) | x <- xs ])
+      codes ds = T.intercalate ", " [ c <> (if n > 1 then " ×" <> T.pack (show n) else "") | (c, n) <- tally (map code ds) ]
+      mods = [ mi | u <- Map.elems (bmUnits model), mi <- Map.elems (uiModules u) ]
+      moduleOf f = [ miName mi | mi <- mods
+                   , let stem = T.replace "." "/" (unModuleName (miName mi))
+                   , any (`T.isSuffixOf` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"] ]
+      -- everything downstream of the failing module that did not finish
+      -- (directly blocked and transitively not reached)
+      blockedBy mn =
+        let unfinished = [ mi | mi <- mods, not (isModuleDone mi), miName mi /= mn ]
+            go seen [] = seen
+            go seen (t : ts) =
+              let new = [ miName x | x <- unfinished, t `Set.member` miDependencies x, not (Set.member (miName x) seen) ]
+              in go (foldr Set.insert seen new) (new <> ts)
+        in Set.size (go Set.empty [mn])
+      byFile = Map.toList (Map.fromListWith (flip (<>)) [ (file d, [d]) | d <- errs ])
+      -- other packages left unbuilt because the unit owning this file failed
+      unitOf f = [ miUnit mi | mi <- mods
+                 , let stem = T.replace "." "/" (unModuleName (miName mi))
+                 , any (`T.isSuffixOf` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"] ]
+      downstream f =
+        let us = Set.unions [ transitiveDependents (bmUnitDeps model) uid | uid <- unitOf f ]
+            hit = [ u | u <- Map.elems (bmUnits model), Set.member (uiId u) us, uiStatus u == UnitStopped ]
+        in (length hit, sum [ length [ () | mi <- Map.elems (uiModules u), miStatus mi == ModNotReached ] | u <- hit ])
+      plural n one many = T.pack (show n) <> " " <> (if n == 1 then one else many)
+      fileLine (f, ds) =
+        let blocks = sum (map blockedBy (moduleOf f))
+            (nPk, nMods) = downstream f
+            parts = [ plural blocks "module" "modules" <> (if nPk > 0 then " here" else "") | blocks > 0 ]
+                 <> [ plural nMods "module" "modules" <> " in " <> plural nPk (if blocks > 0 then "other package" else "package") (if blocks > 0 then "other packages" else "packages") | nPk > 0 ]
+        in "  " <> f <> "  " <> T.pack (show (length ds)) <> (if length ds == 1 then " error" else " errors")
+           <> " (" <> codes ds <> ")"
+           <> (if null parts then "" else " → blocks " <> T.intercalate " and " parts)
+      sp d = spanLocation (diagSpan d)
+      warnByCode = [ "  " <> c <> flagOf c <> "  ×" <> T.pack (show n) | (c, n) <- tally (map code warns) ]
+      flagOf c = case [ f | d <- warns, code d == c, Just f <- [diagFlag d] ] of
+        (f : _) -> " (" <> f <> ")"
+        []      -> ""
+      errorBlock = case errs of
+        [] -> []
+        (e1 : _) ->
+          [ "Errors: " <> T.pack (show (length errs)) <> " in " <> T.pack (show (length byFile))
+              <> (if length byFile == 1 then " file" else " files") ]
+          <> map fileLine byFile
+          <> [ "  Fix first: " <> sp e1 <> " [" <> code e1 <> "] " <> T.take 100 (firstLine e1) ]
+      warnBlock = case warns of
+        [] -> []
+        _  -> ("Warnings: " <> T.pack (show (length warns))) : take 8 warnByCode
+  in errorBlock <> warnBlock
+
+-- | The weighted critical path: the dependency chain with the largest total
+-- of /measured/ compile time, root first (§10.4, report §6.3 A).
+--
+-- Weights are only what GHC reported: a module that was not compiled in this
+-- build (up to date, blocked, not reached) contributes 0 ms. There is no
+-- estimate (previously 1000 ms per unfinished module, which invented time).
+--
+-- Longest path in a DAG by dynamic programming over a topological order:
+-- O(V + E). Nodes are (unit, module), so equally named modules in different
+-- units do not merge. Edges that close a cycle (malformed graphs) are ignored.
+-- The previous implementation enumerated every path and took 12 s on a
+-- 40-module project.
+computeWeightedCriticalPath :: BuildModel -> ([Text], Int64)
+computeWeightedCriticalPath model =
+  let nodes = [ ((uiId u, miName m), m) | u <- Map.elems (bmUnits model), m <- Map.elems (uiModules u) ]
+      nodeMap = Map.fromList nodes
+      weight m = case miStatus m of
+        ModDone ms _ -> max 0 ms
+        _            -> 0
+      depsOf (uid, _) m = [ k | d <- Set.toList (miDependencies m), let k = (uid, d), Map.member k nodeMap ]
+      -- Kahn's algorithm; leftovers (cycles) are appended in key order.
+      indeg0 = Map.fromList [ (k, length (depsOf k m)) | (k, m) <- nodes ]
+      dependents = Map.fromListWith (++) [ (d, [k]) | (k, m) <- nodes, d <- depsOf k m ]
+      kahn [] _ acc = reverse acc
+      kahn (k : q) deg acc =
+        let ds = Map.findWithDefault [] k dependents
+            (deg', ready) = foldl' (\(dm, r) d -> let n = Map.findWithDefault 1 d dm - 1
+                                                  in (Map.insert d n dm, if n == 0 then d : r else r)) (deg, []) ds
+        in kahn (q ++ reverse ready) deg' (k : acc)
+      ordered0 = kahn [ k | (k, n) <- Map.toList indeg0, n == 0 ] indeg0 []
+      placed = Set.fromList ordered0
+      ordered = ordered0 ++ [ k | (k, _) <- nodes, not (Set.member k placed) ]
+      -- best.(k) = (total ms of the heaviest chain ending at k, predecessor on it)
+      step acc k = case Map.lookup k nodeMap of
+        Nothing -> acc
+        Just m ->
+          let cands = [ (t, Just d) | d <- depsOf k m, Just (t, _) <- [Map.lookup d acc] ]
+              (pre, from) = case cands of
+                [] -> (0, Nothing)
+                _  -> maximumBy (comparing fst) cands
+          in Map.insert k (pre + weight m, from) acc
+      best = foldl' step Map.empty ordered
+      walk k acc = case Map.lookup k best of
+        Just (_, Just p) -> walk p (k : acc)
+        _                -> k : acc
+  in case Map.toList best of
+       [] -> ([], 0)
+       xs -> let (endK, (total, _)) = maximumBy (comparing (fst . snd)) xs
+             in (map (unModuleName . snd) (walk endK []), total)
+
+-- | Approximates the critical path (longest chain by module count and dependencies).
+computeCriticalPath :: BuildModel -> [Text]
+computeCriticalPath model = fst (computeWeightedCriticalPath model)
+
+-- | Canonical Summary Block specified in §16 using default Rasika theme.
+-- Always printed at the end of a build run in all views except Zen.
+renderSummaryBlock :: BuildModel -> Int64 -> Text
+renderSummaryBlock = renderSummaryBlockThemed rasikaTheme
+
+-- | Canonical Summary Block specified in §16 with an explicit theme.
+renderSummaryBlockThemed :: Theme -> BuildModel -> Int64 -> Text
+renderSummaryBlockThemed = renderSummaryBlockWithCaps defaultCaps
+
+-- | Canonical Summary Block specified in §16 with an explicit theme and capabilities.
+renderSummaryBlockWithCaps :: TerminalCaps -> Theme -> BuildModel -> Int64 -> Text
+renderSummaryBlockWithCaps caps theme model wallTimeNs = asciiFor (tcGlyphSet caps) $
+  let wallMs = wallTimeNs `div` 1000000
+      counts = countModulesByStatus model
+      doneCount    = Map.findWithDefault 0 "done" counts
+      skippedCount = Map.findWithDefault 0 "skipped" counts
+      failedCount  = Map.findWithDefault 0 "failed" counts
+      blockedCount = Map.findWithDefault 0 "blocked" counts
+      notReached   = Map.findWithDefault 0 "not_reached" counts
+
+      outcomeLabel = case bmOutcome model of
+        Just BuildSuccess   -> "SUCCESS"
+        Just BuildFailed    -> "FAILED"
+        Just BuildCancelled -> "CANCELLED"
+        Nothing -> if failedCount > 0 then "FAILED" else "SUCCESS"
+
+      outcomeRole = case bmOutcome model of
+        Just BuildSuccess   -> RoleStateDone
+        Just BuildFailed    -> RoleStateFailed
+        Just BuildCancelled -> RoleStateOverrun
+        Nothing -> if failedCount > 0 then RoleStateFailed else RoleStateDone
+
+      styledOutcome = paintBoldWithCaps caps theme outcomeRole outcomeLabel
+
+      countsLine = "Modules: " <> T.pack (show doneCount) <> " done, "
+                              <> T.pack (show skippedCount) <> " skipped, "
+                              <> T.pack (show failedCount) <> " failed, "
+                              <> T.pack (show blockedCount) <> " blocked, "
+                              <> T.pack (show notReached) <> " not reached"
+
+      heaviestInfo = case computeHeaviestModule model of
+        Just (name, alloc, phase) ->
+          "Heaviest module: " <> name <> " (" <> formatBytes alloc <> " in " <> phase <> ")"
+        Nothing -> "Heaviest module: none recorded"
+
+      slowestInfo = case computeSlowestModule model of
+        Just (name, dur) ->
+          "Slowest module:  " <> name <> " (" <> formatDurationMs dur <> ")"
+        Nothing -> "Slowest module:  none recorded"
+
+      (critPath, critDur) = computeWeightedCriticalPath model
+      critPathLine = if null critPath || critDur <= 0   -- nothing measured: no line
+                       then ""
+                       else "Critical path:   " <> T.intercalate " -> " (take 6 critPath)
+                            <> (if length critPath > 6 then " -> ..." else "")
+                            <> " [" <> formatDurationMs critDur <> "]"
+
+      -- cabal targets are package names; a unit id is not a valid target
+      failedUnits = [ uiPackage u | u <- Map.elems (bmUnits model), any isModFailed (Map.elems (uiModules u)) ]
+      nubOrdText = Set.toList . Set.fromList
+      isModFailed m = case miStatus m of
+        ModFailed _ -> True
+        _           -> False
+
+      nextStep = case bmOutcome model of
+        Just BuildCancelled ->
+          "Build was cancelled before completion."
+        Just BuildFailed ->
+          if not (null failedUnits)
+            then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 (nubOrdText (map unPackageName failedUnits))) <> " --keep-going' to rebuild failed targets."
+            else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
+        _ ->
+          if failedCount > 0
+            then if not (null failedUnits)
+                   then "Next steps: Run 'buildr build " <> T.intercalate " " (take 3 (nubOrdText (map unPackageName failedUnits))) <> " --keep-going' to rebuild failed targets."
+                   else "Next steps: Run 'buildr build --keep-going' or check compiler diagnostics above."
+            else "Build completed cleanly."
+
+      storeLogSections =
+        let formatStoreLog (pkg, (path, logLines)) =
+              let hdr = "--- Cabal Store Failure Log: " <> unUnitId pkg <> " (" <> T.pack path <> ") [last " <> T.pack (show (length logLines)) <> " lines] ---"
+                  body = if null logLines
+                           then "  See log file above for compilation failure details."
+                           else T.unlines logLines
+              in hdr <> "\n" <> body
+        in case Map.toList (bmStoreLogs model) of
+             []   -> []
+             logs -> [ "--------------------------------------------------------------------------------"
+                     , T.intercalate "\n" (map formatStoreLog logs)
+                     ]
+  in T.unlines (
+       [ "================================================================================"
+       , "=== buildr Outcome: " <> styledOutcome <> " (Wall time: " <> formatDurationMs wallMs <> ") ==="
+       , "================================================================================"
+       , countsLine
+       , heaviestInfo
+       , slowestInfo
+       ]
+       <> [ critPathLine | not (T.null critPathLine) ]
+       <> diagnosticDigest model
+       <> [ nextStep ]
+       <> storeLogSections
+       <> [ "================================================================================" ]
+       )
