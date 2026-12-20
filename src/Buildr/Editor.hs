@@ -57,7 +57,7 @@ import qualified Data.Aeson as Aeson
 import Data.Aeson ((.:), (.:?), (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Char (isAlphaNum, ord, toUpper)
+import Data.Char (chr, isAlphaNum, ord, toUpper)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -138,7 +138,7 @@ pathToFileUri fp =
       norm = map (\c -> if c == '\\' then '/' else c) clean
       bytes = BS.unpack (TE.encodeUtf8 (T.pack norm))
       encByte b =
-        let c = toEnum (fromIntegral b) :: Char
+        let c = chr (fromIntegral b)
         in if b < 128 && (isAlphaNum c || c `elem` ("-_.~/" :: String))
              then T.singleton c
              else let h = map toUpper (showHex b "")

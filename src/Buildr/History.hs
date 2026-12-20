@@ -45,6 +45,7 @@ import Buildr.Error (describePersistError)
 import Buildr.Exception (renderException, trySync)
 import Buildr.Lock (defaultLockBudgetUs, withFileLockOrError)
 import Buildr.Utf8 (writeFileAtomic)
+import qualified Data.Foldable1 as F1
 import qualified Data.List.NonEmpty as NE
 import Data.Aeson (FromJSON (..), ToJSON (..), ToJSONKey, FromJSONKey, (.:), (.=), eitherDecodeStrict, encode, object, withObject)
 import qualified Data.ByteString as BS
@@ -239,7 +240,7 @@ countHistoricalOverruns cache@(HistoryCache m) =
 getHeaviestModules :: HistoryCache -> [(HistoryKey, Int64)]
 getHeaviestModules (HistoryCache m) =
   let pairs = Map.toList m
-      withMaxAlloc = [ (k, maximum ne) | (k, entry) <- pairs, Just ne <- [NE.nonEmpty (mthAllocBytes entry)] ]
+      withMaxAlloc = [ (k, F1.maximum ne) | (k, entry) <- pairs, Just ne <- [NE.nonEmpty (mthAllocBytes entry)] ]
   in sortBy (comparing (Down . snd)) withMaxAlloc
 
 -- | Returns the default persistent history file path ($XDG_CACHE_HOME/buildr/history.json).

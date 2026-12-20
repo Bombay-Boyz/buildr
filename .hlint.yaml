@@ -1,0 +1,72 @@
+# HLint rules enforcing buildr totality and exception-handling standards
+# (Audit §5 partial-function register & M-01 async-exception policy).
+
+- arguments: [--color=auto]
+
+- functions:
+    - name: Prelude.head
+      within: []
+      message: "Partial function; use pattern matching, Data.Maybe.listToMaybe, or Data.List.NonEmpty.head."
+    - name: Prelude.tail
+      within: []
+      message: "Partial function; use pattern matching or Data.List.NonEmpty.tail."
+    - name: Prelude.last
+      within: []
+      message: "Partial function; use Data.List.unsnoc or Data.List.NonEmpty.last."
+    - name: Prelude.init
+      within: []
+      message: "Partial function; use Data.List.unsnoc or Data.List.NonEmpty.init."
+    - name: Prelude.!!
+      within: []
+      message: "Partial indexing; use pattern matching or safe lookup."
+    - name: Prelude.read
+      within: []
+      message: "Partial function; use Text.Read.readMaybe."
+    - name: Prelude.undefined
+      within: []
+      message: "Bottom value forbidden in production code."
+    - name: Prelude.error
+      within: []
+      message: "Bottom value forbidden; return Either with a typed Buildr.Error value."
+    - name: Prelude.foldr1
+      within: []
+      message: "Partial fold; use Data.List.NonEmpty or foldr."
+    - name: Prelude.foldl1
+      within: []
+      message: "Partial fold; use Data.List.NonEmpty or foldl'."
+    - name: Prelude.minimum
+      within: []
+      message: "Partial on empty collections; use Data.Foldable1.minimum with Data.List.NonEmpty."
+    - name: Prelude.maximum
+      within: [Buildr.Benchmark.benchmarkB8RedrawCost]
+      message: "Partial on empty collections; use Data.Foldable1.maximum with Data.List.NonEmpty."
+    - name: Data.Maybe.fromJust
+      within: []
+      message: "Partial function; pattern match on Maybe or use fromMaybe."
+    - name: Data.Map.Strict.!
+      within: []
+      message: "Partial lookup; use Data.Map.Strict.lookup."
+    - name: Data.Text.head
+      within: []
+      message: "Partial on empty Text; use Data.Text.uncons."
+    - name: Data.Text.last
+      within: []
+      message: "Partial on empty Text; use Data.Text.unsnoc."
+    - name: Data.Text.tail
+      within: []
+      message: "Partial on empty Text; use Data.Text.uncons."
+    - name: Data.Text.init
+      within: []
+      message: "Partial on empty Text; use Data.Text.unsnoc."
+    - name: Control.Exception.try
+      within: [Buildr.Exception]
+      message: "Use Buildr.Exception.trySync or tryIO so asynchronous exceptions are never swallowed."
+    - name: Control.Exception.catch
+      within: [Buildr.Exception]
+      message: "Use Buildr.Exception.trySync, tryIO, or ignoreIO so asynchronous exceptions are never swallowed."
+    - name: Control.Exception.handle
+      within: [Buildr.Exception]
+      message: "Use Buildr.Exception.handleIO or trySync so asynchronous exceptions are never swallowed."
+
+- ignore: { name: "Use fmap" }
+- ignore: { name: "Use camelCase", within: [Audit] }

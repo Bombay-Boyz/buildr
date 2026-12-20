@@ -68,6 +68,7 @@ import Buildr.Theme (ColorDepth (..), SemanticRole (..), Theme (..), renderColor
 import Buildr.Width (truncateToCols, visibleWidth)
 import Data.Int (Int64)
 import Data.List (partition, sortBy, sortOn)
+import qualified Data.Foldable1 as F1
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -731,8 +732,8 @@ packageGroupDurationMs units = do
   us       <- NE.nonEmpty units
   starts   <- traverse uiStartedNs us
   finishes <- traverse uiFinishedNs us
-  let lo = minimum starts
-      hi = maximum finishes
+  let lo = F1.minimum starts
+      hi = F1.maximum finishes
   if hi >= lo then Just (roundTo10ms (hi - lo)) else Nothing
 
 unitDurationMs :: UnitInfo -> Maybe Int64
