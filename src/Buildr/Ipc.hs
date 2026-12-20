@@ -349,6 +349,7 @@ listenEndpoint name = do
                 e <- getLastError
                 case e of
                   535 -> pure True  -- ERROR_PIPE_CONNECTED: client connected before we polled
+                  232 -> pure True  -- ERROR_NO_DATA: client connected & closed before we polled (may have buffered data)
                   536 -> threadDelay 1000 >> waitClient handle_  -- ERROR_PIPE_LISTENING
                   _   -> ioError (userError ("ConnectNamedPipe failed: " <> show e))
       acceptOne = do
