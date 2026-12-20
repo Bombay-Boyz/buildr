@@ -97,7 +97,7 @@ import qualified Data.Text as T
 import GHC.Generics (Generic)
 #if defined(mingw32_HOST_OS)
 import Control.Concurrent (threadDelay, yield)
-import Control.Exception (SomeException, bracketOnError, throwIO)
+import Control.Exception (SomeException, bracketOnError, displayException, throwIO)
 import Data.Bits ((.|.))
 import Data.IORef (writeIORef)
 import Data.List (isInfixOf)
@@ -477,7 +477,7 @@ openConn name = retryBusy (100 :: Int)
       case eConn of
         Right c -> pure c
         Left (ex :: SomeException)
-          | n > 0 && ("busy" `isInfixOf` show ex || "231" `isInfixOf` show ex) ->
+          | n > 0 && (let msg = displayException ex in "busy" `isInfixOf` msg || "231" `isInfixOf` msg) ->
               threadDelay 2000 >> retryBusy (n - 1)
           | otherwise -> throwIO ex
 #else

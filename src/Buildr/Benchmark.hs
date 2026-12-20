@@ -53,6 +53,7 @@ import Buildr.Event
   , formatDiagnostic
   , mkEvent
   )
+import Buildr.Error (describeIpcError)
 import Buildr.Exception (ignoreSync)
 import Buildr.Ipc (createPrivateSessionDir, sendIpcEvent, sessionEndpoint, startIpcServer, stopIpcServer)
 import Buildr.Model (applyEvent, initialModel)
@@ -192,20 +193,20 @@ benchmarkB2BuildOverhead = do
       crit = "B2"; nm = "IPC event cost"; tgt = "< 1 ms/event (mean)"
   dirE <- createPrivateSessionDir
   case dirE of
-    Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC session dir failed: " <> T.pack (show err)))
+    Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC session dir failed: " <> describeIpcError err))
     Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
       let sockPath = sessionEndpoint sessDir
       recvVar <- newEmptyMVar :: IO (MVar ())
       startRes <- startIpcServer sockPath (\_ -> putMVar recvVar ())
       case startRes of
-        Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC server failed to start: " <> T.pack (show err)))
+        Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC server failed to start: " <> describeIpcError err))
         Right serverHandle -> bracket (pure serverHandle) stopIpcServer $ \_ -> do
           let sendLoop [] acc = pure (Right (reverse acc))
               sendLoop (ev : rest) acc = do
                 t0 <- getMonotonicTimeNSec
                 sendRes <- sendIpcEvent sockPath ev
                 case sendRes of
-                  Left err -> pure (Left ("IPC send failed: " <> T.pack (show err)))
+                  Left err -> pure (Left ("IPC send failed: " <> describeIpcError err))
                   Right () -> do
                     mGot <- timeout 2_000_000 (takeMVar recvVar)
                     case mGot of

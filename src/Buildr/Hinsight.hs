@@ -27,6 +27,7 @@ module Buildr.Hinsight
   ) where
 
 import Buildr.Exception (renderException, trySync)
+import Control.Exception (displayException)
 import Buildr.Utf8 (writeFileAtomic)
 import Buildr.Event (DiagnosticPayload (..), SourceSpan (..))
 import Data.List (unsnoc)
@@ -250,7 +251,7 @@ applyHoleFitToFileChecked mExpectedHash path sp fit = do
               -- Strict UTF-8 decode from the already-read bytes: refuses to rewrite
               -- non-UTF-8 source files with U+FFFD and avoids a double-read TOCTOU race.
               case TE.decodeUtf8' rawBytes of
-                Left err -> pure (Left ("Refusing to edit non-UTF-8 file: " <> T.pack (show err)))
+                Left err -> pure (Left ("Refusing to edit non-UTF-8 file: " <> T.pack (displayException err)))
                 Right content -> case replaceHoleSpan sp (hfExpr fit) content of
                   Left err -> pure (Left err)
                   Right newContent -> do

@@ -36,6 +36,7 @@ module Buildr.Cli.Watch
   ) where
 
 import Buildr.Exception (tryIO)
+import Control.Exception (displayException)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.Async (withAsync)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
@@ -139,7 +140,7 @@ fingerprintFile fp = attempt (3 :: Int)
       case r of
         Left ex
           | isDoesNotExistError ex -> pure (Right Nothing)
-          | otherwise -> pure (Left ("failed reading " <> T.pack fp <> ": " <> T.pack (show ex)))
+          | otherwise -> pure (Left ("failed reading " <> T.pack fp <> ": " <> T.pack (displayException ex)))
         Right (sz1, mt1, bytes, sz2, mt2)
           | sz1 == sz2 && mt1 == mt2 && fromIntegral (BS.length bytes) == sz1 ->
               pure (Right (Just (FileFingerprint sz1 mt1 (fnv1a64 bytes))))
@@ -151,7 +152,7 @@ scanSourceSnapshot :: FilePath -> IO SnapshotResult
 scanSourceSnapshot root = do
   eExists <- tryIO (doesDirectoryExist root)
   case eExists of
-    Left ex -> pure (SnapshotIncomplete ("failed checking root " <> T.pack root <> ": " <> T.pack (show ex)))
+    Left ex -> pure (SnapshotIncomplete ("failed checking root " <> T.pack root <> ": " <> T.pack (displayException ex)))
     Right False -> pure (SnapshotComplete Map.empty)
     Right True -> do
       r <- go root Map.empty
@@ -162,14 +163,14 @@ scanSourceSnapshot root = do
     go dir acc = do
       eEntries <- tryIO (listDirectory dir)
       case eEntries of
-        Left ex -> pure (Left ("failed listing " <> T.pack dir <> ": " <> T.pack (show ex)))
+        Left ex -> pure (Left ("failed listing " <> T.pack dir <> ": " <> T.pack (displayException ex)))
         Right entries -> foldM (step dir) (Right acc) entries
     step _ (Left err) _ = pure (Left err)
     step dir (Right curAcc) item = do
       let fullPath = dir </> item
       eIsDir <- tryIO (doesDirectoryExist fullPath)
       case eIsDir of
-        Left ex -> pure (Left ("failed inspecting " <> T.pack fullPath <> ": " <> T.pack (show ex)))
+        Left ex -> pure (Left ("failed inspecting " <> T.pack fullPath <> ": " <> T.pack (displayException ex)))
         Right True
           | shouldIgnoreDirectory fullPath -> pure (Right curAcc)
           | otherwise -> go fullPath curAcc
