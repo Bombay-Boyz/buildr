@@ -92,7 +92,7 @@ import Data.List (isPrefixOf)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
 #if defined(mingw32_HOST_OS)
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (threadDelay, yield)
 import Control.Exception (bracketOnError)
 import Data.Bits ((.|.))
 import Data.IORef (writeIORef)
@@ -314,9 +314,9 @@ foreign import ccall "windows.h PeekNamedPipe"
 -- Polling 'PeekNamedPipe' before reading ensures 'threadDelay' stays
 -- interruptible and returns 'BS.empty' on broken-pipe EOF.
 recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
-recvPipe handle_ readAvail = alloca $ \availPtr -> go availPtr
+recvPipe handle_ readAvail = alloca $ \availPtr -> go (0 :: Int) availPtr
   where
-    go availPtr = do
+    go spins availPtr = do
       poke availPtr 0
       ok <- c_PeekNamedPipe handle_ nullPtr 0 nullPtr availPtr nullPtr
       if ok == 0
@@ -325,7 +325,9 @@ recvPipe handle_ readAvail = alloca $ \availPtr -> go availPtr
           avail <- peek availPtr
           if avail > 0
             then readAvail
-            else threadDelay 1000 >> go availPtr
+            else if spins < 200
+              then yield >> go (spins + 1) availPtr
+              else threadDelay 1000 >> go spins availPtr
 
 -- | Listener for a Named Pipe using @PIPE_NOWAIT@ (@0x1@) polling for both
 -- accept ('ConnectNamedPipe') and read ('PeekNamedPipe'). Avoids blocking
@@ -337,49 +339,71 @@ listenEndpoint name = do
   firstH <- newInstance
   pendingRef <- newIORef (Just firstH)
   let waitReady = pure ()
-      waitClient handle_ = do
-        st <- readIORef stoppingRef
-        if st
-          then pure False
+      pollOnce handle_ = do
+        ok <- c_ConnectNamedPipe handle_ nullPtr
+        if ok
+          then pure (Right True)
           else do
-            ok <- c_ConnectNamedPipe handle_ nullPtr
-            if ok
-              then pure True
-              else do
-                e <- getLastError
-                case e of
-                  535 -> pure True  -- ERROR_PIPE_CONNECTED: client connected before we polled
-                  232 -> pure True  -- ERROR_NO_DATA: client connected & closed before we polled (may have buffered data)
-                  536 -> threadDelay 1000 >> waitClient handle_  -- ERROR_PIPE_LISTENING
-                  _   -> ioError (userError ("ConnectNamedPipe failed: " <> show e))
+            e <- getLastError
+            case e of
+              535 -> pure (Right True)   -- ERROR_PIPE_CONNECTED: client connected before we polled
+              232 -> pure (Right True)   -- ERROR_NO_DATA: client connected & closed before we polled (may have buffered data)
+              536 -> pure (Right False)  -- ERROR_PIPE_LISTENING: no client yet
+              _   -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
+      waitClient spins handle_ = do
+        res <- pollOnce handle_
+        case res of
+          Left err   -> ioError err
+          Right True -> pure True
+          Right False -> do
+            st <- readIORef stoppingRef
+            if st
+              then pure False
+              else if spins < 200
+                then yield >> waitClient (spins + 1) handle_
+                else threadDelay 1000 >> waitClient spins handle_
+      wrapAccepted handle_ = do
+        hdl <- hANDLEToHandle handle_
+        pure (Conn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl))
       acceptOne = do
         stopping0 <- readIORef stoppingRef
-        if stopping0
-          then pure Nothing
-          else do
-            mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
-            h <- maybe newInstance pure mPending
-            stopping1 <- readIORef stoppingRef
-            if stopping1
-              then handle (\(_ :: SomeException) -> pure ()) (closeHandle h) >> pure Nothing
-              else do
-                nextE <- trySync newInstance
-                case nextE of
-                  Right nextH -> do
-                    stNow <- readIORef stoppingRef
-                    if stNow
-                      then handle (\(_ :: SomeException) -> pure ()) (closeHandle nextH)
-                      else atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
-                  Left _ -> pure ()
-                bracketOnError (pure h) closeHandle $ \handle_ -> do
-                  connected <- waitClient handle_
-                  if not connected
-                    then handle (\(_ :: SomeException) -> pure ()) (closeHandle handle_) >> pure Nothing
-                    else do
-                      hdl <- hANDLEToHandle handle_
-                      pure (Just (Conn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl)))
+        mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
+        mH <- case mPending of
+          Just h  -> pure (Just h)
+          Nothing -> if stopping0 then pure Nothing else Just <$> newInstance
+        case mH of
+          Nothing -> pure Nothing
+          Just h  -> do
+            unless_stop <- not <$> readIORef stoppingRef
+            when unless_stop $ do
+              nextE <- trySync newInstance
+              case nextE of
+                Right nextH -> do
+                  stNow <- readIORef stoppingRef
+                  if stNow
+                    then handle (\(_ :: SomeException) -> pure ()) (closeHandle nextH)
+                    else atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
+                Left _ -> pure ()
+            bracketOnError (pure h) closeHandle $ \handle_ -> do
+              connected <- waitClient (0 :: Int) handle_
+              if not connected
+                then handle (\(_ :: SomeException) -> pure ()) (closeHandle handle_) >> pure Nothing
+                else Just <$> wrapAccepted handle_
+      drainOne _ = do
+        mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
+        case mPending of
+          Nothing -> pure Nothing
+          Just h  -> do
+            res <- pollOnce h
+            case res of
+              Right True -> do
+                eConn <- trySync (wrapAccepted h)
+                case eConn of
+                  Right c -> pure (Just c)
+                  Left _  -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h) >> pure Nothing
+              _ -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h) >> pure Nothing
       wakeL = writeIORef stoppingRef True
-  pure (waitReady, acceptOne, const (pure Nothing), closePending pendingRef, wakeL)
+  pure (waitReady, acceptOne, drainOne, closePending pendingRef, wakeL)
   where
     pIPE_NOWAIT :: Word32
     pIPE_NOWAIT = 0x00000001
