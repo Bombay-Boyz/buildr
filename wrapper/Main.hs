@@ -30,7 +30,6 @@ import Buildr.Event
   , ValueKind (..)
   , DumpJoin
   , flushDumpJoin
-  , formatDiagnosticWithStyle
   , mkEvent
   , parseGhcDiagnosticJson
   , parseGhcStdoutLine
@@ -47,6 +46,7 @@ import Buildr.Ipc
   , openIpcClient
   , sendIpcClient
   )
+import Buildr.Render.Diagnostic (formatDiagnosticWithStyle)
 import Buildr.Terminal
   ( configureLocaleSafeIO
   , pureDetectColorDepth

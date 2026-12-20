@@ -50,9 +50,9 @@ import Buildr.Event
   , SourceSpan (..)
   , UnitStyle (..)
   , ValueKind (..)
-  , formatDiagnostic
   , mkEvent
   )
+import Buildr.Render.Diagnostic (formatDiagnostic)
 import Buildr.Error (describeIpcError)
 import Buildr.Exception (ignoreSync)
 import Buildr.Ipc (createPrivateSessionDir, sendIpcEvent, sessionEndpoint, startIpcServer, stopIpcServer)

@@ -90,8 +90,8 @@ import Buildr.Event
       SourceSpan(..),
       spanKnown,
       spanLocation,
-      UnitId(..),
-      formatDiagnostic )
+      UnitId(..) )
+import Buildr.Render.Diagnostic ( formatDiagnostic )
 import Buildr.Grammar
     ( asciiFor,
       defaultBarWidth,

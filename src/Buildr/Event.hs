@@ -56,11 +56,8 @@ module Buildr.Event
   , flushDumpJoin
   , parseCabalLifecycleLine
   , parseGhcDiagnosticJson
-  , formatDiagnostic
-  , formatDiagnosticWithStyle
   ) where
 
-import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly), sanitize, unSafeText)
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=), object, withObject, encode, decodeStrict)
@@ -871,58 +868,3 @@ data ErrorStyle
 
 instance FromJSON ErrorStyle
 instance ToJSON ErrorStyle
-
--- | Formats a GHC diagnostic according to Visual Grammar v1 and §13 using classic style:
--- Header with clickable location, severity, error code, warning flag, verbatim message lines, and derived doc links.
-formatDiagnostic :: DiagnosticPayload -> Text
-formatDiagnostic = formatDiagnosticWithStyle ErrorClassic
-
--- | Formats a GHC diagnostic using the requested 'ErrorStyle' (§13, §18).
--- The friendly layout rearranges GHC's fields with clear sectioning without ever rewording message content.
-formatDiagnosticWithStyle :: ErrorStyle -> DiagnosticPayload -> Text
-formatDiagnosticWithStyle ErrorClassic diag =
-  let san = unSafeText . sanitize SgrOnly
-      span' = diagSpan diag
-      loc = san (spanLocation span')
-      sevStr = case diagSeverity diag of
-        SeverityError   -> "error"
-        SeverityWarning -> "warning"
-        SeverityInfo    -> "info"
-      codeStr = case diagCode diag of
-        Just c  -> " [GHC-" <> T.pack (show c) <> "]"
-        Nothing -> ""
-      flagStr = case diagFlag diag of
-        Just f  -> " [" <> san f <> "]"
-        Nothing -> ""
-      header = loc <> ": " <> sevStr <> ":" <> codeStr <> flagStr
-      msgLines = map (("    " <>) . san) (diagMessage diag)
-      hintLines = map (\h -> "    • Help: " <> san h) (diagHints diag)
-      docLine = case diagCode diag of
-        Just c  -> ["    • Documentation: https://errors.haskell.org/messages/GHC-" <> T.pack (show c) <> " (derived)"]
-        Nothing -> []
-  in T.unlines ([header] <> msgLines <> hintLines <> docLine)
-formatDiagnosticWithStyle ErrorFriendly diag =
-  let san = unSafeText . sanitize SgrOnly
-      span' = diagSpan diag
-      sevStr = case diagSeverity diag of
-        SeverityError   -> "ERROR"
-        SeverityWarning -> "WARNING"
-        SeverityInfo    -> "INFO"
-      codeStr = case diagCode diag of
-        Just c  -> " [GHC-" <> T.pack (show c) <> "]"
-        Nothing -> ""
-      flagStr = case diagFlag diag of
-        Just f  -> " [" <> san f <> "]"
-        Nothing -> ""
-      header = "┌─ " <> sevStr <> codeStr <> flagStr <> "\n"
-            <> "│  Location: " <> san (spanLocation span') <> "\n"
-            <> "│"
-      msgLines = map (("│  " <>) . san) (diagMessage diag)
-      hintLines = if null (diagHints diag)
-                    then []
-                    else "│" : map (\h -> "│  • Suggestion: " <> san h) (diagHints diag)
-      docLine = case diagCode diag of
-        Just c  -> ["│  • Error docs: https://errors.haskell.org/messages/GHC-" <> T.pack (show c) <> " (derived)"]
-        Nothing -> []
-      footer = "└─────────────────────────────────────────────────────────────"
-  in T.unlines ([header] <> msgLines <> hintLines <> docLine <> [footer])

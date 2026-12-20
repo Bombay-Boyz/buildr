@@ -13,6 +13,7 @@ module Buildr.Core
   , module Buildr.Event
   , module Buildr.Grammar
   , module Buildr.Model
+  , module Buildr.Render.Diagnostic
   , module Buildr.Theme
   , module Buildr.View
     -- * Versioning
@@ -25,6 +26,7 @@ import Buildr.Error
 import Buildr.Event
 import Buildr.Grammar
 import Buildr.Model
+import Buildr.Render.Diagnostic
 import Buildr.Theme
 import Buildr.View
 import Data.Text (Text)

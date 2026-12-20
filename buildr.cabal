@@ -104,6 +104,7 @@ library
         Buildr.Lock
         Buildr.Model
         Buildr.Plan
+        Buildr.Render.Diagnostic
         Buildr.Replay
         Buildr.Signal
         Buildr.Terminal
