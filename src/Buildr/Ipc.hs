@@ -62,7 +62,7 @@ import Control.Concurrent.Async
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception
   ( SomeAsyncException, SomeException, bracket, catch, finally, fromException, handle, mask_, onException, throwIO, try )
-import Control.Monad (filterM, forM_, unless, void, when)
+import Control.Monad (filterM, forM_, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
@@ -76,6 +76,7 @@ import System.FilePath ((</>))
 import System.FilePath (takeFileName)
 #endif
 #if !defined(mingw32_HOST_OS)
+import Control.Monad (unless)
 import System.Environment (lookupEnv)
 #endif
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
