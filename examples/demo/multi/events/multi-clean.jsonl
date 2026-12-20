@@ -219,13 +219,13 @@
 {"alloc":1124208,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"Simplifier","seq":219,"src":"ghc","t":1906487167,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":314040,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Simplifier","seq":220,"src":"ghc","t":1907249334,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":314048,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Simplifier","seq":221,"src":"ghc","t":1907272834,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
-{"alloc":336656,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"Demand analysis","seq":222,"src":"ghc","t":1907258376,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
+{"alloc":336656,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"Demand analysis","seq":222,"src":"ghc","t":1907272834,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":20960,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Float inwards","seq":223,"src":"ghc","t":1907287667,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
-{"alloc":455216,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CoreTidy","seq":224,"src":"ghc","t":1907276334,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
+{"alloc":455216,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CoreTidy","seq":224,"src":"ghc","t":1907287667,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":22720,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Called arity analysis","seq":225,"src":"ghc","t":1907301542,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
-{"alloc":16384,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"LatePlugins","seq":226,"src":"ghc","t":1907289042,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
+{"alloc":16384,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"LatePlugins","seq":226,"src":"ghc","t":1907301542,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":818088,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Simplifier","seq":227,"src":"ghc","t":1907315834,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
-{"alloc":194696,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CorePrep","seq":228,"src":"ghc","t":1907302376,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
+{"alloc":194696,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CorePrep","seq":228,"src":"ghc","t":1907315834,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":286016,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Demand analysis","seq":229,"src":"ghc","t":1907330626,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":97456,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Constructed Product Result analysis","seq":230,"src":"ghc","t":1907347084,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":52800,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"Worker Wrapper binds","seq":231,"src":"ghc","t":1907359959,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
@@ -249,10 +249,10 @@
 {"kind":"ModuleFinished","module":"Crypto.Token","seq":249,"src":"ghc","t":1912770626,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":15768,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"LatePlugins","seq":250,"src":"ghc","t":1915580251,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":16392,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"LatePlugins","seq":251,"src":"ghc","t":1915797917,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
-{"alloc":105944,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"CorePrep","seq":252,"src":"ghc","t":1915796959,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
+{"alloc":105944,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"CorePrep","seq":252,"src":"ghc","t":1915797917,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":194640,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CorePrep","seq":253,"src":"ghc","t":1915906959,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":364472,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"CoreToStg","seq":254,"src":"ghc","t":1916183376,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
-{"alloc":576000,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CoreToStg","seq":255,"src":"ghc","t":1916138084,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
+{"alloc":576000,"kind":"ModulePhase","module":"Crypto.Token","ms":1,"phase":"CoreToStg","seq":255,"src":"ghc","t":1916183376,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":4109080,"kind":"ModulePhase","module":"Storage.Kv","ms":2,"phase":"CodeGen","seq":256,"src":"ghc","t":1917824584,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":1216928,"kind":"ModulePhase","module":"Storage.Kv","ms":1,"phase":"WriteIface","seq":257,"src":"ghc","t":1918165876,"unit":"storage-db-0.1.0.0-inplace","v":1,"valueKind":"reported"}
 {"alloc":9519528,"kind":"ModulePhase","module":"Crypto.Token","ms":4,"phase":"CodeGen","seq":258,"src":"ghc","t":1919932167,"unit":"crypto-util-0.1.0.0-inplace","v":1,"valueKind":"reported"}

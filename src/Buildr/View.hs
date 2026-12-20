@@ -288,7 +288,7 @@ renderViewWithDimsAndCaps caps theme dims mode mSel model =
        ViewGraph     -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
        ViewDashboard -> asciiFor gs (renderDashboard caps theme dims defaultDashboardOptions (bmFinality model) model)
        ViewMosaic    -> asciiFor gs (renderMosaicViewWithDimsAndCaps caps theme dims model)
-       ViewPlain     -> asciiFor gs (renderPlainView model)
+       ViewPlain     -> asciiFor gs (renderPlainViewWithSet gs model)
        ViewLinear    -> asciiFor gs (renderLinearView model)
 
 -- | Formats the default Graph Frontier view with optional keyboard selection cursor (§12.1, §12.6).
@@ -669,11 +669,16 @@ renderOverallBarThemed theme model =
 
 -- | Renders the Plain / CI view suitable for non-interactive log files (§12.4).
 renderPlainView :: BuildModel -> Text
-renderPlainView model =
+renderPlainView = renderPlainViewWithSet GlyphRichUnicode
+
+-- | Renders the Plain / CI view using the active terminal glyph set so
+-- non-UTF-8 terminals show ASCII state markers instead of @?@.
+renderPlainViewWithSet :: GlyphSet -> BuildModel -> Text
+renderPlainViewWithSet gs model =
   let units = Map.elems (bmUnits model)
       renderUnitPlain u =
         let mods = Map.elems (uiModules u)
-            modLines = map (\m -> "  " <> T.singleton (stateGlyph (statusToVisual (miStatus m)))
+            modLines = map (\m -> "  " <> stateGlyphForSet gs (statusToVisual (miStatus m))
                                     <> " " <> unModuleName (miName m) <> " ("
                                     <> stateName (statusToVisual (miStatus m)) <> ")") mods
         in "Unit " <> unUnitId (uiId u) <> ":\n" <> T.unlines modLines

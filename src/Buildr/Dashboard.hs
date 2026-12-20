@@ -66,7 +66,7 @@ import Buildr.Model
 import Buildr.Theme (ColorDepth (..), SemanticRole (..), Theme (..), renderColorByDepth, semanticRoleToAnsi16)
 import Buildr.Width (truncateToCols, visibleWidth)
 import Data.Int (Int64)
-import Data.List (sortBy, sortOn)
+import Data.List (partition, sortBy, sortOn)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
@@ -467,7 +467,7 @@ renderDashboard caps theme dims opts finality model
           -- Section 3: tree header (never dropped)
           treeHeader = clipLine gs cols (renderTreeHeader caps theme hierW)
           -- Section 6: legend/footer (dropped after analytics when tight)
-          footerLine = clipLine gs cols (renderFooterLine caps theme gs)
+          footerLine = clipLine gs cols (renderFooterLine caps theme gs cols)
 
           -- Build hierarchy rows split into pinned vs droppable recent Done
           hierItems = buildHierarchyRows caps theme opts proj model hierW showVersion
@@ -480,7 +480,7 @@ renderDashboard caps theme dims opts finality model
           -- Try fitting full layout: fixedTop + hierarchy + analytics + footer <= budget
           availAfterTop = budget - fixedTopLen
           (chosenHier, chosenAnalytics, chosenFooter) =
-            fitBudget budget fixedTopLen pinnedRows otherRows analyticsCandidates footerLine availAfterTop
+            fitBudget hierItems pinnedRows otherRows analyticsCandidates footerLine availAfterTop
           allLines =
             fixedTop
               <> map (clipLine gs cols . hrText) chosenHier
@@ -498,37 +498,42 @@ data HierRow = HierRow
   }
 
 fitBudget
-  :: Int
-  -> Int
+  :: [HierRow]
   -> [HierRow]
   -> [HierRow]
   -> [Text]
   -> Text
   -> Int
   -> ([HierRow], [Text], [Text])
-fitBudget _budget _fixedTopLen pinned other analytics footer availAfterTop
-  -- Case 1: everything fits cleanly
-  | length pinned + length other + length analytics + 1 <= availAfterTop =
-      (pinned <> other, analytics, [footer])
-  -- Case 2: drop analytics first, keep footer
-  | length pinned + length other + 1 <= availAfterTop =
-      let room = availAfterTop - (length pinned + length other + 1)
-      in (pinned <> other, take (max 0 room) analytics, [footer])
-  -- Case 3: drop footer too, keep all hierarchy rows
-  | length pinned + length other <= availAfterTop =
-      (pinned <> other, [], [])
+fitBudget allRows pinned other analytics footer availAfterTop
+  -- Case 1: everything fits cleanly (preserve tree order)
+  | length allRows + length analytics + 1 <= availAfterTop =
+      (allRows, analytics, [footer])
+  -- Case 2: drop analytics first, keep footer (preserve tree order)
+  | length allRows + 1 <= availAfterTop =
+      let room = availAfterTop - (length allRows + 1)
+      in (allRows, take (max 0 room) analytics, [footer])
+  -- Case 3: drop footer too, keep all hierarchy rows (preserve tree order)
+  | length allRows <= availAfterTop =
+      (allRows, [], [])
   -- Case 4: drop non-pinned (recent Done / folded) rows and show truncation indicator
   | length pinned + 1 <= availAfterTop =
       let roomForOther = max 0 (availAfterTop - length pinned - 1)
-          keptOther = take roomForOther other
-          dropped = length other - length keptOther
+          kept = keepInOrder roomForOther allRows
+          dropped = length other - min roomForOther (length other)
           truncRow = HierRow False ("… " <> T.pack (show dropped) <> " more rows (window too short)")
-      in (pinned <> keptOther <> [truncRow], [], [])
+      in (kept <> [truncRow], [], [])
   | length pinned <= availAfterTop =
       (pinned, [], [])
   -- Case 5: pinned rows alone exceed budget; keep all pinned + explicit warning footer
   | otherwise =
       (pinned, [], ["! window too short for pinned rows"])
+  where
+    keepInOrder _ [] = []
+    keepInOrder budgetOther (r : rs)
+      | hrPinned r      = r : keepInOrder budgetOther rs
+      | budgetOther > 0 = r : keepInOrder (budgetOther - 1) rs
+      | otherwise       = keepInOrder 0 rs
 
 clipLine :: GlyphSet -> Int -> Text -> Text
 clipLine gs cols txt = asciiFor gs (truncateToCols cols (asciiFor gs txt))
@@ -641,18 +646,27 @@ renderTreeHeader :: TerminalCaps -> Theme -> Int -> Text
 renderTreeHeader caps theme hierW =
   paintBoldDash caps theme RoleChromeTextStrong (formatColumns hierW "Package / Component / Module" "Stage" "Time")
 
-renderFooterLine :: TerminalCaps -> Theme -> GlyphSet -> Text
-renderFooterLine caps theme gs =
+renderFooterLine :: TerminalCaps -> Theme -> GlyphSet -> Int -> Text
+renderFooterLine caps theme gs cols =
   let g s = stateGlyphForSet gs s
-  in paintRoleDash caps theme RoleChromeMutedStrong
-       ( g VisDone <> " done  "
-       <> g VisCompiling <> " compiling  "
-       <> g VisFailed <> " failed  "
-       <> g VisBlocked <> " blocked  "
-       <> g VisSkipped <> " skipped  "
-       <> g VisWaiting <> " waiting  "
-       <> g VisNotReached <> " not reached"
-       )
+      wide =
+        g VisDone <> " done  "
+          <> g VisCompiling <> " compiling  "
+          <> g VisFailed <> " failed  "
+          <> g VisBlocked <> " blocked  "
+          <> g VisSkipped <> " skipped  "
+          <> g VisWaiting <> " waiting  "
+          <> g VisNotReached <> " not reached"
+      compact =
+        g VisDone <> " done "
+          <> g VisCompiling <> " compile "
+          <> g VisFailed <> " fail "
+          <> g VisBlocked <> " block "
+          <> g VisSkipped <> " skip "
+          <> g VisWaiting <> " wait "
+          <> g VisNotReached <> " unreached"
+      txt = if T.length (asciiFor gs wide) <= cols then wide else compact
+  in paintRoleDash caps theme RoleChromeMutedStrong txt
 
 compactAnalytics :: DashboardProjection -> [Text]
 compactAnalytics proj =
@@ -736,12 +750,24 @@ buildHierarchyRows caps theme opts _proj model hierW showVersion =
   let gs = tcGlyphSet caps
       recentRank = Map.fromList (zip (bmRecentDone model) [0 :: Int ..])
       unitList = Map.elems (bmUnits model)
+      isInactivePlanned u = case uiStatus u of
+        UnitPlanned -> Map.null (uiModules u)
+        _           -> False
+      (inactiveUnits, activeUnits) = partition isInactivePlanned unitList
+      shownUnits = if null activeUnits then unitList else activeUnits
+      foldedDepsRow =
+        [ HierRow False
+            (formatColumns hierW
+              (paintRoleDash caps theme RoleChromeMuted
+                (stateGlyphForSet gs VisFolded <> " " <> T.pack (show (length inactiveUnits)) <> " dependencies planned/waiting"))
+              "" "")
+        | not (null inactiveUnits) && not (null activeUnits) ]
       pkgKey u =
         let ver = maybe "" puVersion (Map.lookup (uiId u) (doUnitMeta opts))
         in (uiPackage u, ver)
       compLabel u =
         maybe (unUnitId (uiId u)) puComponent (Map.lookup (uiId u) (doUnitMeta opts))
-      grouped = Map.toAscList (Map.fromListWith (<>) [ (pkgKey u, [u]) | u <- unitList ])
+      grouped = Map.toAscList (Map.fromListWith (<>) [ (pkgKey u, [u]) | u <- shownUnits ])
 
       renderPkg ((pkg, ver), us) =
         let sortedUs = sortOn (\u -> (compLabel u, uiId u)) us
@@ -755,8 +781,10 @@ buildHierarchyRows caps theme opts _proj model hierW showVersion =
                          else if any (\u -> case uiStatus u of UnitBuilding _ -> True; _ -> False) sortedUs
                                 then "building"
                                 else ""
-            pkgRow = HierRow True (formatColumns hierW (paintBoldDash caps theme RoleChromeTextStrong pkgTitle) pkgStage pkgDur)
-        in pkgRow : concatMap renderUnit sortedUs
+            childRows = concatMap renderUnit sortedUs
+            pkgPinned = any hrPinned childRows
+            pkgRow = HierRow pkgPinned (formatColumns hierW (paintBoldDash caps theme RoleChromeTextStrong pkgTitle) pkgStage pkgDur)
+        in pkgRow : childRows
 
       renderUnit u =
         let lbl = "  " <> compLabel u
@@ -804,7 +832,7 @@ buildHierarchyRows caps theme opts _proj model hierW showVersion =
                   ]
                 txt = "    " <> stateGlyphForSet gset VisFolded <> " " <> T.intercalate " · " parts
             in [HierRow False (formatColumns hierW txt "" "")]
-  in concatMap renderPkg grouped
+  in concatMap renderPkg grouped <> foldedDepsRow
 
 partitionMods :: Map (UnitId, ModuleName) Int -> UnitId -> [ModuleInfo] -> ([ModuleInfo], [ModuleInfo])
 partitionMods recentRank uid mods =

@@ -430,7 +430,9 @@ runReplay (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = 
                     StreamIncomplete _ -> FinalInterrupted
                     StreamComplete     -> bmFinality finalModel
               TIO.putStr (renderDashboard caps theme dims opts finality finalModel)
-            else TIO.putStr (renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel)
+            else do
+              let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
+              TIO.putStr (if "\n" `T.isSuffixOf` out then out else out <> "\n")
         else runTimedReplay caps theme viewMode speed startPaused events
       exitSuccess
 
