@@ -889,7 +889,8 @@ runArchitectureTest = do
         [ "Event", "Event/Protocol", "Event/GhcParse", "Event/Validate"
         , "Error", "Grammar", "Theme", "Model", "Replay", "Estimate"
         , "View", "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen"
-        , "Dashboard", "Render/Diagnostic", "Editor", "Caps"
+        , "Dashboard", "Dashboard/Layout", "Dashboard/Projection", "Dashboard/Render"
+        , "Render/Diagnostic", "Editor", "Caps"
         , "Width", "Compare", "Terminal/Sanitize"
         ]
       adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
@@ -904,6 +905,7 @@ runArchitectureTest = do
         , ("Buildr.Model", 2), ("Buildr.Editor", 2), ("Buildr.Estimate", 2)
         , ("Buildr.Replay", 2), ("Buildr.Caps", 2), ("Buildr.Render.Diagnostic", 2)
         , ("Buildr.Dashboard", 3), ("Buildr.View", 3), ("Buildr.Core", 3)
+        , ("Buildr.Dashboard.Layout", 3), ("Buildr.Dashboard.Projection", 3), ("Buildr.Dashboard.Render", 3)
         , ("Buildr.View.Common", 3), ("Buildr.View.Graph", 3), ("Buildr.View.Mosaic", 3)
         , ("Buildr.View.Plain", 3), ("Buildr.View.Summary", 3), ("Buildr.View.Zen", 3)
         , ("Buildr.Utf8", 4), ("Buildr.Lock", 4), ("Buildr.History", 4)
@@ -918,7 +920,8 @@ runArchitectureTest = do
         [ "Error", "Exception", "Grammar", "Theme", "Width", "Terminal/Sanitize"
         , "Event/Protocol", "Event/GhcParse", "Event/Validate", "Event"
         , "Model", "Editor", "Estimate", "Replay", "Caps", "Render/Diagnostic"
-        , "Dashboard", "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
+        , "Dashboard/Projection", "Dashboard/Layout", "Dashboard/Render", "Dashboard"
+        , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
         , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
         , "Ipc", "Plan", "Signal", "Terminal", "Benchmark"
         , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay", "Cli/Build", "Cli"

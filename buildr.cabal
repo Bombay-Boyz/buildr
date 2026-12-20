@@ -91,6 +91,9 @@ library
         Buildr.Config
         Buildr.Core
         Buildr.Dashboard
+        Buildr.Dashboard.Layout
+        Buildr.Dashboard.Projection
+        Buildr.Dashboard.Render
         Buildr.Editor
         Buildr.Error
         Buildr.Estimate
