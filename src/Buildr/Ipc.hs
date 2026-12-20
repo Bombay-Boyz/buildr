@@ -77,14 +77,18 @@ import System.FilePath ((</>))
 import System.FilePath (takeFileName)
 #endif
 #if !defined(mingw32_HOST_OS)
+import Buildr.Exception (tryIO)
+import Control.Exception (toException)
 import Control.Monad (unless)
 import Data.Word (Word8)
 import Numeric (showHex)
 import System.Environment (lookupEnv)
 import System.IO (IOMode (ReadMode), withBinaryFile)
+import System.IO.Error (isAlreadyExistsError)
 #endif
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
 #if !defined(mingw32_HOST_OS)
+import qualified System.Posix.Directory as PosixDir
 import System.Posix.Files (fileMode, fileOwner, getSymbolicLinkStatus, intersectFileModes, isDirectory, isSymbolicLink, ownerModes, setFileMode)
 import System.Posix.Process (getProcessID)
 import System.Posix.User (getRealUserID)
@@ -248,11 +252,12 @@ feedIpcBuffer st0 chunk = go st0 chunk []
 -- | Creates a fresh per-session directory inside a per-user private runtime
 -- directory and returns it.
 --
---   * POSIX: uses @lstat@ ('getSymbolicLinkStatus') so a pre-planted symlink
---     is rejected; verifies ownership, directory type, and mode 0700; checks
---     Unix @sun_path@ length (<= 100 bytes for macOS 104-byte limit incl. NUL)
---     with a short @/tmp/b-<uid>@ fallback; generates unpredictable names from
---     PID, monotonic clock, and random bytes (when @/dev/urandom@ is readable).
+--   * POSIX: uses @lstat@ ('getSymbolicLinkStatus') both before and after
+--     creation so a pre-planted symlink is refused; verifies ownership,
+--     directory type, and mode 0700; checks Unix @sun_path@ length (<= 100
+--     bytes for macOS 104-byte limit incl. NUL) with a short @/tmp/b-<uid>@
+--     fallback; creates the session dir exclusively via POSIX @mkdir(0700)@
+--     (retrying on @EEXIST@) using 128-bit @/dev/urandom@ nonces.
 --   * Windows: creates a fresh session directory under the temp directory.
 createPrivateSessionDir :: IO (Either IpcError FilePath)
 createPrivateSessionDir = do
@@ -276,29 +281,7 @@ createPrivateSessionDir = do
       Left err -> pure (Left err)
       Right parent0 -> do
         pid <- getProcessID
-        t <- getMonotonicTimeNSec
-        nonce <- sessionNonce pid t
-        let candidate = parent0 </> ("s" <> nonce)
-        dir <-
-          if length (candidate </> "ipc.sock") <= 100
-            then pure candidate
-            else do
-              eShort <- ensurePrivateParent uid shortBase
-              case eShort of
-                Left _   -> pure candidate
-                Right sb -> pure (sb </> ("s" <> take 12 nonce))
-        let sockPath = dir </> "ipc.sock"
-        if length sockPath > 100
-          then pure (Left (IpcSocketCreationFailed sockPath ("Unix socket path exceeds 100 bytes (" <> T.pack (show (length sockPath)) <> ")")))
-          else do
-            createDirectoryIfMissing False dir
-            setFileMode dir ownerModes
-            stDir <- getSymbolicLinkStatus dir
-            if isSymbolicLink stDir || not (isDirectory stDir) || fileOwner stDir /= uid
-              then pure (Left (IpcSocketCreationFailed dir "session directory failed ownership/symlink verification"))
-              else do
-                unless (fileMode stDir `intersectFileModes` 0o077 == 0) (setFileMode dir ownerModes)
-                pure (Right dir)
+        createUniqueSessionDir uid parent0 shortBase pid (8 :: Int)
 #endif
   case res of
     Left ex -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (renderException ex)))
@@ -306,23 +289,61 @@ createPrivateSessionDir = do
 #if !defined(mingw32_HOST_OS)
   where
     ensurePrivateParent uid parent = do
-      createDirectoryIfMissing True parent
-      st <- getSymbolicLinkStatus parent
-      if isSymbolicLink st
-        then pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
-        else if not (isDirectory st)
-          then pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
-          else if fileOwner st /= uid
-            then pure (Left (IpcSocketCreationFailed parent "runtime directory is owned by another user"))
-            else do
-              unless (fileMode st `intersectFileModes` 0o077 == 0) (setFileMode parent ownerModes)
-              pure (Right parent)
+      -- Pre-check with lstat so a pre-planted symlink (even dangling) is refused before mkdir.
+      preStat <- tryIO (getSymbolicLinkStatus parent)
+      case preStat of
+        Right st | isSymbolicLink st ->
+          pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
+        Right st | not (isDirectory st) ->
+          pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
+        _ -> do
+          createDirectoryIfMissing True parent
+          st <- getSymbolicLinkStatus parent
+          if isSymbolicLink st
+            then pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
+            else if not (isDirectory st)
+              then pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
+              else if fileOwner st /= uid
+                then pure (Left (IpcSocketCreationFailed parent "runtime directory is owned by another user"))
+                else do
+                  unless (fileMode st `intersectFileModes` 0o077 == 0) (setFileMode parent ownerModes)
+                  pure (Right parent)
+    createUniqueSessionDir _ _ _ _ 0 =
+      pure (Left (IpcSocketCreationFailed "<session dir>" "exhausted retries creating unique session directory"))
+    createUniqueSessionDir uid parent0 shortBase pid attempts = do
+      t <- getMonotonicTimeNSec
+      nonce <- sessionNonce pid t
+      let candidate = parent0 </> ("s" <> nonce)
+      dir <-
+        if length (candidate </> "ipc.sock") <= 100
+          then pure candidate
+          else do
+            eShort <- ensurePrivateParent uid shortBase
+            case eShort of
+              Left _   -> pure candidate
+              Right sb -> pure (sb </> ("s" <> take 24 nonce))
+      let sockPath = dir </> "ipc.sock"
+      if length sockPath > 100
+        then pure (Left (IpcSocketCreationFailed sockPath ("Unix socket path exceeds 100 bytes (" <> T.pack (show (length sockPath)) <> ")")))
+        else do
+          eMk <- tryIO (PosixDir.createDirectory dir ownerModes)
+          case eMk of
+            Left ex
+              | isAlreadyExistsError ex -> createUniqueSessionDir uid parent0 shortBase pid (attempts - 1)
+              | otherwise -> pure (Left (IpcSocketCreationFailed dir (renderException (toException ex))))
+            Right () -> do
+              stDir <- getSymbolicLinkStatus dir
+              if isSymbolicLink stDir || not (isDirectory stDir) || fileOwner stDir /= uid
+                then pure (Left (IpcSocketCreationFailed dir "session directory failed ownership/symlink verification"))
+                else do
+                  unless (fileMode stDir `intersectFileModes` 0o077 == 0) (setFileMode dir ownerModes)
+                  pure (Right dir)
     sessionNonce pid t = do
-      eRand <- trySync (withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 8))
+      eRand <- trySync (withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 16))
       let hexBytes :: [Word8] -> String
           hexBytes = concatMap (\b -> let s = showHex b "" in if length s == 1 then '0' : s else s)
       case eRand of
-        Right bs | BS.length bs >= 4 -> pure (hexBytes (BS.unpack bs))
+        Right bs | BS.length bs >= 8 -> pure (hexBytes (BS.unpack bs))
         _ -> pure (show pid <> "-" <> show (t `mod` 1000000000000))
 #endif
 

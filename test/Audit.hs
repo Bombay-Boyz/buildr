@@ -22,7 +22,8 @@ import Buildr.Ipc
 import Buildr.Lock ( LockResult (..), withFileLockOrError, withFileLockTimeout )
 import Buildr.Utf8 ( readUtf8Strict )
 #if !defined(mingw32_HOST_OS)
-import System.Posix.Files ( fileMode, getFileStatus, intersectFileModes, setFileMode )
+import System.Environment ( lookupEnv, setEnv, unsetEnv )
+import System.Posix.Files ( createSymbolicLink, fileMode, getFileStatus, intersectFileModes, setFileMode )
 #endif
 import Buildr.Plan
 import Buildr.Replay
@@ -2651,6 +2652,65 @@ runCriticalPathEdgeTests = do
               <> " cycle=" <> show okCycle <> " propagate=" <> show okPropagate)
   pure ok
 
+-- | M-09: POSIX private session-directory hardening: symlink refusal,
+-- sun_path <= 100 byte fallback on long XDG_RUNTIME_DIR, mode 0700, and
+-- collision-free session creation.
+runPrivateDirTests :: IO Bool
+runPrivateDirTests = do
+#if defined(mingw32_HOST_OS)
+  pure True
+#else
+  tmpBase <- getTemporaryDirectory
+  nonce <- getMonotonicTimeNSec
+  let work = tmpBase </> ("buildr-m09-test-" <> show nonce)
+      withXdg x act = bracket
+        (lookupEnv "XDG_RUNTIME_DIR" >>= \old -> setEnv "XDG_RUNTIME_DIR" x >> pure old)
+        (\case Just old -> setEnv "XDG_RUNTIME_DIR" old; Nothing -> unsetEnv "XDG_RUNTIME_DIR")
+        (const act)
+  bracket
+    (createDirectoryIfMissing True work >> pure work)
+    removeDirectoryRecursive
+    $ \dir -> do
+      -- 1. Pre-planted symlink at XDG_RUNTIME_DIR/buildr is refused
+      let symXdg = dir </> "xdg-sym"
+          target = dir </> "real-target"
+      createDirectoryIfMissing True symXdg
+      createDirectoryIfMissing True target
+      createSymbolicLink target (symXdg </> "buildr")
+      eSym <- withXdg symXdg createPrivateSessionDir
+      let okSym = case eSym of
+            Left (IpcSocketCreationFailed _ msg) -> "symlink" `T.isInfixOf` msg
+            _ -> False
+
+      -- 2. 150-char XDG_RUNTIME_DIR triggers short fallback with sun_path <= 100
+      let longXdg = dir </> replicate 140 'x'
+      createDirectoryIfMissing True longXdg
+      eLong <- withXdg longXdg createPrivateSessionDir
+      okLong <- case eLong of
+        Left _ -> pure False
+        Right sdir -> do
+          let okLen = length (sessionEndpoint sdir) <= 100
+          removeDirectoryRecursive sdir
+          pure okLen
+
+      -- 3. 200 sequential session dirs are strictly unique and mode 0700
+      eMany <- forM [1 :: Int .. 200] $ \_ -> createPrivateSessionDir
+      let dirs = [ d | Right d <- eMany ]
+      modes <- forM (take 5 dirs) $ \d -> do
+        st <- getFileStatus d
+        pure (fileMode st `intersectFileModes` 0o077 == 0)
+      mapM_ removeDirectoryRecursive dirs
+      let okUniq = length dirs == 200
+                && Set.size (Set.fromList dirs) == 200
+                && and modes
+
+      let ok = okSym && okLong && okUniq
+      unless ok $
+        putStrLn ("  M-09 private dir failed: sym=" <> show okSym
+                  <> " long=" <> show okLong <> " uniq=" <> show okUniq)
+      pure ok
+#endif
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2714,6 +2774,7 @@ runAuditTests = do
   rm08 <- timed "M-08 durability & UTF-8 fidelity" runDurabilityTests
   rm01 <- timed "M-01 async-exception propagation" runAsyncExceptionTests
   rm02 <- timed "M-02 Topo & degraded-edge checks" runCriticalPathEdgeTests
+  rm09 <- timed "M-09 private session dir hardening" runPrivateDirTests
   qh01a <- isSuccess <$> quickCheckResult (withNumTests 500 prop_sanitizeIdempotent)
   qh01b <- isSuccess <$> quickCheckResult (withNumTests 500 prop_onlySgrSurvives)
   qh01c <- isSuccess <$> quickCheckResult (withNumTests 500 prop_stripAllNoControls)
@@ -2729,6 +2790,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, rm02, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, rm02, rm09, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
