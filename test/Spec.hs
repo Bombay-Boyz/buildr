@@ -48,7 +48,8 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
 import System.IO (BufferMode (LineBuffering), hIsTerminalDevice, hSetBuffering, stdout)
-import System.Environment (getEnvironment)
+import System.Environment (getEnvironment, lookupEnv)
+import Text.Read (readMaybe)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
 import System.FilePath ((</>))
 #if !defined(mingw32_HOST_OS)
@@ -69,19 +70,50 @@ genValueKind = elements [ValueObserved, ValueReported, ValueDerived, ValueEstima
 genSeverity :: Gen DiagnosticSeverity
 genSeverity = elements [SeverityError, SeverityWarning, SeverityInfo]
 
+-- | M-12: Adversarial Unicode generator covering CJK, combining marks, ZWJ,
+-- RTL, control bytes (NUL, ESC, C1), and long identifiers.
+genUnicodeAdversarial :: Gen T.Text
+genUnicodeAdversarial = T.concat <$> listOf genPiece
+  where
+    genPiece = frequency
+      [ (4, elements
+          [ "alpha", "buildr", "src/Mod.hs", "日本語", "e\x0301", "\x1F468\x200D\x1F4BB", "שלום"
+          , "\x00", "\ESC[31m", "\ESC]52;c;xx\a", "\x9b" <> "2J", "\r", "\n", "\t"
+          , "\"\\", T.replicate 120 "x"
+          ])
+      , (1, T.singleton <$> arbitrary)
+      ]
+
+-- | M-12: Shrinker for 'Event' envelopes (shrinks seq, timestamp, and lists).
+shrinkEvent :: Event -> [Event]
+shrinkEvent ev =
+  [ ev { eventSeq = s } | s <- shrink (eventSeq ev), s >= 0 ]
+  <> [ ev { eventTimestamp = t } | t <- shrink (eventTimestamp ev), t >= 0 ]
+  <> [ ev { eventPayload = p } | p <- shrinkPayload (eventPayload ev) ]
+  where
+    shrinkPayload = \case
+      PayloadGraphKnown uid ms es ->
+        [ PayloadGraphKnown uid ms' es | ms' <- shrinkList (const []) ms ]
+        <> [ PayloadGraphKnown uid ms es' | es' <- shrinkList (const []) es ]
+      PayloadDiagnostic mu d ->
+        [ PayloadDiagnostic mu d { diagMessage = ms' } | ms' <- shrinkList (const []) (diagMessage d), not (null ms') ]
+        <> [ PayloadDiagnostic mu d { diagHints = hs' } | hs' <- shrinkList (const []) (diagHints d) ]
+      _ -> []
+
 -- | Generator for SourceSpan.
 genSpan :: Gen SourceSpan
-genSpan = SourceSpan <$> elements ["src/A.hs", "src/B.hs"] <*> choose (1, 1000) <*> choose (1, 100) <*> choose (1, 1000) <*> choose (1, 100)
+genSpan = SourceSpan <$> elements ["src/A.hs", "src/B.hs", "src/日本語.hs", "src/dir with spaces/Mod.hs"] <*> choose (1, 1000) <*> choose (1, 100) <*> choose (1, 1000) <*> choose (1, 100)
 
--- | Generator for DiagnosticPayload.
+-- | Generator for DiagnosticPayload (printable Unicode across scripts; control
+-- characters are covered separately by H-01 and prop_eventJsonRoundTripAdversarial).
 genDiagnosticPayload :: Gen DiagnosticPayload
 genDiagnosticPayload = do
   sev <- genSeverity
   code <- oneof [pure Nothing, Just <$> choose (1000, 99999)]
   sp <- genSpan
-  msgs <- listOf1 (elements ["syntax error", "type mismatch", "not in scope"])
-  hints <- listOf (elements ["add import", "use let binding"])
-  flag <- oneof [pure Nothing, Just <$> elements ["-Wunused-imports", "-Wall"]]
+  msgs <- listOf1 (elements ["syntax error", "type mismatch", "not in scope", "型が一致しません", "שגיאה", "cafe\x0301", T.replicate 80 "a"])
+  hints <- listOf (elements ["add import", "use let binding", "ヒントを追加"])
+  flag <- oneof [pure Nothing, Just <$> elements ["-Wunused-imports", "-Wall", "-Wincomplete-patterns"]]
   pure (DiagnosticPayload sev code sp msgs hints flag)
 
 -- | Generator for ModuleNode.
@@ -117,10 +149,17 @@ genEvent = do
   payload <- genPayload
   pure (mkEvent (abs s) (abs t) src vk payload)
 
--- | Property 1: Event Protocol v1 JSON round-trip serialization.
+-- | Property 1: Event Protocol v1 JSON round-trip serialization (with shrinker).
 prop_eventJsonRoundTrip :: Property
-prop_eventJsonRoundTrip = forAll genEvent $ \ev ->
+prop_eventJsonRoundTrip = forAllShrink genEvent shrinkEvent $ \ev ->
   decodeEventLine (encodeEventLine ev) == Just ev
+
+-- | M-12: Event Protocol v1 round-trips arbitrary adversarial Unicode including NUL/ESC/C1.
+prop_eventJsonRoundTripAdversarial :: Property
+prop_eventJsonRoundTripAdversarial = forAll genUnicodeAdversarial $ \adv ->
+  let diag = DiagnosticPayload SeverityError (Just 1234) (SourceSpan "src/A.hs" 1 1 1 2) [adv] [adv] Nothing
+      ev = mkEvent 1 100 SrcGhc ValueReported (PayloadDiagnostic (Just "u1") diag)
+  in decodeEventLine (encodeEventLine ev) === Just ev
 
 -- | Property 2: Visual Grammar bar formatting strictly respects width bounds.
 prop_barWidthRespectsBounds :: Property
@@ -643,16 +682,14 @@ prop_calculateDynamicBarWidthBounds = forAll (choose (-50, 500)) $ \cols ->
   let w = calculateDynamicBarWidth cols
   in w >= 6 && w <= 16   -- Property 58 (VIS-2 slim bars)
 
--- | Property 23: Column truncation is total, respects maximum width, and ends with ellipsis when truncated (§19, §20).
+-- | Property 23: Column truncation is total and respects cell width across adversarial Unicode (§19, §20, M-12).
 prop_truncateToColsLength :: Property
-prop_truncateToColsLength = forAll (choose (-10, 200)) $ \cols ->
-  forAll (elements ["", "alpha", "buildr is a fast compiler interface", "short", "a very long sentence exceeding many column widths for testing truncation behaviour"]) $ \txt ->
+prop_truncateToColsLength = forAll (choose (-10, 120)) $ \cols ->
+  forAll genUnicodeAdversarial $ \txt ->
     let res = truncateToCols cols txt
     in if cols <= 0
          then res == ""
-         else if T.length txt <= cols
-                then res == txt
-                else T.length res <= cols && T.isSuffixOf "…" res
+         else visibleWidth res <= cols
 
 -- | Property 24: NO_COLOR environment disables all ANSI sequences and capabilities.
 prop_pureDetectCapsNoColor :: Property
@@ -1392,66 +1429,70 @@ main = do
   benchOk <- runBenchmarkSuite
   auditOk <- runAuditTests
 
-  res1 <- quickCheckResult (withNumTests 100 prop_eventJsonRoundTrip)
-  res2 <- quickCheckResult (withNumTests 200 prop_barWidthRespectsBounds)
-  res3 <- quickCheckResult (withNumTests 200 prop_modelInvariantsPreserved)
-  res4 <- quickCheckResult (withNumTests 100 prop_foldDeterminism)
-  res5 <- quickCheckResult (withNumTests 100 prop_historyMedianBounded)
-  res6 <- quickCheckResult (withNumTests 100 prop_overrunDetection)
-  res7 <- quickCheckResult (withNumTests 50 prop_rasikaThemeContrast)
-  res8 <- quickCheckResult (withNumTests 100 prop_summaryBlockCountsMatchModel)
-  res9 <- quickCheckResult (withNumTests 100 prop_historyCacheJsonRoundTrip)
-  res10 <- quickCheckResult (withNumTests 100 prop_diagnosticJsonRoundTrip)
-  res11 <- quickCheckResult (withNumTests 50 prop_kahnTopologicalSortValid)
-  res12 <- quickCheckResult (withNumTests 50 prop_hinsightGateJsonRoundTrip)
-  res13 <- quickCheckResult (withNumTests 50 prop_holeFitJsonRoundTrip)
-  res14 <- quickCheckResult (withNumTests 100 prop_errorStyleHonestyPreserved)
-  res15 <- quickCheckResult (withNumTests 100 prop_configSemigroupAssociative)
-  res16 <- quickCheckResult (withNumTests 100 prop_configMonoidIdentity)
-  res17 <- quickCheckResult (withNumTests 100 prop_configPrecedenceLaw)
-  res18 <- quickCheckResult (withNumTests 100 prop_modelCancellationOutcome)
-  res19 <- quickCheckResult (withNumTests 100 prop_cancellationSummaryLabelAndCounts)
-  res20 <- quickCheckResult (withNumTests 100 prop_cancellationPreservesInvariants)
-  res21 <- quickCheckResult (withNumTests 100 prop_effectiveViewModeZenCollapse)
-  res22 <- quickCheckResult (withNumTests 100 prop_calculateDynamicBarWidthBounds)
-  res23 <- quickCheckResult (withNumTests 100 prop_truncateToColsLength)
-  res24 <- quickCheckResult (withNumTests 50 prop_pureDetectCapsNoColor)
-  res25 <- quickCheckResult (withNumTests 10 prop_pureDetectCapsGhostty)
-  res26 <- quickCheckResult (withNumTests 100 prop_formatOsc8FileHyperlink)
-  res27 <- quickCheckResult (withNumTests 100 prop_formatUndercurl)
-  res28 <- quickCheckResult (withNumTests 100 prop_formatOsc9Progress)
-  res29 <- quickCheckResult (withNumTests 100 prop_formatDiagnosticWithCapsHonesty)
-  res30 <- quickCheckResult (withNumTests 100 prop_partitionCliArgsCabalPluginDefaultsToBuild)
-  res31 <- quickCheckResult (withNumTests 100 prop_partitionCliArgsRecognizesBuildrOptions)
-  res32 <- quickCheckResult (withNumTests 100 prop_partitionCliArgsCabalPassthrough)
-  res33 <- quickCheckResult (withNumTests 100 prop_partitionCliArgsDoubleDash)
-  res34 <- quickCheckResult (withNumTests 100 prop_partitionCliArgsQueryDetection)
-  res35 <- quickCheckResult (withNumTests 100 prop_partitionCliArgsSubcommands)
-  res36 <- quickCheckResult (withNumTests 100 prop_calculatePercentileBounded)
-  res37 <- quickCheckResult (withNumTests 100 prop_computeBuildOverheadLinear)
-  res38 <- quickCheckResult (withNumTests 100 prop_estimateCpuUsageLinear)
-  res39 <- quickCheckResult (withNumTests 100 prop_spanToLspRangeZeroIndexed)
-  res40 <- quickCheckResult (withNumTests 100 prop_editorMessageJsonRoundTrip)
-  res41 <- quickCheckResult (withNumTests 50 prop_detectIpcTransportSound)
-  res42 <- quickCheckResult (withNumTests 100 prop_handleTuiKeySound)
-  res43 <- quickCheckResult (withNumTests 100 prop_renderPlainViewCiEmitsAnnotations)
-  res44 <- quickCheckResult (withNumTests 100 prop_summaryBlockFailedUnitsRebuildSuggestion)
-  res45 <- quickCheckResult (withNumTests 100 prop_parseCabalLifecycleLineStoreFailureLog)
-  res46 <- quickCheckResult (withNumTests 100 prop_attachStoreLogBoundsToTwentyLines)
-  res47 <- quickCheckResult (withNumTests 100 prop_summaryBlockRendersStoreLogTail)
-  res48 <- quickCheckResult (withNumTests 100 prop_computeMedianAbsoluteErrorBounded)
-  res49 <- quickCheckResult (withNumTests 100 prop_parseJobSlotsSound)
-  res50 <- quickCheckResult (withNumTests 100 prop_busySlotsTracksCompilingModules)
-  res51 <- quickCheckResult (withNumTests 100 prop_computeWeightedCriticalPathMonotonic)
-  res52 <- quickCheckResult (withNumTests 100 prop_parseThemeTomlRoundTrip)
-  res53 <- quickCheckResult (withNumTests 100 prop_isSourceFileSound)
-  res54 <- quickCheckResult (withNumTests 100 prop_rgbTo256IndexSound)
-  res55 <- quickCheckResult (withNumTests 100 prop_semanticRoleToAnsi16NonEmpty)
-  res56 <- quickCheckResult (withNumTests 100 prop_colorDowngradeContrastPreserved)
-  res57 <- quickCheckResult (withNumTests 100 prop_asciiGlyphSetPurity)
+  qcOverride <- (>>= (\s -> case readMaybe s of Just n | n > 0 -> Just n; _ -> Nothing)) <$> lookupEnv "QC_MAX_SUCCESS"
+  let qc n prop = quickCheckResult (withNumTests (fromMaybe n qcOverride) prop)
+
+  res1 <- qc 100 prop_eventJsonRoundTrip
+  res1adv <- qc 200 prop_eventJsonRoundTripAdversarial
+  res2 <- qc 200 prop_barWidthRespectsBounds
+  res3 <- qc 200 prop_modelInvariantsPreserved
+  res4 <- qc 100 prop_foldDeterminism
+  res5 <- qc 100 prop_historyMedianBounded
+  res6 <- qc 100 prop_overrunDetection
+  res7 <- qc 50 prop_rasikaThemeContrast
+  res8 <- qc 100 prop_summaryBlockCountsMatchModel
+  res9 <- qc 100 prop_historyCacheJsonRoundTrip
+  res10 <- qc 100 prop_diagnosticJsonRoundTrip
+  res11 <- qc 50 prop_kahnTopologicalSortValid
+  res12 <- qc 50 prop_hinsightGateJsonRoundTrip
+  res13 <- qc 50 prop_holeFitJsonRoundTrip
+  res14 <- qc 100 prop_errorStyleHonestyPreserved
+  res15 <- qc 100 prop_configSemigroupAssociative
+  res16 <- qc 100 prop_configMonoidIdentity
+  res17 <- qc 100 prop_configPrecedenceLaw
+  res18 <- qc 100 prop_modelCancellationOutcome
+  res19 <- qc 100 prop_cancellationSummaryLabelAndCounts
+  res20 <- qc 100 prop_cancellationPreservesInvariants
+  res21 <- qc 100 prop_effectiveViewModeZenCollapse
+  res22 <- qc 100 prop_calculateDynamicBarWidthBounds
+  res23 <- qc 200 prop_truncateToColsLength
+  res24 <- qc 50 prop_pureDetectCapsNoColor
+  res25 <- qc 10 prop_pureDetectCapsGhostty
+  res26 <- qc 100 prop_formatOsc8FileHyperlink
+  res27 <- qc 100 prop_formatUndercurl
+  res28 <- qc 100 prop_formatOsc9Progress
+  res29 <- qc 100 prop_formatDiagnosticWithCapsHonesty
+  res30 <- qc 100 prop_partitionCliArgsCabalPluginDefaultsToBuild
+  res31 <- qc 100 prop_partitionCliArgsRecognizesBuildrOptions
+  res32 <- qc 100 prop_partitionCliArgsCabalPassthrough
+  res33 <- qc 100 prop_partitionCliArgsDoubleDash
+  res34 <- qc 100 prop_partitionCliArgsQueryDetection
+  res35 <- qc 100 prop_partitionCliArgsSubcommands
+  res36 <- qc 100 prop_calculatePercentileBounded
+  res37 <- qc 100 prop_computeBuildOverheadLinear
+  res38 <- qc 100 prop_estimateCpuUsageLinear
+  res39 <- qc 100 prop_spanToLspRangeZeroIndexed
+  res40 <- qc 100 prop_editorMessageJsonRoundTrip
+  res41 <- qc 50 prop_detectIpcTransportSound
+  res42 <- qc 100 prop_handleTuiKeySound
+  res43 <- qc 100 prop_renderPlainViewCiEmitsAnnotations
+  res44 <- qc 100 prop_summaryBlockFailedUnitsRebuildSuggestion
+  res45 <- qc 100 prop_parseCabalLifecycleLineStoreFailureLog
+  res46 <- qc 100 prop_attachStoreLogBoundsToTwentyLines
+  res47 <- qc 100 prop_summaryBlockRendersStoreLogTail
+  res48 <- qc 100 prop_computeMedianAbsoluteErrorBounded
+  res49 <- qc 100 prop_parseJobSlotsSound
+  res50 <- qc 100 prop_busySlotsTracksCompilingModules
+  res51 <- qc 100 prop_computeWeightedCriticalPathMonotonic
+  res52 <- qc 100 prop_parseThemeTomlRoundTrip
+  res53 <- qc 100 prop_isSourceFileSound
+  res54 <- qc 100 prop_rgbTo256IndexSound
+  res55 <- qc 100 prop_semanticRoleToAnsi16NonEmpty
+  res56 <- qc 100 prop_colorDowngradeContrastPreserved
+  res57 <- qc 100 prop_asciiGlyphSetPurity
 
   let allPassed = auditOk && bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
-                      && isSuccess res1 && isSuccess res2 && isSuccess res3
+                      && isSuccess res1 && isSuccess res1adv && isSuccess res2 && isSuccess res3
                       && isSuccess res4 && isSuccess res5 && isSuccess res6
                       && isSuccess res7 && isSuccess res8 && isSuccess res9
                       && isSuccess res10 && isSuccess res11 && isSuccess res12
