@@ -121,21 +121,28 @@ pureDetectColorDepth env
   | hasEnv "NO_COLOR" = DepthMonochrome
   -- 2. Apple Terminal explicitly lacks 24-bit TrueColor support regardless of COLORTERM
   | getEnv "TERM_PROGRAM" == "Apple_Terminal" = DepthPalette256
-  -- 3. Confirmed 24-bit modern terminal emulators
+  -- 3. Explicit FORCE_COLOR levels (0 disables forcing; 1=16, 2=256, 3=truecolor)
+  | getEnv "FORCE_COLOR" == "3" = DepthTrueColor24
+  | getEnv "FORCE_COLOR" == "2" = DepthPalette256
+  -- 4. Confirmed 24-bit modern terminal emulators
   | isModernTrueColorTerminal = DepthTrueColor24
-  -- 4. Explicit COLORTERM truecolor indication (non-Apple)
+  -- 5. Explicit COLORTERM truecolor indication (non-Apple)
   | getEnv "COLORTERM" `elem` ["truecolor", "24bit"] = DepthTrueColor24
-  -- 5. 256-color palette terminals
+  -- 6. 256-color palette terminals
   | "256" `isInfixOf` getEnv "TERM" = DepthPalette256
   | getEnv "TERM" `elem` ["xterm-color", "screen", "tmux"] = DepthPalette256
-  -- 6. Baseline ANSI 16 color
+  -- 7. Baseline ANSI 16 color (including FORCE_COLOR / CLICOLOR_FORCE non-empty & non-"0")
   | not (null (getEnv "TERM")) && getEnv "TERM" /= "dumb" = DepthAnsi16
-  -- 7. Dumb terminal
+  | isForceOn "FORCE_COLOR" || isForceOn "CLICOLOR_FORCE" = DepthAnsi16
+  -- 8. Dumb terminal
   | otherwise = DepthMonochrome
   where
     getEnv k = fromMaybe "" (lookup k env)
     hasEnv k = case lookup k env of
       Just v  -> not (null v)
+      Nothing -> False
+    isForceOn k = case lookup k env of
+      Just v  -> not (null v) && v /= "0"
       Nothing -> False
     termProg = getEnv "TERM_PROGRAM"
     term = getEnv "TERM"

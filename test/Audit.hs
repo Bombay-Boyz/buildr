@@ -2711,6 +2711,44 @@ runPrivateDirTests = do
       pure ok
 #endif
 
+-- | §7-8: Verify CLICOLOR_FORCE / FORCE_COLOR precedence (NO_COLOR still wins)
+-- and check WCAG luminance contrast of rasikaTheme text roles under simulated
+-- deuteranopia, protanopia, and tritanopia (Viénot 1999 sRGB-linear matrices).
+runColorEnvAndCvdTests :: IO Bool
+runColorEnvAndCvdTests = do
+  let okEnv = pureDetectColorDepth [("NO_COLOR", "1"), ("FORCE_COLOR", "3"), ("CLICOLOR_FORCE", "1")] == DepthMonochrome
+           && pureDetectColorDepth [("FORCE_COLOR", "3"), ("TERM", "dumb")] == DepthTrueColor24
+           && pureDetectColorDepth [("FORCE_COLOR", "2"), ("TERM", "dumb")] == DepthPalette256
+           && pureDetectColorDepth [("FORCE_COLOR", "1"), ("TERM", "dumb")] == DepthAnsi16
+           && pureDetectColorDepth [("FORCE_COLOR", "0"), ("TERM", "dumb")] == DepthMonochrome
+           && pureDetectColorDepth [("CLICOLOR_FORCE", "1"), ("TERM", "dumb")] == DepthAnsi16
+           && pureDetectColorDepth [("CLICOLOR_FORCE", "0"), ("TERM", "dumb")] == DepthMonochrome
+      toLin :: Int -> Double
+      toLin c = let s = fromIntegral c / 255.0
+                in if s <= 0.04045 then s / 12.92 else ((s + 0.055) / 1.055) ** (2.4 :: Double)
+      lum (r, g, b) = 0.2126 * r + 0.7152 * g + 0.0722 * b
+      ratio a b = let (hi, lo) = (max (lum a) (lum b), min (lum a) (lum b)) in (hi + 0.05) / (lo + 0.05)
+      simMat (m11,m12,m13) (m21,m22,m23) (m31,m32,m33) (RgbColor r g b) =
+        let (rl, gl, bl) = (toLin r, toLin g, toLin b)
+            cl x = max 0 (min 1 x)
+        in (cl (m11*rl + m12*gl + m13*bl), cl (m21*rl + m22*gl + m23*bl), cl (m31*rl + m32*gl + m33*bl))
+      deut = simMat (0.367, 0.861, -0.228) (0.280, 0.673, 0.047) (-0.012, 0.043, 0.969)
+      prot = simMat (0.152, 1.053, -0.205) (0.115, 0.786, 0.099) (-0.004, -0.048, 1.052)
+      trit = simMat (1.256, -0.077, -0.179) (-0.078, 0.931, 0.148) (0.005, 0.691, 0.304)
+      bg = themeBackground rasikaTheme
+      roleColors = mapMaybe (`Map.lookup` themePalette rasikaTheme) textBearingRoles
+      -- Every text-bearing role color remains legible (>= 3.0:1) under all three
+      -- CVD simulations against the dark surface background.
+      cvdPass sim = not (null roleColors) && all (\fg -> ratio (sim fg) (sim bg) >= 3.0) roleColors
+      okCvd = cvdPass deut && cvdPass prot && cvdPass trit
+      ok = okEnv && okCvd
+  unless ok $
+    putStrLn ("  §7-8 color/CVD failed: env=" <> show okEnv
+              <> " deut=" <> show (cvdPass deut)
+              <> " prot=" <> show (cvdPass prot)
+              <> " trit=" <> show (cvdPass trit))
+  pure ok
+
 runAuditTests :: IO Bool
 runAuditTests = do
   putStrLn "Running audit regression tests (R-01 .. R-11)..."
@@ -2775,6 +2813,7 @@ runAuditTests = do
   rm01 <- timed "M-01 async-exception propagation" runAsyncExceptionTests
   rm02 <- timed "M-02 Topo & degraded-edge checks" runCriticalPathEdgeTests
   rm09 <- timed "M-09 private session dir hardening" runPrivateDirTests
+  r78  <- timed "§7-8 FORCE_COLOR/CLICOLOR_FORCE & CVD" runColorEnvAndCvdTests
   qh01a <- isSuccess <$> quickCheckResult (withNumTests 500 prop_sanitizeIdempotent)
   qh01b <- isSuccess <$> quickCheckResult (withNumTests 500 prop_onlySgrSurvives)
   qh01c <- isSuccess <$> quickCheckResult (withNumTests 500 prop_stripAllNoControls)
@@ -2790,6 +2829,6 @@ runAuditTests = do
   qr2 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayStepBackInverts)
   qr3 <- isSuccess <$> quickCheckResult (withNumTests 200 prop_replayTimingMonotonic)
   qr4 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_replayPausedHolds)
-  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, rm02, rm09, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
+  let ok = and [r1, r1b, r6, r6b, q6, r9, q8, r7, r11, rw, rf, rr, rc, rlv, rpc, rsd, rse, rest, rdg, rcc, rnl, rmp, rar, rau, rno, rnd, rfp, qfp, rtm, qtm1, qtm2, rf01, qf01, rf02, qf02, rf03, rf21, rf06, rf05, r2a, r2b, r2c, r3a, r3b, r4, r5, rh01, rm08, rm01, rm02, rm09, r78, qh01a, qh01b, qh01c, qh01d, qh, qa1, qa2, q59, rcp, qc1, qc2, qr1, qr2, qr3, qr4]
   putStrLn ("  Audit regression tests: " <> (if ok then "PASS" else "FAIL"))
   pure ok
