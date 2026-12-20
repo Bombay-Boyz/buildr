@@ -66,6 +66,8 @@ This puts three programs in cabal's install directory (shown at the end of `caba
 
 Check the setup with `buildr doctor`. Nothing about plain `cabal build` changes: buildr only adds `-w <shim>` to the cabal it starts itself.
 
+The committed `cabal.project` keeps `-Werror` disabled (`flag dev` defaults to `False`) and sets `tests: False` for clean user installs. Contributors and CI enable `-Werror` and tests via `cabal.project.ci` (or a local `cabal.project.local`).
+
 ## Uninstall
 
 ```bash
@@ -90,12 +92,12 @@ Delete `buildr.toml` from projects and `~/.config/buildr/` if you created them.
 
 |                      | Tested                             | Notes                                                                      |
 | -------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
-| GHC 9.10.1 / 9.10.3 | **yes** (Linux aarch64, macOS arm64) | build, test suite (`-fdev`), real builds through buildr |
+| GHC 9.10.1 / 9.10.3 | **yes** (Linux aarch64, macOS arm64) | build, test suite (`--project-file=cabal.project.ci`), real builds through buildr |
 | GHC 9.12.2           | **yes** (CI Linux & macOS)         | built (`-Werror`) and tested on `ubuntu-latest` / `macos-latest` in CI (re-verification pending after latest Windows/B8 changes) |
 | GHC < 9.10           | not supported                      | needs `-fdiagnostics-as-json`                                              |
 | cabal-install 3.12.1 / 3.16.1.0 | **yes**                   | tested on Linux aarch64 (`3.12.1`) and macOS arm64 (`3.16.1.0`)            |
 | Linux                | **yes** (aarch64)                  | x86_64 through CI                                                          |
-| macOS                | **yes** (arm64 local & CI)         | local build, `cabal test -fdev`, PTY `buildr build`, and CI `macos-latest` pass |
+| macOS                | **yes** (arm64 local & CI)         | local build, `cabal --project-file=cabal.project.ci test`, PTY `buildr build`, and CI `macos-latest` pass |
 | Windows              | partial (builds in CI)             | Named Pipe IPC, `.exe` copy shim, kill-on-close Job Object, and VT init implemented; runtime CI pass pending |
 | Terminals            | xterm-compatible emulator (`pyte`) | iTerm2, Terminal.app, Ghostty, tmux untested                               |
 
@@ -103,8 +105,13 @@ Delete `buildr.toml` from projects and `~/.config/buildr/` if you created them.
 
 ### 1. Build and Test
 ```bash
+# Default (no -Werror; cabal.project sets tests: False)
 cabal build all
-cabal test
+cabal test --enable-tests
+
+# Strict CI/development profile (enables -Werror, tests, and benchmarks)
+cabal --project-file=cabal.project.ci build all --enable-tests
+cabal --project-file=cabal.project.ci test --test-show-details=direct
 ```
 
 ### 2. Standalone Invocation
@@ -225,7 +232,7 @@ Layout and truncation count terminal **cells**, not code points: East Asian Wide
 
 ## Verification & Benchmark Criteria
 
-The test suite runs these on every `cabal test`. Figures below are one run on the reference machine noted; they are examples, not guarantees — re-run on your hardware.
+The test suite runs these on every `cabal test --enable-tests`. Figures below are one run on the reference machine noted; they are examples, not guarantees — re-run on your hardware.
 
 | Metric | What is actually timed | Target | Example (GHC 9.10.1, aarch64 Linux, 4 cores) |
 |---|---|---|---|
@@ -283,7 +290,7 @@ After each build buildr prints what changed since the previous build of the same
 
 Run the complete invariant and benchmark suite:
 ```bash
-cabal test
+cabal test --enable-tests
 ```
 
 ---

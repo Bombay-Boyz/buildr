@@ -96,14 +96,18 @@ jobs:
           ! grep -q "cannot encode" c-locale.txt
 
   sdist-check:
-    name: cabal check & sdist test
+    name: cabal check & sdist test (GHC ${{ matrix.ghc }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        ghc: ["9.10.1", "9.12.2"]
     steps:
       - uses: actions/checkout@v4
       - uses: haskell-actions/setup@v2
         with:
-          ghc-version: "9.10.1"
+          ghc-version: ${{ matrix.ghc }}
           cabal-version: "3.12.1.0"
       - name: cabal check
         run: cabal check
@@ -113,4 +117,6 @@ jobs:
           d=$(mktemp -d)
           tar -xzf dist-newstyle/sdist/buildr-*.tar.gz -C "$d"
           cd "$d"/buildr-*
+          cabal build all --enable-tests -v2 | tee build-v2.log
+          ! grep -q -- "-Werror" build-v2.log
           cabal test --enable-tests --test-show-details=direct
