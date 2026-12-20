@@ -1,0 +1,10 @@
+# Dead-code analysis configuration for weeder (audit L-07).
+# Run after building with `-fwrite-ide-info`:
+#   cabal --project-file=cabal.project.ci build all --enable-tests --ghc-options=-fwrite-ide-info
+#   weeder
+roots = [
+  "^Main.main$",
+  "^Buildr.Core.",
+  "^Paths_buildr.",
+]
+type-class-roots = true
