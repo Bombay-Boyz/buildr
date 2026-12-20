@@ -105,7 +105,7 @@ import System.IO (hClose, hFlush)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
   ( createNamedPipe, pIPE_ACCESS_INBOUND, pIPE_TYPE_BYTE, pIPE_READMODE_BYTE
-  , pIPE_WAIT, pIPE_REJECT_REMOTE_CLIENTS, pIPE_UNLIMITED_INSTANCES )
+  , pIPE_REJECT_REMOTE_CLIENTS, pIPE_UNLIMITED_INSTANCES )
 import qualified System.Win32.NamedPipes as NP
 import System.Win32.Types (HANDLE, getLastError, hANDLEToHandle)
 #else
@@ -326,16 +326,30 @@ recvPipe handle_ readAvail = alloca $ \availPtr -> go availPtr
             then readAvail
             else threadDelay 1000 >> go availPtr
 
--- | Listener for a Named Pipe: pre-creates the first pipe instance so the
--- endpoint exists as soon as 'startIpcServer' returns, creates the next
--- instance before blocking on 'ConnectNamedPipe', and wakes cleanly via
--- 'wakeL' on shutdown so 'cancel' never hangs inside 'ConnectNamedPipe'.
+-- | Listener for a Named Pipe using @PIPE_NOWAIT@ (@0x1@) polling for both
+-- accept ('ConnectNamedPipe') and read ('PeekNamedPipe'). Avoids blocking
+-- Win32 calls that 'cancel' cannot interrupt, so 'stopIpcServerWithTimeout'
+-- always returns promptly without dummy wake connections or deadlocks.
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe Conn), Int -> IO (Maybe Conn), IO (), IO ())
 listenEndpoint name = do
   stoppingRef <- newIORef False
   firstH <- newInstance
   pendingRef <- newIORef (Just firstH)
   let waitReady = pure ()
+      waitClient handle_ = do
+        st <- readIORef stoppingRef
+        if st
+          then pure False
+          else do
+            ok <- c_ConnectNamedPipe handle_ nullPtr
+            if ok
+              then pure True
+              else do
+                e <- getLastError
+                case e of
+                  535 -> pure True  -- ERROR_PIPE_CONNECTED: client connected before we polled
+                  536 -> threadDelay 1000 >> waitClient handle_  -- ERROR_PIPE_LISTENING
+                  _   -> ioError (userError ("ConnectNamedPipe failed: " <> show e))
       acceptOne = do
         stopping0 <- readIORef stoppingRef
         if stopping0
@@ -356,31 +370,20 @@ listenEndpoint name = do
                       else atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
                   Left _ -> pure ()
                 bracketOnError (pure h) closeHandle $ \handle_ -> do
-                  ok <- c_ConnectNamedPipe handle_ nullPtr
-                  unless ok $ do
-                    e <- getLastError
-                    unless (e == 535) (ioError (userError ("ConnectNamedPipe failed: " <> show e)))
-                      -- 535 = ERROR_PIPE_CONNECTED: the client connected before we waited
-                  stopping2 <- readIORef stoppingRef
-                  if stopping2
+                  connected <- waitClient handle_
+                  if not connected
                     then handle (\(_ :: SomeException) -> pure ()) (closeHandle handle_) >> pure Nothing
                     else do
                       hdl <- hANDLEToHandle handle_
                       pure (Just (Conn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl)))
-      wakeL = do
-        writeIORef stoppingRef True
-        let wakePipe (0 :: Int) = pure ()
-            wakePipe k = do
-              void $ timeout 200_000 $
-                handle (\(_ :: SomeException) -> pure ()) (openConnOnce name >>= snd)
-              threadDelay 5_000
-              wakePipe (k - 1)
-        wakePipe 5
+      wakeL = writeIORef stoppingRef True
   pure (waitReady, acceptOne, const (pure Nothing), closePending pendingRef, wakeL)
   where
+    pIPE_NOWAIT :: Word32
+    pIPE_NOWAIT = 0x00000001
     newInstance =
       createNamedPipe name pIPE_ACCESS_INBOUND
-        (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_WAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
+        (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_NOWAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
         pIPE_UNLIMITED_INSTANCES 65536 65536 0 Nothing
     closePending ref = do
       mH <- atomicModifyIORef' ref (\p -> (Nothing, p))
