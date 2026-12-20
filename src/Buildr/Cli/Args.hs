@@ -53,7 +53,7 @@ data CabalQueryType
   | QueryListSources     -- ^ --list-sources
   | QueryOnlyConfigure   -- ^ --only-configure
   | QueryOnlyDownload    -- ^ --only-download
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Fully resolved build execution options.
 data BuildOpts = BuildOpts
@@ -67,7 +67,7 @@ data BuildOpts = BuildOpts
   , boTargets      :: ![String]
   , boCabalArgs    :: ![String]
   , boSummary      :: !Bool   -- ^ always print the full summary, even for a no-op build
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Raw CLI-specified build options prior to configuration resolution.
 data CliBuildOpts = CliBuildOpts
@@ -81,7 +81,7 @@ data CliBuildOpts = CliBuildOpts
   , cboTargets      :: ![String]
   , cboCabalArgs    :: ![String]
   , cboSummary      :: !Bool
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Default empty CLI build options.
 defaultCliBuildOpts :: CliBuildOpts
@@ -98,8 +98,8 @@ defaultCliBuildOpts = CliBuildOpts
   , cboSummary      = False
   }
 
-newtype WatchOpts = WatchOpts [String] deriving (Eq, Show)
-data WhyOpts = WhyOpts !String !(Maybe String) deriving (Eq, Show)
+newtype WatchOpts = WatchOpts [String] deriving stock (Eq, Show)
+data WhyOpts = WhyOpts !String !(Maybe String) deriving stock (Eq, Show)
 -- | @replay FILE [--view V] [--theme T] [--speed N] [--paused] [--final]@.
 data ReplayOpts = ReplayOpts
   { roFile   :: !FilePath
@@ -108,9 +108,9 @@ data ReplayOpts = ReplayOpts
   , roSpeed  :: !Double   -- ^ trace seconds per wall second (default 1)
   , roPaused :: !Bool     -- ^ start paused, for stepping
   , roFinal  :: !Bool     -- ^ print only the final state (the pre-2026-11 behaviour)
-  } deriving (Eq, Show)
-newtype StatsOpts = StatsOpts (Maybe FilePath) deriving (Eq, Show)
-newtype ThemeOpts = ThemeOpts [String] deriving (Eq, Show)
+  } deriving stock (Eq, Show)
+newtype StatsOpts = StatsOpts (Maybe FilePath) deriving stock (Eq, Show)
+newtype ThemeOpts = ThemeOpts [String] deriving stock (Eq, Show)
 
 -- | Top-level CLI command representation defined in §18.
 data Command
@@ -121,7 +121,7 @@ data Command
   | CmdStats !StatsOpts
   | CmdTheme !ThemeOpts
   | CmdDoctor
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Parsed outcome of interpreting command-line arguments.
 data CliInvocation
@@ -130,7 +130,7 @@ data CliInvocation
   | InvokeHelp !(Maybe String)
   | InvokeVersion
   | InvokeFailure !Text
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Identifies whether an argument corresponds to a Cabal query or informational request.
 isCabalQueryArg :: String -> Maybe CabalQueryType

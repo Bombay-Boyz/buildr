@@ -125,7 +125,7 @@ import System.Directory (removeFile)
 data IpcTransportKind
   = TransportUnixSocket
   | TransportWindowsNamedPipe
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON IpcTransportKind
 instance Aeson.FromJSON IpcTransportKind
@@ -152,14 +152,14 @@ data WorkerExit
   | WorkerTransportFailed !T.Text
   | WorkerCallbackFailed !T.Text
   | WorkerCancelled
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Summary returned when stopping the IPC server (audit F-03 / F-04).
 data IpcStopReport = IpcStopReport
   { isrStats          :: !IpcStats
   , isrWorkerFailures :: ![WorkerExit]
   , isrForcedCancels  :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Default bounded drain timeout (2 seconds) waiting for active wrapper
 -- connections to reach EOF and finish callbacks on shutdown (audit F-03).
@@ -185,7 +185,7 @@ data IpcStats = IpcStats
   , isMalformed :: !Int   -- ^ frames that were not a valid event (incl. wrong protocol version)
   , isOversized :: !Int   -- ^ frames longer than 'maxIpcFrameBytes', discarded
   , isOutOfOrder :: !Int  -- ^ frames whose seq did not increase on their connection (replay / reorder)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Snapshot of the server's frame counters.
 ipcServerStats :: IpcServerHandle -> IO IpcStats
@@ -204,7 +204,7 @@ data IpcReader = IpcReader
   , irOversized  :: !Int
   , irLastSeq    :: !(Maybe Int64)  -- ^ last accepted seq on this connection
   , irOutOfOrder :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Ordering policy (audit R-11): sequence numbers are scoped to one
 -- connection. Each wrapper process holds one connection ('openIpcClient') and

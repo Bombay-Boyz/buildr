@@ -73,7 +73,7 @@ import Numeric (showHex)
 data LspPosition = LspPosition
   { lpLine      :: !Int  -- ^ Zero-based line number
   , lpCharacter :: !Int  -- ^ Zero-based character offset
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspPosition where
   toJSON p = Aeson.object
@@ -89,7 +89,7 @@ instance Aeson.FromJSON LspPosition where
 data LspRange = LspRange
   { lrStart :: !LspPosition
   , lrEnd   :: !LspPosition
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspRange where
   toJSON r = Aeson.object
@@ -156,7 +156,7 @@ data LspSeverity
   | LspSeverityWarning
   | LspSeverityInformation
   | LspSeverityHint
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspSeverity where
   toJSON = \case
@@ -179,7 +179,7 @@ instance Aeson.FromJSON LspSeverity where
 data LspDiagnosticCode
   = LspCodeInt !Int
   | LspCodeText !Text
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspDiagnosticCode where
   toJSON = \case
@@ -199,7 +199,7 @@ data LspDiagnostic = LspDiagnostic
   , ldSource   :: !Text
   , ldMessage  :: !Text
   , ldHints    :: ![Text]
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspDiagnostic where
   toJSON d = Aeson.object
@@ -225,7 +225,7 @@ instance Aeson.FromJSON LspDiagnostic where
 data LspPublishDiagnosticsParams = LspPublishDiagnosticsParams
   { lpUri         :: !Text
   , lpDiagnostics :: ![LspDiagnostic]
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspPublishDiagnosticsParams where
   toJSON p = Aeson.object
@@ -261,7 +261,7 @@ data LspWorkDoneProgress
   = LspProgressBegin !Text !Bool !(Maybe Int)
   | LspProgressReport !(Maybe Int) !(Maybe Text)
   | LspProgressEnd !(Maybe Text)
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON LspWorkDoneProgress where
   toJSON = \case
@@ -295,7 +295,7 @@ data EditorMessage
   = EditorPublishDiagnostics !LspPublishDiagnosticsParams
   | EditorProgress !Text !LspWorkDoneProgress
   | EditorBuildOutcome !BuildOutcome !Int64
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON EditorMessage where
   toJSON = \case
@@ -331,7 +331,7 @@ data EditorState = EditorState
   , esProgressToken    :: !Text
   , esDiagnosticsByUri :: !(Map Text [LspDiagnostic])
   , esPrevDirtyUris    :: !(Set.Set Text)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 initialEditorState :: EditorState
 initialEditorState = EditorState

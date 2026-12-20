@@ -60,7 +60,7 @@ import qualified Data.Text as T ( filter, pack, unlines )
 data TerminalDimensions = TerminalDimensions
   { tdRows :: !Int
   , tdCols :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Sensible fallback terminal geometry (24 rows x 80 columns).
 defaultDimensions :: TerminalDimensions
@@ -108,7 +108,7 @@ data TerminalCaps = TerminalCaps
   , tcColorEnabled   :: !Bool        -- ^ General ANSI escape sequence enablement
   , tcColorDepth     :: !ColorDepth  -- ^ Exact supported color depth tier (§17)
   , tcGlyphSet       :: !GlyphSet    -- ^ Character and font rendering capability (§11)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Minimalist baseline capabilities with no advanced sequences.
 defaultCaps :: TerminalCaps
@@ -225,7 +225,7 @@ data TaskbarState
   | TaskbarError
   | TaskbarIndeterminate
   | TaskbarPaused
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Generates an OSC 9;4 progress sequence to stream taskbar/window tab progress state.
 formatOsc9Progress :: TerminalCaps -> TaskbarState -> Int -> Text

@@ -94,7 +94,7 @@ data DashboardOptions = DashboardOptions
     -- ^ Per-module upper-median duration estimates in ms from history cache.
   , doUnitMeta       :: !(Map UnitId PlanUnit)
     -- ^ Optional plan metadata providing package version and component label.
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Empty default options when no history or external wall-time context is supplied.
 defaultDashboardOptions :: DashboardOptions
@@ -130,7 +130,7 @@ data PhaseShare = PhaseShare
   { psLabel   :: !Text
   , psMs      :: !Int64
   , psPercent :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Summary of an acyclic critical path (total record fields; no partial selectors).
 data CriticalPathInfo = CriticalPathInfo
@@ -139,7 +139,7 @@ data CriticalPathInfo = CriticalPathInfo
   , cpPartialGraph   :: !Bool
   , cpIncompleteTime :: !Bool
   , cpEstimatedNodes :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Result of deterministic Kahn critical-path computation over non-@SOURCE@ edges.
 data CriticalPathResult
@@ -147,7 +147,7 @@ data CriticalPathResult
   | CpCyclic
   | CpNoEdges !(Maybe ((UnitId, ModuleName), Int64))
   | CpEmpty
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Pure analytical projection derived solely from 'DashboardOptions', 'BuildModel', and 'BuildFinality'.
 data DashboardProjection = DashboardProjection
@@ -170,7 +170,7 @@ data DashboardProjection = DashboardProjection
   , dpOverallEtaMs    :: !(Maybe Int64)
   , dpBusySlots       :: !Int
   , dpTotalSlots      :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Round monotonic nanoseconds to the nearest 10 ms for display only.
 roundTo10ms :: Int64 -> Int64

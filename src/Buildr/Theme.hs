@@ -59,7 +59,7 @@ data ColorDepth
   | DepthPalette256   -- ^ 8-bit ANSI 256-colour palette via \ESC[38;5;Nm
   | DepthAnsi16       -- ^ Standard 4-bit 16 ANSI high-intensity colours
   | DepthMonochrome   -- ^ No colours (NO_COLOR or plain mode)
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON ColorDepth
 instance FromJSON ColorDepth
@@ -69,7 +69,7 @@ data RgbColor = RgbColor
   { rgbRed   :: !Int
   , rgbGreen :: !Int
   , rgbBlue  :: !Int
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON RgbColor
 instance FromJSON RgbColor
@@ -214,7 +214,7 @@ data SemanticRole
   | RoleChromeMutedStrong
   | RoleChromeAccent
   | RoleChromeBackground
-  deriving (Eq, Ord, Show, Generic)
+  deriving stock (Eq, Ord, Show, Generic)
 
 instance ToJSON SemanticRole
 instance FromJSON SemanticRole
@@ -227,7 +227,7 @@ data Theme = Theme
   , themeDescription :: !Text
   , themeBackground  :: !RgbColor
   , themePalette     :: !(Map SemanticRole RgbColor)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON Theme
 instance FromJSON Theme

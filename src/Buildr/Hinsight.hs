@@ -56,7 +56,7 @@ data HinsightGate
     -- ^ The 'hinsight' executable was not found on PATH.
   | GateFailed !Text
     -- ^ An IO or execution error occurred during gate verification.
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON HinsightGate
 instance FromJSON HinsightGate
@@ -81,7 +81,7 @@ data HoleFit = HoleFit
     -- ^ Suggested expression candidate.
   , hfType  :: !Text
     -- ^ Inferred type signature.
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON HoleFit
 instance FromJSON HoleFit
@@ -93,7 +93,7 @@ data DiagnosticExplanation = DiagnosticExplanation
   , deSummary  :: !Text
   , deHoleFits :: ![HoleFit]
   , deTypeDiff :: !(Maybe Text)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON DiagnosticExplanation
 instance FromJSON DiagnosticExplanation

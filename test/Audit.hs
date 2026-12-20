@@ -1022,7 +1022,7 @@ genEventStream = do
       payloads = [plan, PayloadSlotsChanged busy totalSlots] <> graphs <> map (\(_, x) -> x) [ (0 :: Int, b) | b <- body ]
   pure [ mkEvent i t SrcGhc ValueReported p | (i, t, p) <- zip3 [1 ..] ts payloads ]
 
-data NumTok = TokMs Int64 | TokSec Text | TokSize Text | TokPlain Integer deriving (Eq, Show)
+data NumTok = TokMs Int64 | TokSec Text | TokSize Text | TokPlain Integer deriving stock (Eq, Show)
 
 -- | Numbers in rendered text, classified by unit. Digits inside identifiers
 -- (Mod12, GHC-83865, u1, x1.0) are skipped: they come from the event text.
@@ -2580,7 +2580,7 @@ runDurabilityTests = do
 
 -- | M-01: Asynchronous exceptions must always propagate through trySync and ignoreSync.
 newtype TestAsyncEx = TestAsyncEx String
-  deriving (Show)
+  deriving stock (Show)
 
 instance Exception TestAsyncEx where
   toException = asyncExceptionToException

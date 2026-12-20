@@ -29,7 +29,7 @@ data Estimate
   | Estimate !Int64 !Int !Int !Int
     -- ^ work ms (median of covered modules, minus elapsed), remaining modules
     --   with history, remaining modules, concurrency slots
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | @usual unit module@ is the median duration from history, if any.
 estimateRemaining :: (UnitId -> ModuleName -> Maybe Int64) -> BuildModel -> Estimate

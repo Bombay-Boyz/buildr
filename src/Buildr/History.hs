@@ -75,7 +75,7 @@ data HistoryKey = HistoryKey
   , hkCabalVersion :: !Text
   , hkOptLevel     :: !Text
   , hkJobs         :: !(Maybe Int)
-  } deriving (Eq, Ord, Show, Generic)
+  } deriving stock (Eq, Ord, Show, Generic)
 
 instance ToJSON HistoryKey
 instance FromJSON HistoryKey
@@ -86,7 +86,7 @@ instance FromJSONKey HistoryKey
 data ModuleTimingHistory = ModuleTimingHistory
   { mthDurationsMs :: ![Int64]
   , mthAllocBytes  :: ![Int64]
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON ModuleTimingHistory
 instance FromJSON ModuleTimingHistory
@@ -94,7 +94,7 @@ instance FromJSON ModuleTimingHistory
 -- | The in-memory cache mapping history keys to their rolling timing measurements.
 newtype HistoryCache = HistoryCache
   { hcEntries :: Map HistoryKey ModuleTimingHistory
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON HistoryCache where
   toJSON (HistoryCache m) = object

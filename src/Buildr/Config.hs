@@ -55,7 +55,7 @@ data BuildConfig = BuildConfig
   , cfgKeepGoing    :: !(Maybe Bool)
   , cfgExplainHoles :: !(Maybe Bool)
   , cfgThemeName    :: !(Maybe String)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Monoidal composition representing left-biased precedence override:
 -- @a <> b@ yields @a@'s setting if present, otherwise falling back to @b@'s.
@@ -82,7 +82,7 @@ data ResolvedBuildConfig = ResolvedBuildConfig
   , resKeepGoing    :: !Bool
   , resExplainHoles :: !Bool
   , resThemeName    :: !(Maybe String)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Built-in fallback defaults per §18.
 defaultBuildConfig :: ResolvedBuildConfig

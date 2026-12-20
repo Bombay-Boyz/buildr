@@ -50,7 +50,7 @@ data GlyphSet
   = GlyphRichUnicode  -- ^ Full Unicode 15 with fractional 8th blocks and geometric markers
   | GlyphBasicUtf8    -- ^ Standard UTF-8 single-width blocks and common symbols
   | GlyphAscii7       -- ^ Strict 7-bit ASCII fallback for non-UTF8/legacy terminals
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON GlyphSet
 instance FromJSON GlyphSet
@@ -77,7 +77,7 @@ data ViewMode
   | ViewMosaic
   | ViewPlain
   | ViewLinear
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON ViewMode
 instance FromJSON ViewMode
@@ -122,7 +122,7 @@ data VisualState
   | VisFailed
   | VisBlocked
   | VisNotReached
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON VisualState
 instance FromJSON VisualState

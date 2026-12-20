@@ -46,7 +46,7 @@ data ReplayState = ReplayState
   , rsPaused   :: !Bool
   , rsSpeed    :: !Double        -- ^ trace seconds per wall second
   , rsClockNs  :: !Int64         -- ^ current trace time (ns from trace start)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 data ReplayCmd
   = CmdTogglePause
@@ -57,7 +57,7 @@ data ReplayCmd
   | CmdToStart
   | CmdToEnd
   | CmdQuit
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Starts at trace time 0 with nothing applied.
 newReplay :: Double -> Bool -> [Event] -> ReplayState

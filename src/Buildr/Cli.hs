@@ -245,7 +245,7 @@ data DoctorStatus
   = DocPass
   | DocWarning
   | DocBlocker
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Parse @(major, minor)@ from a numeric version string like @"3.16.1.0"@.
 parseMajorMinor :: String -> Maybe (Int, Int)

@@ -36,7 +36,7 @@ data PlanError
   -- ^ Raised when 'dist-newstyle/cache/plan.json' cannot be found on disk.
   | PlanJsonParseFailure !FilePath !Text
   -- ^ Raised when JSON decoding of plan.json fails at the given path with a parser message.
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Closed sum of Unix domain socket / named pipe transport failures.
 data IpcError
@@ -44,7 +44,7 @@ data IpcError
   -- ^ Raised when creating the IPC server socket fails at the given path.
   | IpcClientConnectionFailed !FilePath !Text
   -- ^ Raised when a wrapper process fails to connect to the parent socket.
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Closed sum of configuration, environment, and CLI validation errors.
 data ConfigError
@@ -60,7 +60,7 @@ data ConfigError
   -- ^ Raised when reading a configuration file fails due to an I/O error.
   | ConfigDuplicateTraceSink !FilePath !FilePath
   -- ^ Raised when @--record@ and @--json@ point to the same output sink.
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Closed sum of persistent cache/summary storage and advisory-lock errors.
 data PersistError
@@ -68,14 +68,14 @@ data PersistError
   -- ^ Raised when acquiring an advisory file lock exceeds the budget (microseconds).
   | PersistIoFailure !FilePath !Text
   -- ^ Raised when reading, writing, or locking a persistent file fails.
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | The canonical top-level error type partitioning failures by pipeline stage.
 data BuildrError
   = BuildrIpcError !IpcError
   | BuildrConfigError !ConfigError
   | BuildrPersistError !PersistError
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Renders a human-readable, descriptive explanation of any 'PlanError'.
 describePlanError :: PlanError -> Text

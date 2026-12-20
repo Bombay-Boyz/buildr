@@ -49,7 +49,7 @@ data RawInstallUnit = RawInstallUnit
   , rawUnitStyle     :: !(Maybe Text)
   , rawUnitDepends   :: ![Text]
   , rawUnitPkgDir    :: !(Maybe FilePath)   -- ^ @pkg-src.path@ for local packages
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance FromJSON RawInstallUnit where
   parseJSON = withObject "RawInstallUnit" $ \o -> RawInstallUnit
@@ -82,7 +82,7 @@ instance FromJSON RawInstallUnit where
 -- | Top-level schema wrapper for plan.json.
 newtype RawPlan = RawPlan
   { rawPlanUnits :: [RawInstallUnit]
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance FromJSON RawPlan where
   parseJSON = withObject "RawPlan" $ \o -> RawPlan
@@ -193,7 +193,7 @@ data RebuildCause
   = SourceChanged
   | DependencyChanged !Text
   | CauseUndetermined
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance FromJSON RebuildCause
 instance ToJSON RebuildCause
@@ -203,7 +203,7 @@ data RebuildDiff = RebuildDiff
   { rdModule     :: !Text
   , rdDependency :: !(Maybe Text)
   , rdChanges    :: ![Text]
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance FromJSON RebuildDiff
 instance ToJSON RebuildDiff

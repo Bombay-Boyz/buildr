@@ -93,7 +93,7 @@ data EventSource
   | SrcGraph
   | SrcHistory
   | SrcBuildr
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON EventSource where
   toJSON = \case
@@ -121,7 +121,7 @@ data ValueKind
   | ValueReported  -- ^ Directly stated by GHC, Cabal, or compiler flags.
   | ValueDerived   -- ^ Computed solely from reported and observed facts.
   | ValueEstimate  -- ^ Predicted from history cache; never shown as fact.
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON ValueKind where
   toJSON = \case
@@ -139,7 +139,7 @@ instance FromJSON ValueKind where
     other      -> fail ("Unknown value kind: " <> T.unpack other)
 
 -- | Whether a Cabal unit belongs to the local workspace or the immutable store.
-data UnitStyle = StyleLocal | StyleStore deriving (Eq, Show, Generic)
+data UnitStyle = StyleLocal | StyleStore deriving stock (Eq, Show, Generic)
 
 instance ToJSON UnitStyle where
   toJSON StyleLocal = "local"
@@ -179,7 +179,7 @@ data PlanUnit = PlanUnit
   , puStyle         :: !UnitStyle
   , puDependencies  :: ![UnitId]
   , puRebuildReason :: !(Maybe Text)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON PlanUnit
 instance FromJSON PlanUnit
@@ -189,7 +189,7 @@ data ModuleNode = ModuleNode
   { mnName       :: !ModuleName
   , mnSourcePath :: !FilePath
   , mnIsBoot     :: !Bool
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 -- | Wire names per docs/event-protocol-v1.md §3.3; the old generic names
 -- (@mnName@, …) are still accepted.
@@ -206,7 +206,7 @@ data GraphEdge = GraphEdge
   { geSource         :: !(Maybe ModuleName)
   , geTarget         :: !ModuleName
   , geIsSourceImport :: !Bool
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON GraphEdge where
   toJSON e = object [ "source" .= geSource e, "target" .= geTarget e, "isSourceImport" .= geIsSourceImport e ]
@@ -223,7 +223,7 @@ data SourceSpan = SourceSpan
   , spanStartCol  :: !Int
   , spanEndLine   :: !Int
   , spanEndCol    :: !Int
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON SourceSpan where
   toJSON sp = object [ "file" .= spanFile sp, "startLine" .= spanStartLine sp, "startCol" .= spanStartCol sp
@@ -251,7 +251,7 @@ spanLocation sp
   | otherwise = "(no source location)"
 
 -- | Severity classification for compiler diagnostics.
-data DiagnosticSeverity = SeverityError | SeverityWarning | SeverityInfo deriving (Eq, Show, Generic)
+data DiagnosticSeverity = SeverityError | SeverityWarning | SeverityInfo deriving stock (Eq, Show, Generic)
 
 instance ToJSON DiagnosticSeverity where
   toJSON = \case
@@ -274,7 +274,7 @@ data DiagnosticPayload = DiagnosticPayload
   , diagMessage  :: ![Text]
   , diagHints    :: ![Text]
   , diagFlag     :: !(Maybe Text)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON DiagnosticPayload where
   toJSON d = object [ "severity" .= diagSeverity d, "code" .= diagCode d, "span" .= diagSpan d
@@ -291,7 +291,7 @@ instance FromJSON DiagnosticPayload where
     <*> (o .:? "diagFlag" >>= maybe (o .:? "flag") (pure . Just))
 
 -- | Terminal outcome of a build run.
-data BuildOutcome = BuildSuccess | BuildFailed | BuildCancelled deriving (Eq, Show, Generic)
+data BuildOutcome = BuildSuccess | BuildFailed | BuildCancelled deriving stock (Eq, Show, Generic)
 
 instance ToJSON BuildOutcome where
   toJSON = \case
@@ -316,7 +316,7 @@ data BuildCounts = BuildCounts
   , countBlocked    :: !Int
   , countNotReached :: !Int
   , countSkipped    :: !Int
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON BuildCounts where
   toJSON bc = object
@@ -341,7 +341,7 @@ data GraphCoverage
   = GraphComplete
   | GraphPartial
   | GraphUnknown
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON GraphCoverage where
   toJSON = \case
@@ -375,7 +375,7 @@ data EventPayload
   | PayloadSlotsChanged !Int !Int
   | PayloadLinking !Text !Text
   | PayloadBuildDone !BuildOutcome !BuildCounts !Int64
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance ToJSON EventPayload where
   toJSON = \case
@@ -463,7 +463,7 @@ data Event = Event
   , eventSource    :: !EventSource
   , eventValKind   :: !ValueKind
   , eventPayload   :: !EventPayload
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON Event where
   toJSON ev =
@@ -558,7 +558,7 @@ data GhcStdoutLine
     --   interleavings under @-j@); never shown to the user
   | GhcOther
     -- ^ anything else; forwarded to the user unchanged
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Classifies a GHC stdout line. Total; unknown shapes are 'GhcOther'.
 --
@@ -679,7 +679,7 @@ parseCabalLifecycleLine rawLine =
 data RawGhcPoint = RawGhcPoint
   { rgpLine   :: !(Maybe Int)
   , rgpColumn :: !(Maybe Int)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance FromJSON RawGhcPoint where
   parseJSON = withObject "RawGhcPoint" $ \o ->
@@ -690,7 +690,7 @@ data RawGhcSpan = RawGhcSpan
   { rgsFile  :: !(Maybe FilePath)
   , rgsStart :: !(Maybe RawGhcPoint)
   , rgsEnd   :: !(Maybe RawGhcPoint)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance FromJSON RawGhcSpan where
   parseJSON = withObject "RawGhcSpan" $ \o ->
@@ -704,7 +704,7 @@ data RawGhcDiagnostic = RawGhcDiagnostic
   , rgdMessage  :: ![Text]
   , rgdHints    :: !(Maybe [Text])
   , rgdFlag     :: !(Maybe Text)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance FromJSON RawGhcDiagnostic where
   parseJSON = withObject "RawGhcDiagnostic" $ \o -> do
@@ -768,7 +768,7 @@ parseGhcDiagnosticJson txt =
 data StreamFinality
   = StreamComplete
   | StreamIncomplete !Text
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 data StreamValidationResult = StreamValidationResult
   { svrAcceptedEvents :: ![Event]   -- ^ accepted for model reduction (excludes trailing events after BuildDone)
@@ -777,7 +777,7 @@ data StreamValidationResult = StreamValidationResult
   , svrFinality       :: !StreamFinality
   , svrSkippedUnknown :: !Int       -- ^ unknown event kinds ignored for forward compatibility
   , svrMalformedCount :: !Int       -- ^ unparseable lines
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 knownEventKinds :: [Text]
 knownEventKinds =
@@ -867,7 +867,7 @@ validateEventStream = validateEventLines . map encodeEventLine
 data ErrorStyle
   = ErrorClassic
   | ErrorFriendly
-  deriving (Eq, Show, Generic)
+  deriving stock (Eq, Show, Generic)
 
 instance FromJSON ErrorStyle
 instance ToJSON ErrorStyle

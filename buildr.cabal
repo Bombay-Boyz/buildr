@@ -51,6 +51,7 @@ common warnings
       -Wincomplete-uni-patterns
       -Wincomplete-record-updates
       -Wmissing-export-lists
+      -Wmissing-deriving-strategies
       -Wmissing-home-modules
       -Wredundant-bang-patterns
       -Woperator-whitespace
@@ -67,6 +68,7 @@ common warnings
     default-language:   GHC2021
     default-extensions:
       CPP
+      DerivingStrategies
       StrictData
       BangPatterns
       LambdaCase

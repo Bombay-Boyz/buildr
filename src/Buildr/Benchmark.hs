@@ -94,7 +94,7 @@ data BenchmarkOutcome = BenchmarkOutcome
   , boMeasured  :: !Text
   , boPassed    :: !Bool
   , boDetails   :: !Text
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance Aeson.ToJSON BenchmarkOutcome
 instance Aeson.FromJSON BenchmarkOutcome

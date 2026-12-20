@@ -108,14 +108,14 @@ data FileFingerprint = FileFingerprint
   { ffSize    :: !Integer
   , ffModTime :: !UTCTime
   , ffDigest  :: !Word64
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Explicit snapshot outcome: transient read/race errors never collapse into
 -- an empty map that would corrupt the watch baseline (audit F-05).
 data SnapshotResult
   = SnapshotComplete !(Map.Map FilePath FileFingerprint)
   | SnapshotIncomplete !Text
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Pure 64-bit FNV-1a content digest (zero extra dependencies).
 fnv1a64 :: BS.ByteString -> Word64
@@ -192,7 +192,7 @@ data WatcherConfig = WatcherConfig
   { wcPollIntervalUs :: !Int
   , wcDebounceUs     :: !Int
   , wcMaxDebounceUs  :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 defaultWatcherConfig :: WatcherConfig
 defaultWatcherConfig = WatcherConfig
@@ -208,13 +208,13 @@ data WatcherState = WatcherState
   , wsLastChangeNs   :: !Word64
   , wsFirstPendingNs :: !(Maybe Word64)
   , wsLastError      :: !(Maybe Text)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Outcome of a single watch-mode build invocation.
 data WatchBuildResult
   = WatchBuildCompleted !ExitCode
   | WatchBuildCancelled
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Live handle to a background capture thread.
 newtype WatcherHandle = WatcherHandle

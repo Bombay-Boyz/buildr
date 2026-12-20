@@ -198,7 +198,7 @@ data GraphScanResult = GraphScanResult
   , gsrEdges           :: ![GraphEdge]
   , gsrUnreadable      :: ![FilePath]
   , gsrUnresolvedEdges :: !Int
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Recursively discovers Haskell source files (@.hs@, @.lhs@, @.hs-boot@),
 -- returning both discovered files and any unreadable directories.

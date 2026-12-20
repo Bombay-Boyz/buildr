@@ -80,7 +80,7 @@ data BuildSummary = BuildSummary
   , bsUpToDate     :: !Int                   -- ^ known modules GHC did not need to compile
   , bsWarnings     :: !(Set Text)            -- ^ fingerprints
   , bsErrors       :: !(Set Text)
-  } deriving (Eq, Show, Generic)
+  } deriving stock (Eq, Show, Generic)
 
 instance ToJSON BuildSummary
 instance FromJSON BuildSummary
@@ -119,12 +119,12 @@ data ModuleDelta = ModuleDelta
   { mdModule :: !Text
   , mdPrevMs :: !Int64
   , mdCurMs  :: !Int64
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 data Comparison
   = Incomparable ![Text]          -- ^ reasons, e.g. "GHC 9.10.1 -> 9.12.2"
   | Comparable !ComparisonDetail
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 data ComparisonDetail = ComparisonDetail
       { cmpPrevOutcome   :: !Text
@@ -138,7 +138,7 @@ data ComparisonDetail = ComparisonDetail
       , cmpNewErrors     :: ![Text]
       , cmpBiggestDeltas :: ![ModuleDelta]  -- ^ modules compiled in both, largest |change| first
       }
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | @compareBuilds previous current@.
 compareBuilds :: BuildSummary -> BuildSummary -> Comparison

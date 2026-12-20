@@ -90,7 +90,7 @@ data TuiState = TuiState
   , tsSelectedRow  :: !Int
   , tsDetached     :: !Bool
   , tsDimensions   :: !TerminalDimensions
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Default initial state for the interactive TUI.
 defaultTuiState :: TerminalDimensions -> ViewMode -> TuiState
@@ -110,7 +110,7 @@ data KeyEvent
   | KeyEnter
   | KeyChar !Char
   | KeyOther
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Pure state transition for interactive key events (§12.6).
 handleTuiKey :: KeyEvent -> TuiState -> TuiState

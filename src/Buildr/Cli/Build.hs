@@ -222,7 +222,7 @@ data OutputPlan = OutputPlan
   { opJsonStdout  :: !Bool
   , opHumanHandle :: !Handle
   , opLiveTui     :: !Bool
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Purely computes how JSONL events, human diagnostics/summaries, and the
 -- live TUI frame are routed for the given @--json@ sink, 'ViewMode', and
@@ -256,7 +256,7 @@ data BuildRunResult
   = BuildCompleted !ExitCode
   | BuildRunCancelled
   | BuildInfrastructureFailure !BuildrError
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Maps a 'BuildRunResult' to a process 'ExitCode' at the CLI boundary.
 runBuildResultToExitCode :: BuildRunResult -> ExitCode

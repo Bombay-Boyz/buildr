@@ -62,7 +62,7 @@ data ModuleStatus
   | ModFailed !Int               -- ^ Error count
   | ModBlocked !ModuleName       -- ^ Blocker module name
   | ModNotReached
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Detailed state for a Cabal package unit.
 data UnitStatus
@@ -71,21 +71,21 @@ data UnitStatus
   | UnitCompleted !Int
   | UnitFailed !Int !(Maybe FilePath)
   | UnitStopped
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Coverage level of reported GHC phase timings for a module.
 data PhaseCoverage
   = NoPhaseTiming
   | SomePhaseTiming
   | CompletePhaseTiming
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Provenance of a module's reported/derived duration.
 data DurationKind
   = DurationPhaseSum
   | DurationElapsed
   | DurationUnknown
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Structured timing provenance for a module (Dashboard Rev 1.2).
 data ModuleTiming = ModuleTiming
@@ -93,7 +93,7 @@ data ModuleTiming = ModuleTiming
   , mtDurationKind    :: !DurationKind
   , mtAllocationBytes :: !(Maybe Int64)
   , mtPhaseCoverage   :: !PhaseCoverage
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | State tracking record for an individual module.
 data ModuleInfo = ModuleInfo
@@ -107,7 +107,7 @@ data ModuleInfo = ModuleInfo
   , miTiming            :: !(Maybe ModuleTiming)
   , miHasReportedFinish :: !Bool
   , miPhases            :: !(Map Text (Int64, Int64))
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Smart constructor initializing optional Dashboard v1.2 metadata fields.
 mkModuleInfo :: ModuleName -> UnitId -> ModuleStatus -> Set ModuleName -> Bool -> Map Text (Int64, Int64) -> ModuleInfo
@@ -122,7 +122,7 @@ data UnitInfo = UnitInfo
   , uiStartedNs  :: !(Maybe Int64)
   , uiFinishedNs :: !(Maybe Int64)
   , uiModules    :: !(Map ModuleName ModuleInfo)
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Smart constructor initializing optional unit timestamps.
 mkUnitInfo :: UnitId -> PackageName -> UnitStatus -> Map ModuleName ModuleInfo -> UnitInfo
@@ -135,14 +135,14 @@ data BuildStartedMeta = BuildStartedMeta
   , bsmGhcVersion    :: !Text
   , bsmProfile       :: !Text
   , bsmUserFlags     :: ![Text]
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Diagnostic record preserving optional unit identity and monotonic arrival index.
 data DiagnosticRecord = DiagnosticRecord
   { drUnit         :: !(Maybe UnitId)
   , drPayload      :: !DiagnosticPayload
   , drArrivalIndex :: !Int64
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Rich build finality classification (Dashboard Rev 1.2).
 data BuildFinality
@@ -152,7 +152,7 @@ data BuildFinality
   | FinalCancelled
   | FinalInterrupted
   | FinalBuildrError
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Build lifecycle. A single sum type replaces the former independent
 -- @Bool@ + @Maybe BuildOutcome@ pair, so "completed without outcome" and
@@ -160,13 +160,13 @@ data BuildFinality
 data BuildLifecycle
   = BuildRunning
   | BuildFinished !BuildOutcome
-  deriving (Eq, Show)
+  deriving stock (Eq, Show)
 
 -- | Structured violation returned by 'checkModelInvariantsDetailed' (audit §9.2).
 data InvariantViolation = InvariantViolation
   { ivName   :: !Text
   , ivDetail :: !Text
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | The canonical pure build state model.
 data BuildModel = BuildModel
@@ -192,7 +192,7 @@ data BuildModel = BuildModel
   , bmStartedMeta       :: !(Maybe BuildStartedMeta)
   , bmGraphCoverage     :: !(Map UnitId GraphCoverage)
   , bmAnomalies         :: ![Text]
-  } deriving (Eq, Show)
+  } deriving stock (Eq, Show)
 
 -- | Final outcome, if the build has finished.
 bmOutcome :: BuildModel -> Maybe BuildOutcome
