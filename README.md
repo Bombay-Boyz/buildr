@@ -4,8 +4,6 @@
 
 `buildr` provides a modern compilation experience for Haskell projects using **GHC 9.10+** and **cabal-install**. It replaces traditional wall-of-text compiler output with interactive visual dependency frontiers, honest progress metrics, structured diagnostics, and high-fidelity terminal rendering.
 
-Governed strictly by the [Haskell Engineering Standard](haskell-engineering-standard.md) and implementing specifications defined in the [Vision Document](buildr-vision-v1.0.docx).
-
 ---
 
 ## Highlights
@@ -336,15 +334,12 @@ cabal test
 
 ## Specifications & Documentation
 
-* **[Vision Document](buildr-vision-v1.0.docx)**: Architectural foundation and requirements (§1–§25).
-* **[Haskell Engineering Standard](haskell-engineering-standard.md)**: Coding standards, totality rules, and design constitution.
-* **[Cabal Upstream Proposal RFC](docs/cabal-upstream-proposal.md)**: Official proposal for native machine-readable event streaming in `cabal-install`.
-* **[Remaining work](pending.md)**: the single list of open items, each with an owner (finished work is in [CHANGELOG.md](CHANGELOG.md)).
 * **[Event Protocol v1](docs/event-protocol-v1.md)**: canonical wire format; every example in it is a test.
 * **[Visual Grammar v1](docs/visual-grammar-v1.md)**: states, glyphs, bar geometry, live-frame rules.
+* **[Cabal Upstream Proposal RFC](docs/cabal-upstream-proposal.md)**: proposal for native machine-readable event streaming in `cabal-install`.
 * **[Comparison](docs/comparison.md)**: the same failing build through buildr, Rich and Cargo's format.
 * **[Terminal backend decision](docs/terminal-backend-decision.md)**: why the renderer is not Brick/Vty.
-* **[Architecture graph](ai/graph.md)** and **[AI agent rules](AI-README.md)**.
+* **[Changelog](CHANGELOG.md)**: release history and changes.
 
 ---
 

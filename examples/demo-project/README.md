@@ -2,7 +2,7 @@
 
 A multi-module Haskell demonstration project engineered to showcase the full feature set of **buildr**—the high-performance terminal compilation visualizer for Haskell.
 
-This demo illustrates the capabilities defined in the [Vision Document](../../ai/vision-document.md) (§1–§25) and verified in the [Pending Tasks Matrix](../../ai/pending.md).
+This demo illustrates buildr's core compilation-visualization features using a realistic multi-module package.
 
 ---
 

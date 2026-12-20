@@ -100,11 +100,9 @@ toolVersion :: String -> IO Text
 toolVersion tool = do
   r <- try (readProcessWithExitCode tool ["--numeric-version"] "")
   pure $ case r of
-    Right (ExitSuccess, out, _) | not (null (words out)) -> T.pack (head' (words out))
+    Right (ExitSuccess, out, _) | (w : _) <- words out -> T.pack w
     Right _ -> "unknown"
     Left (_ :: IOException) -> "unknown"
-  where head' (w:_) = w
-        head' []    = "unknown"
 
 -- | The optimisation level the user asked for, if any; last flag wins.
 optLevelFromArgs :: [String] -> Text

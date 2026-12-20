@@ -1,6 +1,6 @@
 # Non-Haskell Prototype Compiler Producer: buildr-clang
 
-This example demonstrates that the **buildr Event Protocol v1** is a language-agnostic specification, fulfilling the exit criteria of Phase 3 of the [Vision Document](../../ai/vision-document.md) (§23).
+This example demonstrates that the **buildr Event Protocol v1** is a language-agnostic specification that non-Haskell compilers can emit directly.
 
 ## How it works
 

@@ -1,10 +1,11 @@
-# Build and test on every push and pull request (audit: "no platform claim
-# without a platform-specific integration test").
-#
-# Linux and macOS are supported platforms: the job must pass.
-# Windows is NOT a supported platform yet (README "Platform support"); its job
-# only reports whether the code compiles and is allowed to fail.
 name: ci
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 on:
   push:
@@ -15,17 +16,14 @@ jobs:
     name: ${{ matrix.os }} / GHC ${{ matrix.ghc }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        ghc: ["9.10.1", "9.12.2"]   # 9.12 has never been run locally (pending C4)
-        experimental: [false]
+        ghc: ["9.10.1", "9.12.2"]
         include:
           - os: windows-latest
             ghc: "9.10.1"
-            experimental: true
     steps:
       - uses: actions/checkout@v4
 
@@ -36,20 +34,20 @@ jobs:
           cabal-version: "3.12.1.0"
 
       - name: Configure
-        run: cabal configure --enable-tests -fdev
+        run: cabal --project-file=cabal.project.ci configure --enable-tests
 
       - uses: actions/cache@v4
         with:
           path: ${{ steps.setup.outputs.cabal-store }}
-          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project') }}
+          key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project', 'cabal.project.ci') }}
           restore-keys: ${{ runner.os }}-ghc-${{ matrix.ghc }}-
 
-      - name: Build (all components, -Werror via -fdev)
-        run: cabal build all --enable-tests -fdev
+      - name: Build (all components, -Werror via cabal.project.ci)
+        run: cabal --project-file=cabal.project.ci build all --enable-tests
 
       - name: Test suite (properties, audit regressions, benchmarks)
         timeout-minutes: 3
-        run: cabal test --test-show-details=direct -fdev
+        run: cabal --project-file=cabal.project.ci test --test-show-details=direct
 
       - name: Type-check Windows branches against Win32 stubs
         if: runner.os == 'Linux'
@@ -61,7 +59,7 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          export PATH="$(dirname "$(cabal list-bin -fdev buildr)"):$(dirname "$(cabal list-bin -fdev buildr-ghc)"):$PATH"
+          export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
           work=$(mktemp -d)
           mkdir -p "$work/src"
           cat > "$work/demo.cabal" <<'CABAL'
@@ -96,3 +94,23 @@ jobs:
           done
           LANG=C LC_ALL=C buildr build --view plain > c-locale.txt 2>&1 || true
           ! grep -q "cannot encode" c-locale.txt
+
+  sdist-check:
+    name: cabal check & sdist test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.10.1"
+          cabal-version: "3.12.1.0"
+      - name: cabal check
+        run: cabal check
+      - name: Unpack sdist and run test suite (no -Werror)
+        run: |
+          cabal sdist
+          d=$(mktemp -d)
+          tar -xzf dist-newstyle/sdist/buildr-*.tar.gz -C "$d"
+          cd "$d"/buildr-*
+          cabal test --enable-tests --test-show-details=direct

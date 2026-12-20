@@ -29,6 +29,8 @@ module Buildr.Cli.Build
   , runWatch
   ) where
 
+import Buildr.Exception (ignoreSync, trySync)
+import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly), sanitize, sanitizeLine)
 import Buildr.Caps
     ( formatOsc9Progress,
       TaskbarState(TaskbarClear),
@@ -153,7 +155,7 @@ import Control.Concurrent.Async ( Async, async, cancel, wait )
 import Control.Concurrent.MVar
     ( MVar, modifyMVar, modifyMVar_, newMVar, readMVar )
 import Control.Exception
-    ( SomeException, IOException, bracket, handle, try, catch )
+    ( IOException, bracket, try, catch )
 import Control.Monad ( when, forM_, filterM, foldM, unless )
 import Data.IORef ( IORef, atomicModifyIORef', newIORef, readIORef, writeIORef )
 import Data.Int ( Int64 )
@@ -367,7 +369,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                     case res of
                       Right h -> stopIpcServerReport h >>= reportIpcOnce False
                       Left _  -> pure ()
-                    handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive sessDir)
+                    ignoreSync (removeDirectoryRecursive sessDir)
               createDirectoryIfMissing True wrapBinDir
 
               -- Locate buildr-ghc with canonical absolute path
@@ -608,7 +610,7 @@ ensureShim target dst = do
     if not dstExists
       then pure False
       else do
-        eCheck <- try $ do
+        eCheck <- trySync $ do
           szSrc <- getFileSize target
           szDst <- getFileSize dst
           mtSrc <- getModificationTime target
@@ -616,14 +618,14 @@ ensureShim target dst = do
           pure (szSrc == szDst && mtDst >= mtSrc)
         case eCheck of
           Right ok -> pure ok
-          Left (_ :: SomeException) -> pure False
+          Left _   -> pure False
   unless upToDate $ do
     n <- getMonotonicTimeNSec
     let tmp = dst <> ".tmp" <> show n
-    copyFile target tmp `onException` handle (\(_ :: SomeException) -> pure ()) (removeFile tmp)
-    renamePath tmp dst `onException` handle (\(_ :: SomeException) -> pure ()) (removeFile tmp)
+    copyFile target tmp `onException` ignoreSync (removeFile tmp)
+    renamePath tmp dst `onException` ignoreSync (removeFile tmp)
 #else
-  current <- try (getSymbolicLinkTarget dst) :: IO (Either SomeException FilePath)
+  current <- trySync (getSymbolicLinkTarget dst)
   case current of
     Right t | t == target -> pure ()
     _ -> do
@@ -681,7 +683,7 @@ forwardStderr toTerm console h = do
   eof <- hIsEOF h
   unless eof $ do
     line <- TIO.hGetLine h
-    consolePrintAbove console (toTerm line)
+    consolePrintAbove console (sanitizeLine SgrOnly (toTerm line))
     forwardStderr toTerm console h
 
 -- | History pruning for this build (pending E3): drop this project's and
@@ -804,7 +806,7 @@ attachFailedStoreLogs model = do
     exists <- doesFileExist path
     if exists
       then do
-        eTxt <- try (readUtf8File path) :: IO (Either SomeException Text)
+        eTxt <- trySync (readUtf8File path)
         case eTxt of
           Right txt ->
             let allLines = T.lines txt
@@ -910,7 +912,7 @@ onIpcEventWithConsole console glyphs hctx modelVar cacheVar record explainHoles 
         let block = T.unlines $
               ("  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
               : [ "    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f | f <- fits ]
-        consolePrintAbove console (asciiFor glyphs block)
+        consolePrintAbove console (sanitize SgrOnly (asciiFor glyphs block))
     _ -> pure ()
   record ev
 

@@ -67,6 +67,7 @@ import Buildr.Theme (ColorDepth (..), SemanticRole (..), Theme (..), renderColor
 import Buildr.Width (truncateToCols, visibleWidth)
 import Data.Int (Int64)
 import Data.List (partition, sortBy, sortOn)
+import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
@@ -340,19 +341,24 @@ computeDashboardCriticalPath opts model =
                         | otherwise = case (p1, p2) of
                             (h1 : _, h2 : _) -> h1 < h2
                             _                -> False
-                      step dp n =
-                        let mi = modMap Map.! n
-                            (w, isEst, isMiss) = nodeWeight n mi
-                            preds = Map.findWithDefault [] n predsMap
-                            (pc, pp, pest, pmiss) = pickBest [ dp Map.! p | p <- preds ]
-                        in Map.insert n (pc + w, n : pp, pest + if isEst then 1 else 0, pmiss || isMiss) dp
-                      dpFinal = foldl' step Map.empty topo
+                      step (dp, degraded) n =
+                        case Map.lookup n modMap of
+                          Nothing -> (dp, True)
+                          Just mi ->
+                            let (w, isEst, isMiss) = nodeWeight n mi
+                                preds = Map.findWithDefault [] n predsMap
+                                found = mapMaybe (`Map.lookup` dp) preds
+                                missed = length found /= length preds
+                                (pc, pp, pest, pmiss) = pickBest found
+                                estAdd = if isEst then 1 else 0
+                            in (Map.insert n (pc + w, n : pp, pest + estAdd, pmiss || isMiss) dp, degraded || missed)
+                      (dpFinal, dpDegraded) = foldl' step (Map.empty, False) topo
                       (dur, revPath, estN, miss) = pickBest (Map.elems dpFinal)
                   in CpPath CriticalPathInfo
                        { cpDurationMs     = dur
                        , cpNodes          = reverse revPath
-                       , cpPartialGraph   = not isGraphComplete
-                       , cpIncompleteTime = miss
+                       , cpPartialGraph   = not isGraphComplete || dpDegraded
+                       , cpIncompleteTime = miss || dpDegraded
                        , cpEstimatedNodes = estN
                        }
 
@@ -720,17 +726,13 @@ renderCriticalPathLine proj = case dpCriticalPath proj of
 
 -- | Package group duration: max(finish) - min(start) ONLY when all units have both timestamps.
 packageGroupDurationMs :: [UnitInfo] -> Maybe Int64
-packageGroupDurationMs units
-  | null units = Nothing
-  | otherwise =
-      let starts = mapMaybe uiStartedNs units
-          finishes = mapMaybe uiFinishedNs units
-      in if length starts == length units && length finishes == length units
-           then
-             let lo = minimum starts
-                 hi = maximum finishes
-             in if hi >= lo then Just (roundTo10ms (hi - lo)) else Nothing
-           else Nothing
+packageGroupDurationMs units = do
+  us       <- NE.nonEmpty units
+  starts   <- traverse uiStartedNs us
+  finishes <- traverse uiFinishedNs us
+  let lo = minimum starts
+      hi = maximum finishes
+  if hi >= lo then Just (roundTo10ms (hi - lo)) else Nothing
 
 unitDurationMs :: UnitInfo -> Maybe Int64
 unitDurationMs u = case (uiStartedNs u, uiFinishedNs u) of

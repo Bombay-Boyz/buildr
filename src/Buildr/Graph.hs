@@ -26,9 +26,9 @@ module Buildr.Graph
   , discoverUnitGraphReport
   ) where
 
+import Buildr.Exception (trySync)
 import Buildr.Utf8 (readUtf8File)
 import Buildr.Event (GraphEdge (..), ModuleName (..), ModuleNode (..))
-import Control.Exception (SomeException, try)
 import Data.List (isSuffixOf, sort)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
@@ -208,7 +208,7 @@ discoverSourceFilesReport dir = do
   if not exists
     then pure ([], [])
     else do
-      entriesRes <- try (listDirectory dir) :: IO (Either SomeException [FilePath])
+      entriesRes <- trySync (listDirectory dir)
       case entriesRes of
         Left _ -> pure ([], [dir])
         Right entries -> do
@@ -259,7 +259,7 @@ discoverUnitGraphReport sourceDir = do
     }
   where
     readNodeAndImports filePath = do
-      contentRes <- try (readUtf8File filePath) :: IO (Either SomeException Text)
+      contentRes <- trySync (readUtf8File filePath)
       case contentRes of
         Left _ -> pure (Left filePath)
         Right raw -> do

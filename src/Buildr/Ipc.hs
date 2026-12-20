@@ -57,11 +57,12 @@ module Buildr.Ipc
 
 import Buildr.Error (IpcError (..))
 import Buildr.Event (Event (..), currentProtocolVersion, decodeEventLine, encodeEventLine)
+import Buildr.Exception (ignoreSync, renderException, trySync)
 import Control.Concurrent.Async
   ( Async, AsyncCancelled (..), async, asyncWithUnmask, cancel, poll, waitCatch )
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception
-  ( SomeAsyncException, SomeException, bracket, catch, finally, fromException, handle, mask_, onException, throwIO, try )
+  ( bracket, catch, finally, fromException, mask_, onException )
 import Control.Monad (filterM, forM_, void, when)
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
@@ -77,11 +78,14 @@ import System.FilePath (takeFileName)
 #endif
 #if !defined(mingw32_HOST_OS)
 import Control.Monad (unless)
+import Data.Word (Word8)
+import Numeric (showHex)
 import System.Environment (lookupEnv)
+import System.IO (IOMode (ReadMode), withBinaryFile)
 #endif
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
 #if !defined(mingw32_HOST_OS)
-import System.Posix.Files (fileMode, fileOwner, getFileStatus, intersectFileModes, ownerModes, setFileMode)
+import System.Posix.Files (fileMode, fileOwner, getSymbolicLinkStatus, intersectFileModes, isDirectory, isSymbolicLink, ownerModes, setFileMode)
 import System.Posix.Process (getProcessID)
 import System.Posix.User (getRealUserID)
 #endif
@@ -93,7 +97,7 @@ import qualified Data.Text as T
 import GHC.Generics (Generic)
 #if defined(mingw32_HOST_OS)
 import Control.Concurrent (threadDelay, yield)
-import Control.Exception (bracketOnError)
+import Control.Exception (SomeException, bracketOnError, throwIO)
 import Data.Bits ((.|.))
 import Data.IORef (writeIORef)
 import Data.List (isInfixOf)
@@ -242,14 +246,17 @@ feedIpcBuffer st0 chunk = go st0 chunk []
                           _ -> go st' { irMalformed = irMalformed st' + 1 } rest acc
 
 -- | Creates a fresh per-session directory inside a per-user private runtime
--- directory and returns it. The parent is @$XDG_RUNTIME_DIR/buildr@ when set,
--- else @<tmp>/buildr-<uid>@; it is created with mode 0700 and rejected if it
--- is owned by another user or accessible to group/other. The session name
--- combines PID and a monotonic nanosecond clock, so concurrent sessions never
--- share a socket path.
+-- directory and returns it.
+--
+--   * POSIX: uses @lstat@ ('getSymbolicLinkStatus') so a pre-planted symlink
+--     is rejected; verifies ownership, directory type, and mode 0700; checks
+--     Unix @sun_path@ length (<= 100 bytes for macOS 104-byte limit incl. NUL)
+--     with a short @/tmp/b-<uid>@ fallback; generates unpredictable names from
+--     PID, monotonic clock, and random bytes (when @/dev/urandom@ is readable).
+--   * Windows: creates a fresh session directory under the temp directory.
 createPrivateSessionDir :: IO (Either IpcError FilePath)
 createPrivateSessionDir = do
-  res <- try $ do
+  res <- trySync $ do
 #if defined(mingw32_HOST_OS)
     base <- getTemporaryDirectory
     t <- getMonotonicTimeNSec
@@ -260,25 +267,64 @@ createPrivateSessionDir = do
     uid <- getRealUserID
     mXdg <- lookupEnv "XDG_RUNTIME_DIR"
     tmp <- getTemporaryDirectory
-    let parent = case mXdg of
+    let preferred = case mXdg of
           Just x | not (null x) -> x </> "buildr"
           _                     -> tmp </> ("buildr-" <> show uid)
-    createDirectoryIfMissing True parent
-    st <- getFileStatus parent
-    if fileOwner st /= uid
-      then pure (Left (IpcSocketCreationFailed parent "runtime directory is owned by another user"))
-      else do
-        unless (fileMode st `intersectFileModes` 0o077 == 0) (setFileMode parent ownerModes)
+        shortBase = "/tmp/b-" <> show uid
+    eBase <- ensurePrivateParent uid preferred
+    case eBase of
+      Left err -> pure (Left err)
+      Right parent0 -> do
         pid <- getProcessID
         t <- getMonotonicTimeNSec
-        let dir = parent </> ("s" <> show pid <> "-" <> show (t `mod` 1000000000000))
-        createDirectoryIfMissing False dir
-        setFileMode dir ownerModes
-        pure (Right dir)
+        nonce <- sessionNonce pid t
+        let candidate = parent0 </> ("s" <> nonce)
+        dir <-
+          if length (candidate </> "ipc.sock") <= 100
+            then pure candidate
+            else do
+              eShort <- ensurePrivateParent uid shortBase
+              case eShort of
+                Left _   -> pure candidate
+                Right sb -> pure (sb </> ("s" <> take 12 nonce))
+        let sockPath = dir </> "ipc.sock"
+        if length sockPath > 100
+          then pure (Left (IpcSocketCreationFailed sockPath ("Unix socket path exceeds 100 bytes (" <> T.pack (show (length sockPath)) <> ")")))
+          else do
+            createDirectoryIfMissing False dir
+            setFileMode dir ownerModes
+            stDir <- getSymbolicLinkStatus dir
+            if isSymbolicLink stDir || not (isDirectory stDir) || fileOwner stDir /= uid
+              then pure (Left (IpcSocketCreationFailed dir "session directory failed ownership/symlink verification"))
+              else do
+                unless (fileMode stDir `intersectFileModes` 0o077 == 0) (setFileMode dir ownerModes)
+                pure (Right dir)
 #endif
   case res of
-    Left (ex :: SomeException) -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (T.pack (show ex))))
+    Left ex -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (renderException ex)))
     Right v -> pure v
+#if !defined(mingw32_HOST_OS)
+  where
+    ensurePrivateParent uid parent = do
+      createDirectoryIfMissing True parent
+      st <- getSymbolicLinkStatus parent
+      if isSymbolicLink st
+        then pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
+        else if not (isDirectory st)
+          then pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
+          else if fileOwner st /= uid
+            then pure (Left (IpcSocketCreationFailed parent "runtime directory is owned by another user"))
+            else do
+              unless (fileMode st `intersectFileModes` 0o077 == 0) (setFileMode parent ownerModes)
+              pure (Right parent)
+    sessionNonce pid t = do
+      eRand <- trySync (withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 8))
+      let hexBytes :: [Word8] -> String
+          hexBytes = concatMap (\b -> let s = showHex b "" in if length s == 1 then '0' : s else s)
+      case eRand of
+        Right bs | BS.length bs >= 4 -> pure (hexBytes (BS.unpack bs))
+        _ -> pure (show pid <> "-" <> show (t `mod` 1000000000000))
+#endif
 
 -- ---------------------------------------------------------------------------
 -- Transport. Framing, ordering and stats above are shared; only "listen /
@@ -381,13 +427,13 @@ listenEndpoint name = do
                 Right nextH -> do
                   stNow <- readIORef stoppingRef
                   if stNow
-                    then handle (\(_ :: SomeException) -> pure ()) (closeHandle nextH)
+                    then ignoreSync (closeHandle nextH)
                     else atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
                 Left _ -> pure ()
             bracketOnError (pure h) closeHandle $ \handle_ -> do
               connected <- waitClient (0 :: Int) handle_
               if not connected
-                then handle (\(_ :: SomeException) -> pure ()) (closeHandle handle_) >> pure Nothing
+                then ignoreSync (closeHandle handle_) >> pure Nothing
                 else Just <$> wrapAccepted handle_
       drainOne _ = do
         mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
@@ -400,8 +446,8 @@ listenEndpoint name = do
                 eConn <- trySync (wrapAccepted h)
                 case eConn of
                   Right c -> pure (Just c)
-                  Left _  -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h) >> pure Nothing
-              _ -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h) >> pure Nothing
+                  Left _  -> ignoreSync (closeHandle h) >> pure Nothing
+              _ -> ignoreSync (closeHandle h) >> pure Nothing
       wakeL = writeIORef stoppingRef True
   pure (waitReady, acceptOne, drainOne, closePending pendingRef, wakeL)
   where
@@ -414,7 +460,7 @@ listenEndpoint name = do
     closePending ref = do
       mH <- atomicModifyIORef' ref (\p -> (Nothing, p))
       case mH of
-        Just h  -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h)
+        Just h  -> ignoreSync (closeHandle h)
         Nothing -> pure ()
 
 openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
@@ -427,7 +473,7 @@ openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConn name = retryBusy (100 :: Int)
   where
     retryBusy n = do
-      eConn <- try (openConnOnce name)
+      eConn <- trySync (openConnOnce name)
       case eConn of
         Right c -> pure c
         Left (ex :: SomeException)
@@ -437,10 +483,10 @@ openConn name = retryBusy (100 :: Int)
 #else
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe Conn), Int -> IO (Maybe Conn), IO (), IO ())
 listenEndpoint path = do
-  _ <- handle (\(_ :: SomeException) -> pure ()) (removeFile path)
+  ignoreSync (removeFile path)
   sock <- socket AF_UNIX Stream defaultProtocol
   bind sock (SockAddrUnix path)
-  _ <- handle (\(_ :: SomeException) -> pure ()) (setFileMode path (ownerModes `intersectFileModes` 0o600))
+  ignoreSync (setFileMode path (ownerModes `intersectFileModes` 0o600))
   listen sock 128
   let waitReady = withFdSocket sock $ \fd -> threadWaitRead (Fd fd)
       acceptOne = do
@@ -456,14 +502,14 @@ listenEndpoint path = do
               Left _  -> Nothing
           Nothing -> pure Nothing
       closeL = do
-        _ <- handle (\(_ :: SomeException) -> pure ()) (close sock)
-        handle (\(_ :: SomeException) -> pure ()) (removeFile path)
+        ignoreSync (close sock)
+        ignoreSync (removeFile path)
   pure (waitReady, Just <$> acceptOne, drainOne, closeL, pure ())
 
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConn path = do
   sock <- socket AF_UNIX Stream defaultProtocol
-  connect sock (SockAddrUnix path) `catch` \(e :: SomeException) -> close sock >> throwIO e
+  connect sock (SockAddrUnix path) `onException` close sock
   pure (sendAll sock, close sock)
 #endif
 
@@ -471,7 +517,7 @@ openConn path = do
 -- events to a callback.
 startIpcServer :: FilePath -> (Event -> IO ()) -> IO (Either IpcError IpcServerHandle)
 startIpcServer path onEvent = do
-  res <- try $ do
+  res <- trySync $ do
     (waitReady, acceptOne, drainOne, closeL, wakeL) <- listenEndpoint path
     stats <- newIORef (IpcStats 0 0 0 0)
     workers <- newMVar Map.empty
@@ -482,8 +528,8 @@ startIpcServer path onEvent = do
     thread <- async (acceptLoop waitReady acceptOne spawn)
     pure (IpcServerHandle wakeL closeL drainOne spawn thread workers failures stats stopRep)
   case res of
-    Left (ex :: SomeException) ->
-      pure (Left (IpcSocketCreationFailed path (T.pack (show ex))))
+    Left ex ->
+      pure (Left (IpcSocketCreationFailed path (renderException ex)))
     Right serverHandle ->
       pure (Right serverHandle)
 
@@ -505,7 +551,7 @@ spawnWorker workers nextId failures stats onEvent c = do
   wid <- atomicModifyIORef' nextId (\i -> (i + 1, i))
   w <- asyncWithUnmask (\unmask ->
          unmask (runWorker c) `finally` cleanupWorker wid c)
-       `onException` handle (\(_ :: SomeException) -> pure ()) (connClose c)
+       `onException` ignoreSync (connClose c)
   modifyMVar_ workers (pure . Map.insert wid w)
   where
     runWorker conn =
@@ -518,7 +564,7 @@ spawnWorker workers nextId failures stats onEvent c = do
         pure outcome
       ) `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
     cleanupWorker wid conn = do
-      handle (\(_ :: SomeException) -> pure ()) (connClose conn)
+      ignoreSync (connClose conn)
       modifyMVar_ workers (pure . Map.delete wid)
 
 acceptLoop :: IO () -> IO (Maybe Conn) -> (Conn -> IO ()) -> IO ()
@@ -533,22 +579,13 @@ acceptLoop waitReady acceptOne spawn = loop
           Just c  -> spawn c >> pure True
       when keepGoing loop
 
--- | Runs an IO action and catches only synchronous exceptions, re-throwing any
--- asynchronous exception (such as 'AsyncCancelled') immediately.
-trySync :: IO a -> IO (Either SomeException a)
-trySync action =
-  (Right <$> action) `catch` \(ex :: SomeException) ->
-    case fromException ex :: Maybe SomeAsyncException of
-      Just _  -> throwIO ex
-      Nothing -> pure (Left ex)
-
 -- | Reads bounded newline-delimited frames from one client connection,
 -- distinguishing normal EOF, transport read failures, and callback failures.
 readClientStream :: Conn -> IORef IpcStats -> IpcReader -> (Event -> IO ()) -> IO WorkerExit
 readClientStream c stats st onEvent = do
   eChunk <- trySync (connRecv c)
   case eChunk of
-    Left ex -> pure (WorkerTransportFailed (T.pack (show ex)))
+    Left ex -> pure (WorkerTransportFailed (renderException ex))
     Right chunk -> do
       -- EOF terminates a final unterminated frame, as if a newline had arrived.
       let (evs, st') = feedIpcBuffer st (if BS.null chunk then "\n" else chunk)
@@ -561,7 +598,7 @@ readClientStream c stats st onEvent = do
         onEvent ev
         atomicModifyIORef' stats (\s -> (s { isAccepted = isAccepted s + 1 }, ()))
       case eCb of
-        Left ex -> pure (WorkerCallbackFailed (T.pack (show ex)))
+        Left ex -> pure (WorkerCallbackFailed (renderException ex))
         Right () ->
           if BS.null chunk
             then pure WorkerNormalEof
@@ -587,7 +624,7 @@ stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case
             Nothing -> pure ()
             Just c  -> mask_ (ishSpawn h c) >> drainBacklog
     drainBacklog
-    handle (\(_ :: SomeException) -> pure ()) (ishClose h)
+    ignoreSync (ishClose h)
     ws <- Map.elems <$> readMVar (ishWorkers h)
     mDone <- timeout drainTimeoutUs (mapM waitCatch ws)
     (extraFailures, forced) <- case mDone of
@@ -606,7 +643,7 @@ stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case
     collectUnexpected (Right _ : rest) = collectUnexpected rest
     collectUnexpected (Left ex : rest) = case fromException ex of
       Just (_ :: AsyncCancelled) -> collectUnexpected rest
-      Nothing -> WorkerTransportFailed (T.pack (show ex)) : collectUnexpected rest
+      Nothing -> WorkerTransportFailed (renderException ex) : collectUnexpected rest
 
 -- | Stops the IPC server using 'defaultIpcDrainTimeoutUs' and returns the
 -- structured shutdown report.
@@ -621,10 +658,10 @@ stopIpcServer = void . stopIpcServerReport
 -- | Connects, transmits one encoded Event, and disconnects.
 sendIpcEvent :: FilePath -> Event -> IO (Either IpcError ())
 sendIpcEvent path ev = do
-  res <- try $ bracket (openConn path) snd $ \(send, _) -> send (encodeEventLine ev)
+  res <- trySync $ bracket (openConn path) snd $ \(send, _) -> send (encodeEventLine ev)
   case res of
-    Left (ex :: SomeException) ->
-      pure (Left (IpcClientConnectionFailed path (T.pack (show ex))))
+    Left ex ->
+      pure (Left (IpcClientConnectionFailed path (renderException ex)))
     Right () ->
       pure (Right ())
 
@@ -639,22 +676,22 @@ data IpcClient = IpcClient
 -- | Opens one connection for the lifetime of a wrapper process.
 openIpcClient :: FilePath -> IO (Either IpcError IpcClient)
 openIpcClient path = do
-  res <- try $ do
+  res <- trySync $ do
     (send, cl) <- openConn path
     ref <- newIORef 0
     pure (IpcClient send cl ref path)
   case res of
-    Left (ex :: SomeException) -> pure (Left (IpcClientConnectionFailed path (T.pack (show ex))))
+    Left ex -> pure (Left (IpcClientConnectionFailed path (renderException ex)))
     Right c -> pure (Right c)
 
 -- | Sends an event, overwriting its seq with this connection's next number.
 sendIpcClient :: IpcClient -> Event -> IO (Either IpcError ())
 sendIpcClient c ev = do
   n <- atomicModifyIORef' (icSeq c) (\k -> (k + 1, k + 1))
-  res <- try (icSend c (encodeEventLine ev { eventSeq = n }))
+  res <- trySync (icSend c (encodeEventLine ev { eventSeq = n }))
   case res of
-    Left (ex :: SomeException) -> pure (Left (IpcClientConnectionFailed (icPath c) (T.pack (show ex))))
+    Left ex -> pure (Left (IpcClientConnectionFailed (icPath c) (renderException ex)))
     Right () -> pure (Right ())
 
 closeIpcClient :: IpcClient -> IO ()
-closeIpcClient c = handle (\(_ :: SomeException) -> pure ()) (icClose c)
+closeIpcClient c = ignoreSync (icClose c)

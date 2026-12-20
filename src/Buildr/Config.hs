@@ -127,12 +127,11 @@ stripComment = go False False
 
 -- | Strips surrounding single or double quotes from a string value.
 unquote :: Text -> Text
-unquote t
-  | T.length t >= 2 && T.head t == '"' && T.last t == '"' =
-      T.drop 1 (T.dropEnd 1 t)
-  | T.length t >= 2 && T.head t == '\'' && T.last t == '\'' =
-      T.drop 1 (T.dropEnd 1 t)
-  | otherwise = t
+unquote t = case (T.uncons t, T.unsnoc t) of
+  (Just (q, inner), Just (_, q'))
+    | T.compareLength t 1 == GT && q == q' && (q == '"' || q == '\'') ->
+        T.dropEnd 1 inner
+  _ -> t
 
 -- | Normalizes key names by stripping quotes, lowering case, and converting underscores to dashes.
 normalizeKey :: Text -> Text
@@ -172,7 +171,7 @@ parseTomlLine rawKey rawVal =
 -- | Pure TOML parser converting configuration file text into 'BuildConfig'.
 -- Recognizes top-level keys as well as sections named @[build]@, @[buildr]@, or @[defaults]@.
 parseTomlConfig :: Text -> Either Text BuildConfig
-parseTomlConfig input = foldl parseLine (Right (emptyBuildConfig, True)) (T.lines input) >>= (Right . fst)
+parseTomlConfig input = foldl' parseLine (Right (emptyBuildConfig, True)) (T.lines input) >>= (Right . fst)
   where
     parseLine (Left err) _ = Left err
     parseLine (Right (acc, inActiveSection)) line =

@@ -32,6 +32,7 @@ module Buildr.Replay
 import Buildr.Event (Event (..))
 import Buildr.Model (BuildModel, applyEvent, foldEvents, initialModel)
 import Data.Int (Int64)
+import qualified Data.List.NonEmpty as NE
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -72,11 +73,11 @@ newReplay speed paused evs =
 
 dueTimes :: [Event] -> [Int64]
 dueTimes evs =
-  case filter (> 0) (map eventTimestamp evs) of
-    [] -> map (const 0) evs
-    ts -> let t0 = minimum ts
-              rel e = if eventTimestamp e <= 0 then 0 else eventTimestamp e - t0
-          in drop 1 (scanl (\acc e -> max acc (rel e)) 0 evs)
+  case NE.nonEmpty (filter (> 0) (map eventTimestamp evs)) of
+    Nothing -> map (const 0) evs
+    Just ts -> let t0 = minimum ts
+                   rel e = if eventTimestamp e <= 0 then 0 else eventTimestamp e - t0
+               in drop 1 (scanl (\acc e -> max acc (rel e)) 0 evs)
 
 clampSpeed :: Double -> Double
 clampSpeed s

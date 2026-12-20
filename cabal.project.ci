@@ -1,0 +1,4 @@
+import: cabal.project
+tests: True
+benchmarks: True
+flags: +dev

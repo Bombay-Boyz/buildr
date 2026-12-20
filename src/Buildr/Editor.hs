@@ -57,10 +57,11 @@ import qualified Data.Aeson as Aeson
 import Data.Aeson ((.:), (.:?), (.=))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
-import Data.Char (isAlphaNum, ord)
+import Data.Char (isAlphaNum, ord, toUpper)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
+import Data.Maybe (listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -140,11 +141,9 @@ pathToFileUri fp =
         let c = toEnum (fromIntegral b) :: Char
         in if b < 128 && (isAlphaNum c || c `elem` ("-_.~/" :: String))
              then T.singleton c
-             else let h = showHex b ""
+             else let h = map toUpper (showHex b "")
                   in T.pack ('%' : if length h == 1 then '0' : h else h)
-      prefix = if not (null norm) && head' norm == Just '/' then "file://" else "file:///"
-      head' (x:_) = Just x
-      head' []    = Nothing
+      prefix = if listToMaybe norm == Just '/' then "file://" else "file:///"
   in prefix <> mconcat (map encByte bytes)
 
 -- | Converts a 1-based buildr 'SourceSpan' into a 0-based LSP 'LspRange'.

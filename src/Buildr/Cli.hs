@@ -95,6 +95,7 @@ import Buildr.Config
       resolveEffectiveConfig )
 import Buildr.Dashboard ( dashboardOptionsFromEvents, renderDashboard )
 import Buildr.Error (ConfigError (..), describeConfigError)
+import Buildr.Exception (trySync)
 import Buildr.Event ( StreamFinality (..), StreamValidationResult (..), validateEventLines )
 import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
 import Buildr.History
@@ -130,7 +131,6 @@ import Buildr.Theme
       previewTheme,
       rasikaTheme )
 import Buildr.View ( ViewMode (ViewDashboard), renderViewWithDimsAndCaps )
-import Control.Exception ( SomeException, try )
 import Data.Char ( isDigit )
 import Data.List ( intercalate )
 import Data.Maybe ( fromMaybe )
@@ -292,12 +292,15 @@ updateThemeInToml newTheme content =
                   else trimmedTop <> [themeLine, ""] <> secPart
   in T.unlines updated
 
+roundTo1dp :: Double -> Double
+roundTo1dp x = fromIntegral (round (x * 10.0) :: Int) / 10.0
+
 -- | Environment diagnostic and compatibility validator per §7, §8.3, §15, §18, and §19.
 runDoctor :: IO ()
 runDoctor = do
   putStrLn "buildr doctor: running environment health check..."
-  resCabal <- try (readProcessWithExitCode "cabal" ["--numeric-version"] "") :: IO (Either SomeException (ExitCode, String, String))
-  resGhc <- try (readProcessWithExitCode "ghc" ["--numeric-version"] "") :: IO (Either SomeException (ExitCode, String, String))
+  resCabal <- trySync (readProcessWithExitCode "cabal" ["--numeric-version"] "")
+  resGhc <- trySync (readProcessWithExitCode "ghc" ["--numeric-version"] "")
   let cabalVer = case resCabal of
         Right (ExitSuccess, out, _) -> safeFirstLine out
         _                           -> "not found"
@@ -484,8 +487,8 @@ runStats maybeDir = do
       overruns = countHistoricalOverruns cache
   case (mMae, mMape) of
     (Just mae, Just mape) -> do
-      let maeVal = (fromIntegral (round (mae * 10.0) :: Int) / 10.0) :: Double
-          mapeVal = (fromIntegral (round (mape * 10.0) :: Int) / 10.0) :: Double
+      let maeVal = roundTo1dp mae
+          mapeVal = roundTo1dp mape
       putStrLn ("  Median Absolute Error (MAE):       " <> show maeVal <> " ms")
       putStrLn ("  Median Absolute Pct Error (MAPE):   " <> show mapeVal <> "%")
       let b6Status = if mapeVal < 20.0
@@ -536,7 +539,7 @@ runTheme = \case
             let results = checkThemeContrast t
             mapM_ (\(role, ratio, pass) ->
               let status = if pass then "PASS" else "FAIL"
-                  ratioVal = (fromIntegral (round (ratio * 10.0) :: Int) / 10.0) :: Double
+                  ratioVal = roundTo1dp ratio
                   ratioStr = show ratioVal <> ":1"
               in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
               ) results
@@ -546,7 +549,7 @@ runTheme = \case
           let results = checkThemeContrast t
           mapM_ (\(role, ratio, pass) ->
             let status = if pass then "PASS" else "FAIL"
-                ratioVal = (fromIntegral (round (ratio * 10.0) :: Int) / 10.0) :: Double
+                ratioVal = roundTo1dp ratio
                 ratioStr = show ratioVal <> ":1"
             in putStrLn ("  [" <> status <> "] " <> T.unpack role <> ": " <> ratioStr)
             ) results

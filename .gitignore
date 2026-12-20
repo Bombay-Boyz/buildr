@@ -9,9 +9,11 @@ dist-newstyle/
 *.swp
 *~
 cabal.project.local*
-# Project documentation - local drafts / internal AI docs
+# Project documentation - local drafts / internal AI docs (never committed)
 buildr-vision-v1.0.docx
 pending.md
 AI-README.md
 haskell-engineering-standard.md
-ai/*.md
+buildr - Forensic Audit Report*.md
+buildr-solutions-report.md
+ai/

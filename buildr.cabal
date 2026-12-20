@@ -7,8 +7,7 @@ description:
     for Haskell (GHC 9.10+ and cabal-install). It replaces traditional wall-of-text
     compiler output with live interactive dependency frontiers, 20-cell progress
     metrics, structured diagnostics, and high-fidelity terminal rendering.
-    Governed by the Haskell Engineering Standard and implementing the Event Protocol v1
-    and Visual Grammar v1 specifications.
+    Governed by the Event Protocol v1 and Visual Grammar v1 specifications.
 license:            MIT
 license-file:       LICENSE
 author:             bombay boyz
@@ -16,6 +15,20 @@ maintainer:         259497327+Bombay-Boyz@users.noreply.github.com
 copyright:          2026 bombay boyz
 category:           Development
 build-type:         Simple
+tested-with:
+    GHC == 9.10.1
+    GHC == 9.10.3
+    GHC == 9.12.2
+extra-source-files:
+    cabal.project.ci
+    fixtures/*.jsonl
+    fixtures/dashboard/*.jsonl
+    fixtures/dashboard/*.json
+    examples/demo/single/events/*.jsonl
+    examples/demo/multi/events/*.jsonl
+    examples/demo-project/events/*.jsonl
+    examples/clang-producer/buildr-clang
+    examples/clang-producer/main.c
 extra-doc-files:
     README.md
     CHANGELOG.md
@@ -38,6 +51,10 @@ common warnings
       -Wincomplete-uni-patterns
       -Wincomplete-record-updates
       -Wmissing-export-lists
+      -Wmissing-home-modules
+      -Wredundant-bang-patterns
+      -Woperator-whitespace
+      -Wunused-packages
       -Wunused-imports
       -Wunused-top-binds
       -Wunused-local-binds
@@ -75,6 +92,7 @@ library
         Buildr.Error
         Buildr.Estimate
         Buildr.Event
+        Buildr.Exception
         Buildr.Grammar
         Buildr.Graph
         Buildr.Hinsight
@@ -85,18 +103,20 @@ library
         Buildr.Replay
         Buildr.Signal
         Buildr.Terminal
+        Buildr.Terminal.Sanitize
         Buildr.Theme
         Buildr.Utf8
         Buildr.View
         Buildr.Width
     hs-source-dirs:   src
     build-depends:
-        base >=4.20 && <5,
+        base >=4.20 && <4.23,
         aeson >=2.0 && <2.4,
         async >=2.2 && <2.3,
         bytestring >=0.11 && <0.13,
         containers >=0.6 && <0.8,
         directory >=1.3 && <1.4,
+        filelock >=0.1.1 && <0.2,
         filepath >=1.4 && <1.6,
         network >=3.1 && <3.3,
         process >=1.6 && <1.7,
@@ -138,12 +158,8 @@ executable buildr-ghc
         async,
         containers,
         filepath,
-        network,
         process,
-        text,
-        time
-    if !os(windows)
-        build-depends: unix
+        text
 
 test-suite buildr-test
     import:           warnings
@@ -161,9 +177,7 @@ test-suite buildr-test
         directory,
         filepath,
         process,
-        terminal-size,
         QuickCheck >=2.14 && <2.20,
-        text,
-        time
+        text
     if !os(windows)
         build-depends: unix

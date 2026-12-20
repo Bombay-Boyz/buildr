@@ -26,9 +26,10 @@ module Buildr.Hinsight
   , requestExplanation
   ) where
 
-import Buildr.Utf8 (readUtf8File, writeFileAtomic)
+import Buildr.Exception (renderException, trySync)
+import Buildr.Utf8 (writeFileAtomic)
 import Buildr.Event (DiagnosticPayload (..), SourceSpan (..))
-import Control.Exception (SomeException, try)
+import Data.List (unsnoc)
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
@@ -109,9 +110,9 @@ checkHinsightGate projectGhc = do
   case mExe of
     Nothing -> pure GateMissing
     Just exePath -> do
-      result <- try (readProcessWithExitCode exePath ["--supported-ghc"] "") :: IO (Either SomeException (ExitCode, String, String))
+      result <- trySync (readProcessWithExitCode exePath ["--supported-ghc"] "")
       case result of
-        Left err -> pure (GateFailed (T.pack (show err)))
+        Left err -> pure (GateFailed (renderException err))
         Right (ExitSuccess, stdoutStr, _) ->
           let supported = safeHeadLine stdoutStr
               proj = T.strip projectGhc
@@ -202,7 +203,7 @@ requestExplanation gate diag = case gate of
                    , "--line", show (spanStartLine sp)
                    , "--col", show (spanStartCol sp)
                    ] <> codeArgs
-        res <- try (readProcessWithExitCode exe args "") :: IO (Either SomeException (ExitCode, String, String))
+        res <- trySync (readProcessWithExitCode exe args "")
         case res of
           Right (ExitSuccess, stdoutStr, _) ->
             let fits = parseHoleFits (diagMessage diag <> diagHints diag)
@@ -239,22 +240,23 @@ applyHoleFitToFileChecked mExpectedHash path sp fit = do
   if not exists
     then pure (Left ("Source file not found: " <> T.pack path))
     else do
-      rawRes <- try (BS.readFile path) :: IO (Either SomeException BS.ByteString)
+      rawRes <- trySync (BS.readFile path)
       case rawRes of
-        Left err -> pure (Left ("Failed to read file: " <> T.pack (show err)))
+        Left err -> pure (Left ("Failed to read file: " <> renderException err))
         Right rawBytes
           | Just expected <- mExpectedHash, fnv64 rawBytes /= expected ->
               pure (Left ("Source file changed since diagnostic snapshot: " <> T.pack path))
-          | otherwise -> do
-              contentRes <- try (readUtf8File path) :: IO (Either SomeException Text)
-              case contentRes of
-                Left err -> pure (Left ("Failed to decode file: " <> T.pack (show err)))
+          | otherwise ->
+              -- Strict UTF-8 decode from the already-read bytes: refuses to rewrite
+              -- non-UTF-8 source files with U+FFFD and avoids a double-read TOCTOU race.
+              case TE.decodeUtf8' rawBytes of
+                Left err -> pure (Left ("Refusing to edit non-UTF-8 file: " <> T.pack (show err)))
                 Right content -> case replaceHoleSpan sp (hfExpr fit) content of
                   Left err -> pure (Left err)
                   Right newContent -> do
-                    writeRes <- try (writeFileAtomic path (BSL.fromStrict (TE.encodeUtf8 newContent))) :: IO (Either SomeException ())
+                    writeRes <- trySync (writeFileAtomic path (BSL.fromStrict (TE.encodeUtf8 newContent)))
                     case writeRes of
-                      Left wErr -> pure (Left ("Failed to write file: " <> T.pack (show wErr)))
+                      Left wErr -> pure (Left ("Failed to write file: " <> renderException wErr))
                       Right ()  -> pure (Right ())
   where
     fnv64 = BS.foldl' (\ !h !b -> (h `xor` fromIntegral b) * 1099511628211) 14695981039346656037
@@ -269,9 +271,9 @@ applyHoleFitToFileChecked mExpectedHash path sp fit = do
           hadTrailingNl = sep `T.isSuffixOf` content || "\n" `T.isSuffixOf` content
           norm = T.replace "\r\n" "\n" content
           rawLines = T.splitOn "\n" norm
-          fileLines = if hadTrailingNl && not (null rawLines) && last rawLines == ""
-                        then init rawLines
-                        else rawLines
+          fileLines = case (hadTrailingNl, unsnoc rawLines) of
+                        (True, Just (initLs, "")) -> initLs
+                        _                         -> rawLines
           sLine = spanStartLine s - 1
           eLine = max sLine (spanEndLine s - 1)
           sCol  = max 0 (spanStartCol s - 1)

@@ -42,8 +42,9 @@ module Buildr.History
   , writeFileAtomic
   ) where
 
-import Buildr.Utf8 (withFileLock, writeFileAtomic)
-import Control.Exception (SomeException, try)
+import Buildr.Exception (renderException, trySync)
+import Buildr.Utf8 (LockResult (..), defaultLockBudgetUs, withFileLock, withFileLockTimeout, writeFileAtomic)
+import qualified Data.List.NonEmpty as NE
 import Data.Aeson (FromJSON (..), ToJSON (..), ToJSONKey, FromJSONKey, (.:), (.=), eitherDecodeStrict, encode, object, withObject)
 import qualified Data.ByteString as BS
 import Data.Int (Int64)
@@ -237,7 +238,7 @@ countHistoricalOverruns cache@(HistoryCache m) =
 getHeaviestModules :: HistoryCache -> [(HistoryKey, Int64)]
 getHeaviestModules (HistoryCache m) =
   let pairs = Map.toList m
-      withMaxAlloc = [ (k, maximum as) | (k, entry) <- pairs, let as = mthAllocBytes entry, not (null as) ]
+      withMaxAlloc = [ (k, maximum ne) | (k, entry) <- pairs, Just ne <- [NE.nonEmpty (mthAllocBytes entry)] ]
   in sortBy (comparing (Down . snd)) withMaxAlloc
 
 -- | Returns the default persistent history file path ($XDG_CACHE_HOME/buildr/history.json).
@@ -262,10 +263,10 @@ loadHistoryCacheReport path = do
   if not exists
     then pure (emptyHistoryCache, Nothing)
     else do
-      res <- try (BS.readFile path) :: IO (Either SomeException BS.ByteString)
+      res <- trySync (BS.readFile path)
       case res of
         Left ex ->
-          pure (emptyHistoryCache, Just ("failed to read history cache " <> T.pack path <> ": " <> T.pack (show ex) <> "; starting fresh"))
+          pure (emptyHistoryCache, Just ("failed to read history cache " <> T.pack path <> ": " <> renderException ex <> "; starting fresh"))
         Right content -> case eitherDecodeStrict content of
           Left err ->
             pure (emptyHistoryCache, Just ("corrupt history cache " <> T.pack path <> " (" <> T.pack err <> "); starting fresh"))
@@ -284,19 +285,21 @@ loadHistoryCache path = do
 -- | Persists the history cache atomically under a cross-process lock (audit F-21).
 saveHistoryCache :: FilePath -> HistoryCache -> IO (Either Text ())
 saveHistoryCache path cache = do
-  res <- try $ withFileLock path (writeFileAtomic path (encode cache))
+  res <- trySync $ withFileLockTimeout defaultLockBudgetUs path (writeFileAtomic path (encode cache))
   case res of
-    Left (ex :: SomeException) -> pure (Left (T.pack (show ex)))
-    Right () -> pure (Right ())
+    Left ex                -> pure (Left (renderException ex))
+    Right (LockTimeout lp) -> pure (Left ("timed out waiting for lock: " <> T.pack lp))
+    Right (Acquired ())    -> pure (Right ())
 
 -- | Atomically reads the latest history cache from disk, applies @transform@,
 -- and writes the result back under a cross-process lock so concurrent builds
 -- never clobber each other's timings (audit F-21).
 updateHistoryCache :: FilePath -> (HistoryCache -> HistoryCache) -> IO (Either Text ())
 updateHistoryCache path transform = do
-  res <- try $ withFileLock path $ do
+  res <- trySync $ withFileLockTimeout defaultLockBudgetUs path $ do
     existing <- loadHistoryCache path
     writeFileAtomic path (encode (transform existing))
   case res of
-    Left (ex :: SomeException) -> pure (Left (T.pack (show ex)))
-    Right () -> pure (Right ())
+    Left ex                -> pure (Left (renderException ex))
+    Right (LockTimeout lp) -> pure (Left ("timed out waiting for lock: " <> T.pack lp))
+    Right (Acquired ())    -> pure (Right ())

@@ -42,9 +42,9 @@ import Buildr.Event
   , SourceSpan (..)
   , UnitId (..)
   )
-import Buildr.Utf8 (withFileLock, writeFileAtomic)
+import Buildr.Exception (renderException, trySync)
+import Buildr.Utf8 (LockResult (..), defaultLockBudgetUs, withFileLockTimeout, writeFileAtomic)
 import Buildr.Model
-import Control.Exception (SomeException, try)
 import Data.Aeson (FromJSON, ToJSON, eitherDecodeStrict, encode)
 import qualified Data.ByteString as BS
 import Data.Int (Int64)
@@ -208,10 +208,10 @@ loadAll :: FilePath -> IO (Map FilePath BuildSummary)
 loadAll path = do
   exists <- doesFileExist path
   if not exists then pure Map.empty else do
-    r <- try (BS.readFile path) :: IO (Either SomeException BS.ByteString)
+    r <- trySync (BS.readFile path)
     case r of
       Left ex -> do
-        hPutStrLn stderr ("buildr: failed to read build summaries " <> path <> ": " <> show ex <> "; starting fresh")
+        hPutStrLn stderr ("buildr: failed to read build summaries " <> path <> ": " <> T.unpack (renderException ex) <> "; starting fresh")
         pure Map.empty
       Right bytes -> case eitherDecodeStrict bytes of
         Right m -> do
@@ -233,10 +233,12 @@ loadPreviousSummary path project = Map.lookup project <$> loadAll path
 -- concurrent builds never lose each other's summaries (audit F-21).
 savePreviousSummary :: FilePath -> BuildSummary -> IO ()
 savePreviousSummary path s = do
-  r <- try $ withFileLock path $ do
+  r <- trySync $ withFileLockTimeout defaultLockBudgetUs path $ do
     allS <- loadAll path
     writeFileAtomic path (encode (Map.insert (bsProject s) s allS))
   case r of
-    Left (ex :: SomeException) ->
-      hPutStrLn stderr ("buildr: failed to save build summary " <> path <> ": " <> show ex)
-    Right () -> pure ()
+    Left ex ->
+      hPutStrLn stderr ("buildr: failed to save build summary " <> path <> ": " <> T.unpack (renderException ex))
+    Right (LockTimeout lp) ->
+      hPutStrLn stderr ("buildr: timed out waiting for lock: " <> lp)
+    Right (Acquired ()) -> pure ()

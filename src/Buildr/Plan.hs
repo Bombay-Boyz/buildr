@@ -171,15 +171,16 @@ parseHsSourceDirs component cabal =
             in concatMap tokenizePaths (firstVal : contClean) <> collectField after
         | otherwise = collectField rest
       tokenizePaths txt = go (T.stripStart txt)
-      go s
-        | T.null s = []
-        | T.head s == ',' || T.head s == ' ' || T.head s == '\t' = go (T.drop 1 s)
-        | T.head s == '"' =
-            let (q, rem0) = T.breakOn "\"" (T.drop 1 s)
-            in T.unpack q : go (T.drop 1 rem0)
-        | otherwise =
-            let (w, rem0) = T.break (\c -> c == ',' || c == ' ' || c == '\t') s
-            in T.unpack w : go rem0
+      go s = case T.uncons s of
+        Nothing -> []
+        Just (c, rest)
+          | c == ',' || c == ' ' || c == '\t' -> go rest
+          | c == '"' ->
+              let (q, rem0) = T.breakOn "\"" rest
+              in T.unpack q : go (T.drop 1 rem0)
+          | otherwise ->
+              let (w, rem0) = T.break (\ch -> ch == ',' || ch == ' ' || ch == '\t') s
+              in T.unpack w : go rem0
   in case stanza of
        Nothing -> Nothing
        Just b  -> Just (case collectField b of

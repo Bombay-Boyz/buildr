@@ -43,6 +43,7 @@ import Buildr.Event
       UnitId )
 import Buildr.Grammar
     ( asciiFor, ViewMode(ViewDashboard, ViewGraph, ViewMosaic, ViewZen) )
+import Buildr.Terminal.Sanitize ( SafeText, SanitizePolicy(SgrOnly), sanitize, unSafeText )
 import Buildr.Hinsight
     ( applyHoleFitToFile,
       checkHinsightGate,
@@ -167,7 +168,7 @@ interactiveInputLoop console caps tuiVar modelVar = forever $ do
     Nothing -> pure ()
     Just key -> handleKey key
   where
-    say txt = consolePrintAbove console (asciiFor (tcGlyphSet caps) txt)
+    say txt = consolePrintAbove console (sanitize SgrOnly (asciiFor (tcGlyphSet caps) txt))
     visibleDiags s m =
       let ds = bmDiagnostics m
       in if tsShowWarnings s then ds else filter ((/= SeverityWarning) . diagSeverity) ds
@@ -278,10 +279,12 @@ eraseFrame n
   | n == 1    = "\r\ESC[J"
   | otherwise = "\r\ESC[" <> T.pack (show (n - 1)) <> "A\ESC[J"
 
--- | Erases the frame, prints @txt@ permanently, and leaves the frame to be
--- repainted below it on the next tick.
-consolePrintAbove :: LiveConsole -> Text -> IO ()
-consolePrintAbove (LiveConsole h v _) txt = modifyMVar_ v $ \n -> do
+-- | Erases the frame, prints sanitized @txt@ permanently, and leaves the frame
+-- to be repainted below it on the next tick. Accepts only 'SafeText' so raw
+-- compiler/build output cannot inject terminal escape sequences.
+consolePrintAbove :: LiveConsole -> SafeText -> IO ()
+consolePrintAbove (LiveConsole h v _) safe = modifyMVar_ v $ \n -> do
+  let txt = unSafeText safe
   TIO.hPutStr h (eraseFrame n <> txt <> (if "\n" `T.isSuffixOf` txt then "" else "\n"))
   hFlush h
   pure 0

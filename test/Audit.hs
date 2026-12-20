@@ -24,6 +24,7 @@ import Buildr.Signal
 import Buildr.Terminal
 import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, planIsFresh, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
+import Buildr.Terminal.Sanitize ( SanitizePolicy (SgrOnly), sanitize )
 import Buildr.Cli.Watch
   ( FileFingerprint (..)
   , SnapshotResult (..)
@@ -1194,7 +1195,7 @@ runJsonStdoutIsolationTests = do
       let lcLog = dir </> "live-console.log"
       h <- openFile lcLog WriteMode
       console <- newLiveConsole h
-      consolePrintAbove console "f01-human-line"
+      consolePrintAbove console (sanitize SgrOnly "f01-human-line")
       consoleClear console
       hClose h
       lcTxt <- TIO.readFile lcLog
@@ -1509,9 +1510,9 @@ runAtomicPersistenceTests = do
     (emptyC, mWarn) <- loadHistoryCacheReport corruptPath
     let okCorrupt = Map.null (hcEntries emptyC) && isJust mWarn
 
-    -- 5. No leftover temp files or lock directories
+    -- 5. No leftover temp files (advisory .lock files are intentionally kept on POSIX)
     entries <- listDirectory d
-    let okClean = not (any (\f -> ".tmp" `T.isInfixOf` T.pack f || ".lock" `T.isInfixOf` T.pack f) entries)
+    let okClean = not (any (\f -> ".tmp" `T.isInfixOf` T.pack f) entries)
 
     let ok = okHist && okSums && okCap && okCorrupt && okClean
     unless ok $

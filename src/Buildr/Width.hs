@@ -99,9 +99,9 @@ visibleWidth = go False 0 . T.unpack
   where
     go :: Bool -> Int -> String -> Int
     go _ !acc [] = acc
-    go _ !acc ('\ESC':'[':cs) = go False acc (dropAnsi cs)
-    go _ !acc ('\ESC':']':cs) = go False acc (dropOsc cs)
-    go afterZwj !acc (ch:cs)
+    go _ acc ('\ESC':'[':cs) = go False acc (dropAnsi cs)
+    go _ acc ('\ESC':']':cs) = go False acc (dropOsc cs)
+    go afterZwj acc (ch:cs)
       | ch == '\x200D' = go True acc cs
       | afterZwj       = go False acc cs
       | otherwise      = go False (acc + charCellWidth ch) cs

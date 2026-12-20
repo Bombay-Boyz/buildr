@@ -53,6 +53,7 @@ import Buildr.Event
   , formatDiagnostic
   , mkEvent
   )
+import Buildr.Exception (ignoreSync)
 import Buildr.Ipc (createPrivateSessionDir, sendIpcEvent, sessionEndpoint, startIpcServer, stopIpcServer)
 import Buildr.Model (applyEvent, initialModel)
 import Buildr.Terminal (defaultDimensions)
@@ -63,7 +64,7 @@ import Buildr.View
   , renderZenView
   )
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (bracket, evaluate, handle, SomeException)
+import Control.Exception (bracket, evaluate)
 import Control.Monad (forM)
 import System.Timeout (timeout)
 import qualified Data.Aeson as Aeson
@@ -192,7 +193,7 @@ benchmarkB2BuildOverhead = do
   dirE <- createPrivateSessionDir
   case dirE of
     Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC session dir failed: " <> T.pack (show err)))
-    Right sessDir -> bracket (pure sessDir) (\d -> handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive d)) $ \_ -> do
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
       let sockPath = sessionEndpoint sessDir
       recvVar <- newEmptyMVar :: IO (MVar ())
       startRes <- startIpcServer sockPath (\_ -> putMVar recvVar ())
@@ -307,7 +308,7 @@ benchmarkB4Transparency = do
     showBool True  = "YES"
     showBool False = "NO"
 
-    cleanup dir = handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive dir)
+    cleanup dir = ignoreSync (removeDirectoryRecursive dir)
 
 -- | B8: per-frame render cost at 1,000 modules.
 benchmarkB8RedrawCost :: IO BenchmarkOutcome

@@ -45,8 +45,9 @@ import Buildr.Model
 import Buildr.View (renderSummaryBlock)
 import qualified Data.Map.Strict as Map
 #if defined(mingw32_HOST_OS)
-import Control.Exception (IOException, SomeException, bracket, bracket_, catch, onException)
-import Control.Monad (when)
+import Buildr.Exception (ignoreSync, trySync)
+import Control.Exception (IOException, bracket, bracket_, catch, onException)
+import Control.Monad (void, when)
 import Data.Bits ((.|.))
 import Data.Word (Word32)
 import Foreign.C.Types (CInt (..))
@@ -157,7 +158,7 @@ forwardAbortSignals ph = do
 withKillOnCloseJob :: ProcessHandle -> IO a -> IO a
 #if defined(mingw32_HOST_OS)
 withKillOnCloseJob ph action = do
-  mPid <- getPid ph `catch` (\(_ :: SomeException) -> pure Nothing)
+  mPid <- either (const Nothing) id <$> trySync (getPid ph)
   case mPid of
     Nothing  -> action
     Just pid ->
@@ -202,9 +203,7 @@ withKillOnCloseJob ph action = do
             then pure job
             else closeSafe job >> pure nullPtr
     closeSafe h =
-      when (h /= nullPtr) $ do
-        _ <- c_CloseHandle h `catch` (\(_ :: SomeException) -> pure 0)
-        pure ()
+      when (h /= nullPtr) (ignoreSync (void (c_CloseHandle h)))
 
 foreign import ccall "windows.h CreateJobObjectW"
   c_CreateJobObjectW :: Ptr () -> Ptr () -> IO (Ptr ())
@@ -234,8 +233,8 @@ withProcessGroupSignals ph onAbort action = do
   -- job and invokes the abort callback before rethrowing.
   withKillOnCloseJob ph $
     action `onException`
-      ( terminateProcess ph `catch` (\(_ :: SomeException) -> pure ())
-          >> onAbort `catch` (\(_ :: SomeException) -> pure ()) )
+      ( ignoreSync (terminateProcess ph)
+          >> ignoreSync onAbort )
 #else
   mainTid <- myThreadId
   abortVar <- newMVar False
