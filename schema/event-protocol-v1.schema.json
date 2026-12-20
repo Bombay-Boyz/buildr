@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Bombay-Boyz/buildr/schema/event-protocol-v1.schema.json",
+  "title": "buildr Event Protocol v1",
+  "description": "Canonical JSONL envelope and payload schema for buildr Event Protocol v1 (see docs/event-protocol-v1.md).",
+  "type": "object",
+  "required": ["v", "seq", "t", "src", "valueKind", "kind"],
+  "properties": {
+    "v": { "type": "integer", "const": 1 },
+    "seq": { "type": "integer", "minimum": 0 },
+    "t": { "type": "integer", "minimum": 0 },
+    "src": {
+      "type": "string",
+      "enum": ["cabal", "ghc", "plan", "graph", "history", "buildr"]
+    },
+    "valueKind": {
+      "type": "string",
+      "enum": ["observed", "reported", "derived", "estimate"]
+    },
+    "kind": { "type": "string", "minLength": 1 }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "BuildStarted" } } },
+      "then": {
+        "required": ["buildrVersion", "cabalVersion", "ghcVersion", "profile", "userFlags"],
+        "properties": {
+          "buildrVersion": { "type": "string" },
+          "cabalVersion": { "type": "string" },
+          "ghcVersion": { "type": "string" },
+          "profile": { "type": "string" },
+          "userFlags": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "PlanReady" } } },
+      "then": {
+        "required": ["units"],
+        "properties": {
+          "units": { "type": "array", "items": { "$ref": "#/$defs/PlanUnit" } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "GraphKnown" } } },
+      "then": {
+        "required": ["unit", "modules", "edges"],
+        "properties": {
+          "unit": { "type": "string" },
+          "modules": { "type": "array", "items": { "$ref": "#/$defs/ModuleNode" } },
+          "edges": { "type": "array", "items": { "$ref": "#/$defs/GraphEdge" } },
+          "origin": { "type": "string" },
+          "coverage": { "type": "string", "enum": ["complete", "partial", "unknown"] },
+          "unreadableFiles": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "UnitStarted" } } },
+      "then": {
+        "required": ["unit"],
+        "properties": { "unit": { "type": "string" } }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "UnitCompleted" } } },
+      "then": {
+        "required": ["unit", "exitCode"],
+        "properties": {
+          "unit": { "type": "string" },
+          "exitCode": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "UnitFailed" } } },
+      "then": {
+        "required": ["unit", "exitCode"],
+        "properties": {
+          "unit": { "type": "string" },
+          "exitCode": { "type": "integer" },
+          "logPath": { "type": ["string", "null"] }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "UnitStopped" } } },
+      "then": {
+        "required": ["unit"],
+        "properties": { "unit": { "type": "string" } }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "ModuleStarted" } } },
+      "then": {
+        "required": ["unit", "module", "k", "n"],
+        "properties": {
+          "unit": { "type": "string" },
+          "module": { "type": "string" },
+          "k": { "type": "integer", "minimum": 0 },
+          "n": { "type": "integer", "minimum": 0 },
+          "sourcePath": { "type": ["string", "null"] },
+          "obj": { "type": ["string", "null"] },
+          "reason": { "type": ["string", "null"] }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "ModulePhase" } } },
+      "then": {
+        "required": ["unit", "module", "phase", "ms", "alloc"],
+        "properties": {
+          "unit": { "type": "string" },
+          "module": { "type": "string" },
+          "phase": { "type": "string" },
+          "ms": { "type": "integer", "minimum": 0 },
+          "alloc": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "ModuleFinished" } } },
+      "then": {
+        "required": ["unit", "module"],
+        "properties": {
+          "unit": { "type": "string" },
+          "module": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "SlotsChanged" } } },
+      "then": {
+        "required": ["busy", "total"],
+        "properties": {
+          "busy": { "type": "integer", "minimum": 0 },
+          "total": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "Diagnostic" } } },
+      "then": {
+        "required": ["diagnostic"],
+        "properties": {
+          "unit": { "type": ["string", "null"] },
+          "diagnostic": { "$ref": "#/$defs/DiagnosticPayload" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "BuildDone" } } },
+      "then": {
+        "required": ["outcome", "counts", "wallNs"],
+        "properties": {
+          "outcome": { "type": "string", "enum": ["BuildSuccess", "BuildFailed", "BuildCancelled", "success", "failed", "cancelled"] },
+          "counts": { "$ref": "#/$defs/BuildCounts" },
+          "wallNs": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "PlanUnit": {
+      "type": "object",
+      "properties": {
+        "puId": { "type": "string" },
+        "puPackage": { "type": "string" },
+        "puVersion": { "type": "string" },
+        "puComponent": { "type": "string" },
+        "puStyle": { "type": "string", "enum": ["local", "store"] },
+        "puDependencies": { "type": "array", "items": { "type": "string" } },
+        "puRebuildReason": { "type": ["string", "null"] }
+      }
+    },
+    "ModuleNode": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "mnName": { "type": "string" },
+        "sourcePath": { "type": "string" },
+        "mnSourcePath": { "type": "string" },
+        "isBoot": { "type": "boolean" },
+        "mnIsBoot": { "type": "boolean" }
+      }
+    },
+    "GraphEdge": {
+      "type": "object",
+      "properties": {
+        "source": { "type": ["string", "null"] },
+        "target": { "type": "string" },
+        "isSourceImport": { "type": "boolean" }
+      }
+    },
+    "SourceSpan": {
+      "type": "object",
+      "required": ["file", "startLine", "startCol", "endLine", "endCol"],
+      "properties": {
+        "file": { "type": "string" },
+        "startLine": { "type": "integer", "minimum": 0 },
+        "startCol": { "type": "integer", "minimum": 0 },
+        "endLine": { "type": "integer", "minimum": 0 },
+        "endCol": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "DiagnosticPayload": {
+      "type": "object",
+      "required": ["severity", "span", "message"],
+      "properties": {
+        "severity": { "type": "string", "enum": ["Error", "Warning", "Info"] },
+        "code": { "type": ["integer", "null"] },
+        "span": { "$ref": "#/$defs/SourceSpan" },
+        "message": { "type": "array", "items": { "type": "string" } },
+        "hints": { "type": "array", "items": { "type": "string" } },
+        "flag": { "type": ["string", "null"] }
+      }
+    },
+    "BuildCounts": {
+      "type": "object",
+      "properties": {
+        "bcDone": { "type": "integer", "minimum": 0 },
+        "bcFailed": { "type": "integer", "minimum": 0 },
+        "bcBlocked": { "type": "integer", "minimum": 0 },
+        "bcNotReached": { "type": "integer", "minimum": 0 },
+        "bcSkipped": { "type": "integer", "minimum": 0 },
+        "done": { "type": "integer", "minimum": 0 },
+        "failed": { "type": "integer", "minimum": 0 },
+        "blocked": { "type": "integer", "minimum": 0 },
+        "notReached": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

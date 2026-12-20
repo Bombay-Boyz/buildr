@@ -139,6 +139,8 @@ jobs:
         with:
           args: --config lychee.toml README.md CHANGELOG.md docs examples
           fail: true
+      - name: Validate Event Protocol v1 JSONL fixtures against schema
+        run: python3 scripts/validate-schema.py
 
   haddock:
     name: haddock docs & coverage

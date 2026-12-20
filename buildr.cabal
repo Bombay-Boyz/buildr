@@ -21,6 +21,7 @@ tested-with:
     GHC == 9.12.2
 extra-source-files:
     cabal.project.ci
+    schema/*.json
     fixtures/*.jsonl
     fixtures/dashboard/*.jsonl
     fixtures/dashboard/*.json
