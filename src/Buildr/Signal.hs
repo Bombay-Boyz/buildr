@@ -166,7 +166,7 @@ withKillOnCloseJob ph action = do
           then action
           else do
             _ <- bracket
-              (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 (fromIntegral pid))
+              (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 pid)
               closeSafe
               (\procH -> if procH == nullPtr
                            then pure False
