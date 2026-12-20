@@ -3,7 +3,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 -- |
 -- Module      : Buildr.Ipc
--- Description : IPC transport (Unix domain sockets) between buildr-ghc wrappers and buildr.
+-- Description : IPC transport (Unix domain sockets / Windows Named Pipes) between buildr-ghc wrappers and buildr.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -12,9 +12,10 @@
 -- IPC transport linking buildr-ghc compiler wrappers to the buildr parent process:
 --   * Asynchronous server accepting parallel compiler wrapper connections (§8.2).
 --   * Streaming newline-delimited JSON Lines event decoding.
---   * Unix domain sockets only. Windows Named Pipes are NOT implemented:
---     'detectIpcTransport' only classifies a path. On Windows the wrapper
---     cannot report per-module events (see README "Platform support").
+--   * POSIX: Unix domain sockets in a private per-session directory (mode 0700).
+--     Windows: local-only Named Pipes (@\\\\.\\pipe\\buildr-<session>@),
+--     compiled on CI with runtime test verification pending (see README
+--     "Platform support").
 --   * Bounded framing (audit R-11): frames over 'maxIpcFrameBytes' are
 --     discarded without buffering; malformed and version-mismatched frames
 --     are counted, not silently dropped ('ipcServerStats').
@@ -275,9 +276,9 @@ createPrivateSessionDir = do
 -- accept / read" and "connect / write" differ per platform:
 --
 --   * POSIX: Unix domain socket in the private session directory.
---   * Windows: Named Pipe @\\.\pipe\buildr-<session>@ (audit R-03). This
---     branch is compiled only on Windows and has NOT been compiled or run by
---     the maintainers' CI yet; see README "Platform support".
+--   * Windows: Named Pipe @\\.\pipe\buildr-<session>@ (audit R-03). Compiles
+--     on Windows CI; runtime test verification is pending (see README
+--     "Platform support").
 
 -- | One accepted connection: read up to n bytes (empty = end of stream), close.
 data Conn = Conn { connRecv :: IO BS.ByteString, connClose :: IO () }

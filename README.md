@@ -47,7 +47,7 @@ Governed strictly by the [Haskell Engineering Standard](haskell-engineering-stan
   * Intercepts `SIGINT`/`SIGTERM` and propagates signals to the Cabal/GHC process group.
   * Restores cursor, echo, and line buffering under all abrupt exit paths.
 * **Phase 3 Standards & Cross-Platform Support**:
-  * Windows: **not yet verified** — a Named Pipe transport exists but has never been compiled or run on Windows; see [Platform support](#platform-support).
+  * Windows: Named Pipe IPC, atomic `.exe` copy shim, kill-on-close Job Object, and VT processing startup are implemented; runtime test verification on Windows CI is still pending — see [Platform support](#platform-support).
   * Editor Protocol: LSP 3.17 diagnostic translation and `$/progress` notifications for editor plugins.
   * An RFC proposal for structured event streaming in `cabal-install` ([docs/cabal-upstream-proposal.md](docs/cabal-upstream-proposal.md)).
 
@@ -93,12 +93,12 @@ Delete `buildr.toml` from projects and `~/.config/buildr/` if you created them.
 |                      | Tested                             | Notes                                                                      |
 | -------------------- | ---------------------------------- | -------------------------------------------------------------------------- |
 | GHC 9.10.1 / 9.10.3 | **yes** (Linux aarch64, macOS arm64) | build, test suite (`-fdev`), real builds through buildr |
-| GHC 9.12             | no                                 | in the CI matrix; never run yet                                            |
+| GHC 9.12.2           | **yes** (CI Linux & macOS)         | built (`-Werror`) and tested on `ubuntu-latest` / `macos-latest` in CI (re-verification pending after latest Windows/B8 changes) |
 | GHC < 9.10           | not supported                      | needs `-fdiagnostics-as-json`                                              |
 | cabal-install 3.12.1 / 3.16.1.0 | **yes**                   | tested on Linux aarch64 (`3.12.1`) and macOS arm64 (`3.16.1.0`)            |
-| Linux                | **yes** (aarch64)                  | x86_64 only through CI                                                     |
-| macOS                | **yes** (local arm64)              | local build, `cabal test -fdev`, PTY `buildr build` pass; CI `macos-latest` not yet run |
-| Windows              | no                                 | Named Pipe code type-checks against Win32 stubs only; see Platform support |
+| Linux                | **yes** (aarch64)                  | x86_64 through CI                                                          |
+| macOS                | **yes** (arm64 local & CI)         | local build, `cabal test -fdev`, PTY `buildr build`, and CI `macos-latest` pass |
+| Windows              | partial (builds in CI)             | Named Pipe IPC, `.exe` copy shim, kill-on-close Job Object, and VT init implemented; runtime CI pass pending |
 | Terminals            | xterm-compatible emulator (`pyte`) | iTerm2, Terminal.app, Ghostty, tmux untested                               |
 
 ## Invocations
@@ -129,7 +129,10 @@ All Cabal passthrough arguments (e.g. `-j8`, `--enable-tests`, `--flags=static`)
 
 ### 1. Replay Individual Views
 ```bash
-# Graph Frontier View (Default View)
+# Dashboard View (Default View)
+cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=dashboard
+
+# Graph Frontier View
 cabal run exe:buildr -- replay examples/demo/multi/events/multi-clean.jsonl --view=graph
 
 # Zen View (Single-line for narrow terminal splits or watch loops)
@@ -157,7 +160,7 @@ Run [`./examples/demo/run-demo.sh`](examples/demo/run-demo.sh) to target specifi
 # Failure cascade demonstration with blocked dependency paths
 ./examples/demo/run-demo.sh --failure
 
-# Visual tour across all 5 canonical views
+# Visual tour across all 6 canonical views
 ./examples/demo/run-demo.sh --tour
 
 # Automatic Colour & Font Fallback Showcase (TrueColor, 256-Color, 16-Color, ASCII)
@@ -199,11 +202,11 @@ Create a `buildr.toml` in your project root or in `~/.config/buildr/config.toml`
 
 ```toml
 [build]
-view = "graph"            # graph | zen | mosaic | plain | linear
+view = "dashboard"        # dashboard | graph | zen | mosaic | plain | linear (alias: compact -> zen)
 errors = "friendly"       # friendly | classic
 keep-going = true
 explain-holes = true
-theme = "rasika"          # rasika | monochrome | nord | solarized
+theme = "rasika"          # rasika | plain
 ```
 
 ---
@@ -212,11 +215,11 @@ theme = "rasika"          # rasika | monochrome | nord | solarized
 
 | Capability | Linux / macOS | Windows |
 |---|---|---|
-| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | Named Pipe `\\.\pipe\buildr-<session>` (local clients only). **Written but never compiled or run on Windows**: it type-checks against Win32 stubs (`scripts/typecheck-windows.sh`). The ghc shim is installed as a symlink, which Windows only allows with Developer Mode or admin rights. |
-| Cancelling the build tree | Signal forwarded to the Cabal process group | Child spawned in a Win32 Job Object (`use_process_jobs`); `terminateProcess` ends the job. Kill-on-close is not configured. **No Windows CI yet.** |
-| Terminal output | VT sequences | VT sequences after `enableVirtualTerminalProcessing` |
+| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | Named Pipe `\\.\pipe\buildr-<session>` (local clients only; pre-created instance, handle cleanup on error, flushed client writes). The `ghc.exe` / `ghc-pkg.exe` shims are installed by atomic copy (skipping when size and mtime match), avoiding Developer Mode / admin symlink requirements. **Compiles in CI; runtime test pass pending.** |
+| Cancelling the build tree | Signal forwarded to the Cabal process group | Child spawned in a Win32 Job Object (`use_process_jobs = True`) plus `withKillOnCloseJob` attaching `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` via Win32 FFI; `terminateProcess` ends the job. **Runtime test pass pending.** |
+| Terminal output | VT sequences | VT sequences after `enableVirtualTerminalProcessing` (`GetStdHandle`/`GetConsoleMode`/`SetConsoleMode` with `ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004`, called on startup in `buildr` and `cabal-buildr`). **Runtime test pass pending.** |
 
-Nothing in this table is claimed beyond what the code does; Windows rows will change only with a Windows CI job that exercises them.
+Nothing in this table is claimed beyond what the code does; Windows runtime verification stays pending until the Windows CI test job passes.
 
 ## Unicode width
 
@@ -231,7 +234,7 @@ The test suite runs these on every `cabal test`. Figures below are one run on th
 | **B1** Diagnostic pipeline latency | `applyEvent` + `formatDiagnostic` + `renderZenView`, fully forced, in-process. Excludes GHC, IPC and the terminal. | p95 < 50 ms | p95 ≈ 0.01 ms |
 | **B2** IPC event cost | One wrapper→server round trip per event over a real Unix socket (connect, send, decode, callback), 1,000 events | mean < 1 ms | mean ≈ 0.06 ms |
 | **B4** Transparency | Real `ghc` invocations with and without buildr's flags | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
-| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × the 15 fps cap) | derived < 3 % | Linux 2026-11-30: 0.49 ms; macOS 2026-12-17: 0.922 ms/frame (≈ 1.38 % derived at 15 fps) |
+| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × the 15 fps cap) | derived < 3 % | Linux 2026-11-30: 0.49 ms; macOS arm64 2026-12-20 (GHC 9.10.3): `graph` 0.128 ms, worst view `mosaic` 0.349 ms (≈ 0.52 % derived at 15 fps) |
 
 ### Build overhead (real cabal builds, `scripts/bench-overhead.sh`)
 
@@ -299,8 +302,8 @@ cabal test
                    ▼                     ▼                     ▼
          ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
          │  Buildr.Config   │  │  Buildr.Signal   │  │   Buildr.Ipc     │
-         │  (TOML decoder & │  │  (POSIX signals, │  │   (Unix sockets, │
-         │   precedence)    │  │   restoration)   │  │   bounded frames)│
+         │  (TOML decoder & │  │ (POSIX signals / │  │ (Unix sockets /  │
+         │   precedence)    │  │  Win Job Objects)│  │  Named Pipes)    │
          └──────────────────┘  └──────────────────┘  └────────▲─────────┘
                                                               │
                                        ┌──────────────────────┴───────┐
@@ -321,10 +324,12 @@ cabal test
                    ┌─────────────────────┼─────────────────────┐
                    ▼                     ▼                     ▼
          ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
-         │   Buildr.View    │  │  Buildr.Editor   │  │ Buildr.Benchmark │
-         │ (Graph/Zen/Mosaic│  │(LSP 3.17 events &│  │(B1, B2, B4, B8   │
-         │  Plain/Linear)   │  │  diagnostics)    │  │ automated suite) │
-         └──────────────────┘  └──────────────────┘  └──────────────────┘
+         │ Buildr.Dashboard │  │  Buildr.Editor   │  │ Buildr.Benchmark │
+         │  & Buildr.View   │  │(LSP 3.17 events &│  │(B1, B2, B4, B8   │
+         │(Dashboard/Graph/ │  │  diagnostics)    │  │ automated suite) │
+         │Zen/Mosaic/Plain/ │  └──────────────────┘  └──────────────────┘
+         │     Linear)      │
+         └──────────────────┘
 ```
 
 ---

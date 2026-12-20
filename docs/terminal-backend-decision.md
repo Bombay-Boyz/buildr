@@ -18,15 +18,15 @@ Vty (and therefore Brick) owns the whole terminal: it switches to the alternate 
 | Frame correctness | 10,000-frame VT-emulator test: exact content, no scroll growth | Mature, diff-based | Would need the same tests |
 | Resize | `scripts/test-resize.py`: 0 oversize frames, 0 remnants | Native | Would need the same tests |
 | Unicode cells | 17-case corpus + 500 random truncation cases (`charCellWidth`) | Own width tables | Would reuse `charCellWidth` |
-| Event → screen latency | p95 44–51 ms (`scripts/bench-latency.py`), 20 fps cap | Not measured (not prototyped) | Same cap would apply |
-| Bytes per frame | ~0.7 KB at 120 columns (≈14 KB/s at 20 fps) | Smaller (cell diff) | Smaller (cell diff) |
+| Event → screen latency | p95 44–51 ms (`scripts/bench-latency.py`), 15 fps cap (lowered from 20 fps) | Not measured (not prototyped) | Same cap would apply |
+| Bytes per frame | ~0.7 KB at 120 columns (≈10.5 KB/s at 15 fps) | Smaller (cell diff) | Smaller (cell diff) |
 | Extra dependencies | **0** | **18 packages** (measured with `cabal build --dry-run`: brick, vty, vty-unix, vty-crossplatform, megaparsec, microlens, microlens-th, microlens-mtl, text-zipper, config-ini, …) | 0 |
-| Windows console | VT sequences after `enableVirtualTerminalProcessing` | vty-windows backend | VT sequences |
+| Windows console | VT sequences after `enableVirtualTerminalProcessing` (implemented, pending Windows CI runtime pass) | vty-windows backend | VT sequences |
 | Code to maintain | ~150 lines (`paintFrame`, `LiveConsole`, render loop) | Library | Several hundred lines more |
 
 ## Why not the diff renderer
 
-The full-frame repaint is wrapped in synchronized output (DEC 2026), so terminals that support it show no tearing, and at ~0.7 KB per frame the bandwidth saved by diffing (~14 KB/s at most) does not matter for a build view. A diff renderer adds code and a second screen model to keep in sync, for no measured user-visible gain.
+The full-frame repaint is wrapped in synchronized output (DEC 2026), so terminals that support it show no tearing, and at ~0.7 KB per frame the bandwidth saved by diffing (~10.5 KB/s at most) does not matter for a build view. A diff renderer adds code and a second screen model to keep in sync, for no measured user-visible gain.
 
 ## When to revisit
 

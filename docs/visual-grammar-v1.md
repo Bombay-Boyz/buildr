@@ -22,8 +22,8 @@ Visual states adapt dynamically across three glyph tiers based on the terminal's
 |---|:---:|:---:|:---:|---|
 | **Done** | `●` | `✔` | `[O]` | Reported compilation time and heap allocation. |
 | **Compiling** | `◐` | `o` | `[>]` | Elapsed observed time against statistical estimate. |
-| **Overrun** | `◐` | `!` | `[!]` | Exceeded statistical median duration (`+Xs vs usual`). |
-| **No History** | `○` | `·` | `[ ]` | Compiling module with no prior recorded history. |
+| **Overrun** | `▲` | `!` | `[!]` | Exceeded statistical median duration (`+Xs vs usual`). |
+| **No History** | `◎` | `?` | `[?]` | Compiling module with no prior recorded history. |
 | **Waiting** | `○` | `·` | `[ ]` | Pending module awaiting upstream dependencies. |
 | **Skipped** | `◇` | `-` | `[-]` | Cached or unchanged module (`interface unchanged`). |
 | **Folded Group**| `▸` | `>` | ` > ` | Collapsed subtree showing done/compiling counts. |

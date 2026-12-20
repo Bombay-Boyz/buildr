@@ -12,7 +12,7 @@ This demo illustrates the capabilities defined in the [Vision Document](../../..
    - Layered architecture with 6 library modules and 1 executable:
      `Demo.Types` & `Demo.Config` ➔ `Demo.Parser` & `Demo.Analytics` ➔ `Demo.Engine` & `Demo.Holes` ➔ `Main`.
 2. **Project-Level Configuration (§18)**:
-   - Configured via [`buildr.toml`](../../demo-project/buildr.toml) demonstrating theme (`rasika`), default view (`graph`), error style (`tadka`), and `keep-going = true`.
+   - Configured via [`buildr.toml`](../../demo-project/buildr.toml) demonstrating theme (`rasika`), view (`graph`), error style (`tadka`), and `keep-going = true`.
 3. **All 5 Pure View Renderers (§12, Visual Grammar v1)**:
    - **Graph Frontier View (§12.1)**: Active and pending compilation waves, slim progress bars (6–16 cells by terminal width), and monotonic timing.
    - **Zen View (§12.2)**: Single-line ultra-compact mode for narrow terminals (< 10 rows) and watch loops.
