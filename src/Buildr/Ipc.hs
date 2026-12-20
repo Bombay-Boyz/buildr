@@ -335,7 +335,8 @@ listenEndpoint name = do
   stoppingRef <- newIORef False
   firstH <- newInstance
   pendingRef <- newIORef (Just firstH)
-  let acceptOne = do
+  let waitReady = pure ()
+      acceptOne = do
         stopping0 <- readIORef stoppingRef
         if stopping0
           then pure Nothing
@@ -368,9 +369,14 @@ listenEndpoint name = do
                       pure (Just (Conn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl)))
       wakeL = do
         writeIORef stoppingRef True
-        void $ timeout 500_000 $
-          handle (\(_ :: SomeException) -> pure ()) (openConnOnce name >>= snd)
-  pure (pure (), acceptOne, const (pure Nothing), closePending pendingRef, wakeL)
+        let wakePipe (0 :: Int) = pure ()
+            wakePipe k = do
+              void $ timeout 200_000 $
+                handle (\(_ :: SomeException) -> pure ()) (openConnOnce name >>= snd)
+              threadDelay 5_000
+              wakePipe (k - 1)
+        wakePipe 5
+  pure (waitReady, acceptOne, const (pure Nothing), closePending pendingRef, wakeL)
   where
     newInstance =
       createNamedPipe name pIPE_ACCESS_INBOUND

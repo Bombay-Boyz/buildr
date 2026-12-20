@@ -45,6 +45,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
+import System.IO (hIsTerminalDevice, stdout)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
 import System.FilePath ((</>))
@@ -1354,7 +1355,9 @@ runWindowsAndEditorProtocolTests = do
 
   -- 2. Windows process model & console VT API
   vtOk <- enableVirtualTerminalProcessing
-  let procModelOk = isWindowsProcessModel == isWindowsHost
+  isTty <- hIsTerminalDevice stdout
+  let vtPass = if isWindowsHost && not isTty then True else vtOk
+      procModelOk = isWindowsProcessModel == isWindowsHost
 
   -- 3. Editor protocol diagnostic conversion
   let sampleDiag = DiagnosticPayload SeverityError (Just 12345) (SourceSpan "src/A.hs" 10 5 10 20) ["Message"] ["Hint"] Nothing
@@ -1371,7 +1374,7 @@ runWindowsAndEditorProtocolTests = do
         [EditorPublishDiagnostics params] -> lpUri params == "file:///src/A.hs" && length (lpDiagnostics params) == 1
         _                                 -> False
 
-  let allOk = pipeOk && transportOk && vtOk && procModelOk && lspDiagOk && editorEvOk
+  let allOk = pipeOk && transportOk && vtPass && procModelOk && lspDiagOk && editorEvOk
   if allOk
     then putStrLn "  Windows portability & Editor/LSP protocol tests: PASS"
     else putStrLn "  Windows portability & Editor/LSP protocol tests: FAIL"

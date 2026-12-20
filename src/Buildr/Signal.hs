@@ -166,7 +166,7 @@ withKillOnCloseJob ph action = do
           then action
           else do
             _ <- bracket
-              (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 pid)
+              (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 (pidToWord32 pid))
               closeSafe
               (\procH -> if procH == nullPtr
                            then pure False
@@ -175,6 +175,10 @@ withKillOnCloseJob ph action = do
             -- proceed normally with use_process_jobs + terminateProcess fallback.
             action
   where
+    -- Polymorphic so real Windows (Pid = Word32) avoids -Widentities while
+    -- Linux scripts/typecheck-windows.sh (Pid = CPid) still type-checks.
+    pidToWord32 :: Integral a => a -> Word32
+    pidToWord32 = fromIntegral
     jOB_OBJECT_EXTENDED_LIMIT_INFORMATION :: CInt
     jOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
     jOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE :: Word32

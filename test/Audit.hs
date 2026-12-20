@@ -67,7 +67,7 @@ import System.Directory
 import System.Environment ( getExecutablePath, getEnvironment )
 import System.Exit ( ExitCode (..) )
 import System.FilePath ( takeDirectory, (</>) )
-import System.IO ( IOMode (..), hClose, openFile, stderr, stdout )
+import System.IO ( IOMode (..), hClose, hFlush, openFile, stderr, stdout )
 import System.Mem ( performMajorGC )
 import System.Process ( CreateProcess (..), proc, readCreateProcessWithExitCode )
 import System.Timeout ( timeout )
@@ -2335,17 +2335,22 @@ runAuditTests = do
   qf01 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_outputPlanJsonStdoutIsolated)
   rf02 <- runPerRunTraceFileTests
   qf02 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_validateTraceTargetsNormalises)
-  rf03 <- runIpcDrainAndErrorTests
-  rf21 <- runAtomicPersistenceTests
-  rf06 <- runCancellationClosureTests
-  rf05 <- runWatchRaceTests
-  r2a  <- runStep2ATests
-  r2b  <- runStep2BTests
-  r2c  <- runStep2CTests
-  r3a  <- runStep3ATests
-  r3b  <- runStep3BTests
-  r4   <- runStep4DashboardTests
-  r5   <- runStep5Tests
+  let timed tName act = do
+        res <- timeout 30_000_000 act
+        case res of
+          Just ok -> pure ok
+          Nothing -> putStrLn ("  " <> tName <> ": TIMED OUT (30s)") >> hFlush stdout >> pure False
+  rf03 <- timed "F-03/F-04 IPC drain & errors" runIpcDrainAndErrorTests
+  rf21 <- timed "F-21 atomic persistence" runAtomicPersistenceTests
+  rf06 <- timed "F-06 cancellation closure" runCancellationClosureTests
+  rf05 <- timed "F-05 watch races" runWatchRaceTests
+  r2a  <- timed "Step 2A tests" runStep2ATests
+  r2b  <- timed "Step 2B tests" runStep2BTests
+  r2c  <- timed "Step 2C tests" runStep2CTests
+  r3a  <- timed "Step 3A tests" runStep3ATests
+  r3b  <- timed "Step 3B tests" runStep3BTests
+  r4   <- timed "Step 4 Dashboard tests" runStep4DashboardTests
+  r5   <- timed "Step 5 packaging/CLI tests" runStep5Tests
   qh <- isSuccess <$> quickCheckResult (withNumTests 1000 prop_everyDisplayedNumberTracesToEvents)
   qa1 <- isSuccess <$> quickCheckResult (withNumTests 300 prop_asciiGlyphSetRendersOnlyAscii)
   qa2 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_unicodeGlyphSetUnchanged)
