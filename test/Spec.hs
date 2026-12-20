@@ -30,8 +30,9 @@ import Buildr.Plan
 import Buildr.Signal
 import Buildr.Terminal
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (SomeException, bracket, throwIO, try)
+import Control.Exception (SomeException, bracket, handle, throwIO, try)
 import Control.Monad (forM_)
+import System.Timeout (timeout)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC8
@@ -43,7 +44,7 @@ import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
-import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
 import System.FilePath ((</>))
@@ -256,37 +257,45 @@ runPlanTests = do
     else putStrLn "  Plan parser tests: FAIL"
   pure allPlanOk
 
--- | Tests Unix domain socket IPC streaming.
+-- | Tests IPC streaming (Unix domain socket on POSIX, Named Pipe on Windows).
 runIpcTests :: IO Bool
 runIpcTests = do
-  putStrLn "Running Unix domain socket IPC integration tests..."
-  tmpDir <- getTemporaryDirectory
-  let sockPath = tmpDir </> "buildr-test-ipc.sock"
-  recvVar <- newEmptyMVar :: IO (MVar Event)
-
-  let testEvent = mkEvent 42 123456789 SrcGhc ValueReported (PayloadModuleFinished "u1" "TestModule")
-  res <- bracket (startIpcServer sockPath (putMVar recvVar)) cleanupServer $ \case
+  putStrLn "Running IPC integration tests..."
+  dirE <- createPrivateSessionDir
+  case dirE of
     Left err -> do
-      putStrLn ("  Failed to bind server socket: " <> show err)
+      putStrLn ("  Failed to create IPC session dir: " <> show err)
       pure False
-    Right serverHandle -> do
-      sendRes <- sendIpcEvent sockPath testEvent
-      case sendRes of
+    Right sessDir -> bracket (pure sessDir) (\d -> handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive d)) $ \_ -> do
+      let sockPath = sessionEndpoint sessDir
+      recvVar <- newEmptyMVar :: IO (MVar Event)
+
+      let testEvent = mkEvent 42 123456789 SrcGhc ValueReported (PayloadModuleFinished "u1" "TestModule")
+      bracket (startIpcServer sockPath (putMVar recvVar)) cleanupServer $ \case
         Left err -> do
-          putStrLn ("  Failed to send IPC event: " <> show err)
-          stopIpcServer serverHandle
+          putStrLn ("  Failed to bind server socket: " <> show err)
           pure False
-        Right () -> do
-          receivedEvent <- takeMVar recvVar
-          stopIpcServer serverHandle
-          let match = receivedEvent == testEvent
-          if match
-            then putStrLn "  IPC transport test: PASS"
-            else putStrLn "  IPC transport test: FAIL (Event mismatch)"
-          pure match
-  pure res
+        Right _ -> do
+          sendRes <- sendIpcEvent sockPath testEvent
+          case sendRes of
+            Left err -> do
+              putStrLn ("  Failed to send IPC event: " <> show err)
+              pure False
+            Right () -> do
+              mEv <- timeout 2_000_000 (takeMVar recvVar)
+              case mEv of
+                Nothing -> do
+                  putStrLn "  IPC transport test: FAIL (receive timed out)"
+                  pure False
+                Just receivedEvent -> do
+                  let match = receivedEvent == testEvent
+                  if match
+                    then putStrLn "  IPC transport test: PASS"
+                    else putStrLn "  IPC transport test: FAIL (Event mismatch)"
+                  pure match
   where
-    cleanupServer _ = pure ()
+    cleanupServer (Right h) = stopIpcServer h
+    cleanupServer (Left _)  = pure ()
 
 -- | Boundary test cases.
 runBoundaryTests :: IO Bool

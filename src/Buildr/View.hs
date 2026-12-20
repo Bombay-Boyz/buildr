@@ -139,11 +139,12 @@ import qualified Data.Map.Strict as Map
       size,
       toList,
       insert,
+      insertWith,
       findWithDefault,
       fromList,
       fromListWith )
 import qualified Data.Set as Set
-    ( member, empty, fromList, insert, null, size, toList, unions )
+    ( foldl', member, empty, fromList, insert, null, size, toList, unions )
 import qualified Data.Text as T
     ( pack,
       concat,
@@ -336,14 +337,13 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
       unitBudget = max 1 (tdRows dims - 1 - fixedRows)
       blocks0 = map unitBlock activeUnits
       -- the selection cursor (↑/↓) walks the module rows actually shown
-      shownKeys = concat [ map (\m -> (uiId u, miName m)) (p <> r) | (u, (_, p, r, _)) <- zip activeUnits blocks0 ]
+      shownKeys = concat [ map (\m -> (uiId u, miName m)) (p <> r) | (u, p, r, _) <- blocks0 ]
       selKey = case mSel of
         Just i | i >= 0, (k : _) <- drop i shownKeys -> Just k
         _                                          -> Nothing
-      blocks = [ (h, map (moduleRow selKey) p, map (moduleRow selKey) r, f) | (h, p, r, f) <- blocks0 ]
       unitLines
         | null activeUnits = map (renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols) (take unitBudget units)
-        | otherwise        = fitBlocks unitBudget blocks
+        | otherwise        = fitBlocks selKey unitBudget blocks0
   in T.unlines
        ( [header]
        <> unitLines
@@ -364,27 +364,43 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
           pinned = sortOn pinOrder [ m | m <- mods, isPinned (miStatus m) ]
           recentKeys = [ mn | (uid, mn) <- bmRecentDone model, uid == uiId u ]
           recent = [ m | k <- recentKeys, Just m <- [Map.lookup k (uiModules u)], isModuleDone m ]
-          shownNames = map miName (pinned <> recent)
-          rest = [ m | m <- mods, miName m `notElem` shownNames ]
+          shownSet = Set.fromList (map miName (pinned <> recent))
+          rest = [ m | m <- mods, not (Set.member (miName m) shownSet) ]
           count p = length (filter (p . miStatus) rest)
           parts = [ T.pack (show n) <> " " <> lbl
                   | (n, lbl) <- [ (count isDoneSt, "done"), (count (== ModPending), "waiting")
                                 , (count isSkippedSt, "skipped"), (count (== ModNotReached), "not reached") ]
                   , n > 0 ]
-          foldRow = [ truncateToCols cols ("    " <> paintRoleWithCaps caps theme RoleChromeMuted
-                        (stateGlyphForSet (tcGlyphSet caps) VisFolded <> " " <> T.intercalate " · " parts)) | not (null parts) ]
-      in ( renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols u
-         , pinned, recent, foldRow )
+      in (u, pinned, recent, parts)
 
-    fitBlocks budget bs =
-      let full     = concat [ h : p <> r <> f | (h, p, r, f) <- bs ]
-          noRecent = concat [ h : p <> f | (h, p, _, f) <- bs ]
-      in if length full <= budget then full
-         else if length noRecent <= budget then noRecent
+    renderFoldRow parts =
+      truncateToCols cols ("    " <> paintRoleWithCaps caps theme RoleChromeMuted
+        (stateGlyphForSet (tcGlyphSet caps) VisFolded <> " " <> T.intercalate " · " parts))
+
+    fitBlocks selKey budget bs =
+      let foldCount parts = if null parts then 0 else 1
+          fullCount = sum [ 1 + length p + length r + foldCount parts | (_, p, r, parts) <- bs ]
+          noRecCount = sum [ 1 + length p + foldCount parts | (_, p, _, parts) <- bs ]
+          renderHeader u = renderUnitSummaryWithWidthAndCaps caps theme dynBarWidth cols u
+          noRecThunks =
+            concat
+              [ [renderHeader u]
+                <> [ moduleRow selKey m | m <- p ]
+                <> [ renderFoldRow parts | not (null parts) ]
+              | (u, p, _, parts) <- bs ]
+      in if fullCount <= budget
+           then concat
+                  [ [renderHeader u]
+                    <> [ moduleRow selKey m | m <- p ]
+                    <> [ moduleRow selKey m | m <- r ]
+                    <> [ renderFoldRow parts | not (null parts) ]
+                  | (u, p, r, parts) <- bs ]
+         else if noRecCount <= budget
+           then noRecThunks
          else let keep = max 0 (budget - 1)
-              in take keep noRecent
+              in take keep noRecThunks
                  <> [ truncateToCols cols (paintRoleWithCaps caps theme RoleChromeMuted
-                        ("  … " <> T.pack (show (length noRecent - keep)) <> " more rows (window too short)")) ]
+                        ("  … " <> T.pack (show (noRecCount - keep)) <> " more rows (window too short)")) ]
 
     isPinned st = case st of
       ModCompiling _ -> True
@@ -434,8 +450,7 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
 -- observed module graph; nothing is estimated.
 bottleneckLine :: TerminalCaps -> Theme -> BuildModel -> Maybe Text
 bottleneckLine caps theme model =
-  let cands = [ (waitingOn u m, m) | u <- Map.elems (bmUnits model), m <- Map.elems (uiModules u)
-                                   , ModCompiling _ <- [miStatus m] ]
+  let cands = concatMap unitCandidates (Map.elems (bmUnits model))
   in case cands of
        [] -> Nothing
        _  ->
@@ -451,14 +466,27 @@ bottleneckLine caps theme model =
                   <> paintRoleWithCaps caps theme RoleChromeMuted (" compiling " <> el <> " · " <> what))
   where
     startOf x = case miStatus x of ModCompiling t -> t; _ -> 0
-    -- unfinished modules in the same unit that depend on m, directly or not
-    waitingOn u m =
-      let unfinished = [ x | x <- Map.elems (uiModules u), not (isModuleDone x), miName x /= miName m ]
-          go seen [] = seen
-          go seen (t : ts) =
-            let new = [ miName x | x <- unfinished, t `Set.member` miDependencies x, not (Set.member (miName x) seen) ]
-            in go (foldr Set.insert seen new) (new <> ts)
-      in Set.size (go Set.empty [miName m])
+    unitCandidates u =
+      let mods = Map.elems (uiModules u)
+          compiling = [ m | m <- mods, ModCompiling _ <- [miStatus m] ]
+      in case compiling of
+           [] -> []
+           _  ->
+             let unfinished = [ x | x <- mods, not (isModuleDone x) ]
+                 revDeps = foldl' (\acc x ->
+                   let nm = miName x
+                   in Set.foldl' (\a dep -> Map.insertWith (++) dep [nm] a) acc (miDependencies x))
+                   Map.empty unfinished
+             in if Map.null revDeps
+                  then [ (0, m) | m <- compiling ]
+                  else [ (waitingOn revDeps (miName m), m) | m <- compiling ]
+    -- unfinished modules in the same unit that depend on start, directly or not
+    waitingOn revDeps start = go Set.empty [start]
+      where
+        go seen [] = Set.size seen
+        go seen (t : ts) =
+          let new = [ y | y <- Map.findWithDefault [] t revDeps, y /= start, not (Set.member y seen) ]
+          in go (foldr Set.insert seen new) (new <> ts)
 
 -- | Formats the default Graph Frontier view (§12.1).
 renderGraphView :: BuildModel -> Text

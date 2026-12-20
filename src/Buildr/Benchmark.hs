@@ -53,7 +53,7 @@ import Buildr.Event
   , formatDiagnostic
   , mkEvent
   )
-import Buildr.Ipc (sendIpcEvent, startIpcServer, stopIpcServer)
+import Buildr.Ipc (createPrivateSessionDir, sendIpcEvent, sessionEndpoint, startIpcServer, stopIpcServer)
 import Buildr.Model (applyEvent, initialModel)
 import Buildr.Terminal (defaultDimensions)
 import Buildr.View
@@ -65,6 +65,7 @@ import Buildr.View
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, evaluate, handle, SomeException)
 import Control.Monad (forM)
+import System.Timeout (timeout)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
 import Data.Int (Int64)
@@ -178,9 +179,7 @@ benchmarkB1DiagnosticLatency = do
 -- build, which @scripts/bench-overhead.sh@ does with real @cabal build@ runs.
 benchmarkB2BuildOverhead :: IO BenchmarkOutcome
 benchmarkB2BuildOverhead = do
-  tmpDir <- getTemporaryDirectory
-  let sockPath = tmpDir </> "buildr-overhead-bench.sock"
-      modCount = 500 :: Int
+  let modCount = 500 :: Int
       events = concat
         [ [ mkEvent (fromIntegral i * 2) 0 SrcGhc ValueObserved
               (PayloadModuleStarted "u1" (ModuleName ("Mod." <> T.pack (show i))) i modCount ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
@@ -190,25 +189,41 @@ benchmarkB2BuildOverhead = do
         | i <- [1 .. modCount]
         ]
       crit = "B2"; nm = "IPC event cost"; tgt = "< 1 ms/event (mean)"
-  recvVar <- newEmptyMVar :: IO (MVar ())
-  startRes <- startIpcServer sockPath (\_ -> putMVar recvVar ())
-  case startRes of
-    Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC server failed to start: " <> T.pack (show err)))
-    Right serverHandle -> bracket (pure serverHandle) stopIpcServer $ \_ -> do
-      samples <- forM events $ \ev -> do
-        t0 <- getMonotonicTimeNSec
-        _ <- sendIpcEvent sockPath ev
-        takeMVar recvVar
-        t1 <- getMonotonicTimeNSec
-        pure (nsToMs (t1 - t0))
-      let n = length samples
-          mean = sum samples / fromIntegral (max 1 n)
-          p95 = maybe 0 id (calculatePercentile 95.0 samples)
-          passed = n > 0 && mean < 1.0
-          details = T.pack (show n) <> " events (connect, send, server decode, callback); mean="
-                 <> showMs mean <> " p95=" <> showMs p95
-                 <> ". Not a build-overhead %; see scripts/bench-overhead.sh for real cabal comparison."
-      pure (BenchmarkOutcome crit nm tgt (showMs mean <> " (mean)") passed details)
+  dirE <- createPrivateSessionDir
+  case dirE of
+    Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC session dir failed: " <> T.pack (show err)))
+    Right sessDir -> bracket (pure sessDir) (\d -> handle (\(_ :: SomeException) -> pure ()) (removeDirectoryRecursive d)) $ \_ -> do
+      let sockPath = sessionEndpoint sessDir
+      recvVar <- newEmptyMVar :: IO (MVar ())
+      startRes <- startIpcServer sockPath (\_ -> putMVar recvVar ())
+      case startRes of
+        Left err -> pure (BenchmarkOutcome crit nm tgt "N/A" False ("IPC server failed to start: " <> T.pack (show err)))
+        Right serverHandle -> bracket (pure serverHandle) stopIpcServer $ \_ -> do
+          let sendLoop [] acc = pure (Right (reverse acc))
+              sendLoop (ev : rest) acc = do
+                t0 <- getMonotonicTimeNSec
+                sendRes <- sendIpcEvent sockPath ev
+                case sendRes of
+                  Left err -> pure (Left ("IPC send failed: " <> T.pack (show err)))
+                  Right () -> do
+                    mGot <- timeout 2_000_000 (takeMVar recvVar)
+                    case mGot of
+                      Nothing -> pure (Left "IPC receive timed out after 2s")
+                      Just () -> do
+                        t1 <- getMonotonicTimeNSec
+                        sendLoop rest (nsToMs (t1 - t0) : acc)
+          res <- sendLoop events []
+          case res of
+            Left errMsg -> pure (BenchmarkOutcome crit nm tgt "N/A" False errMsg)
+            Right samples -> do
+              let n = length samples
+                  mean = sum samples / fromIntegral (max 1 n)
+                  p95 = maybe 0 id (calculatePercentile 95.0 samples)
+                  passed = n > 0 && mean < 1.0
+                  details = T.pack (show n) <> " events (connect, send, server decode, callback); mean="
+                         <> showMs mean <> " p95=" <> showMs p95
+                         <> ". Not a build-overhead %; see scripts/bench-overhead.sh for real cabal comparison."
+              pure (BenchmarkOutcome crit nm tgt (showMs mean <> " (mean)") passed details)
 
 -- | Extracts the interface ABI hash from GHC --show-iface output.
 extractAbiHash :: String -> Maybe Text

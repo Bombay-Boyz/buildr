@@ -90,9 +90,10 @@ import Data.List (isPrefixOf)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
 #if defined(mingw32_HOST_OS)
+import Control.Exception (bracketOnError)
 import Data.Bits ((.|.))
 import Foreign.Ptr (Ptr, nullPtr)
-import System.IO (hClose)
+import System.IO (hClose, hFlush)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
   ( createNamedPipe, pIPE_ACCESS_INBOUND, pIPE_TYPE_BYTE, pIPE_READMODE_BYTE
@@ -294,28 +295,45 @@ sessionEndpoint sessDir =
 foreign import ccall interruptible "windows.h ConnectNamedPipe"
   c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
 
--- | Listener for a Named Pipe: each accept creates a fresh pipe instance and
--- waits for one client (ConnectNamedPipe). Inbound only, local clients only.
+-- | Listener for a Named Pipe: pre-creates the first pipe instance so the
+-- endpoint exists as soon as 'startIpcServer' returns, and creates the next
+-- instance before blocking on 'ConnectNamedPipe'. Inbound only, local only.
 listenEndpoint :: FilePath -> IO (IO (), IO Conn, Int -> IO (Maybe Conn), IO ())
-listenEndpoint name = pure (pure (), acceptOne, const (pure Nothing), pure ())
+listenEndpoint name = do
+  firstH <- newInstance
+  pendingRef <- newIORef (Just firstH)
+  let acceptOne = do
+        mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
+        h <- maybe newInstance pure mPending
+        nextE <- trySync newInstance
+        case nextE of
+          Right nextH -> atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
+          Left _      -> pure ()
+        bracketOnError (pure h) closeHandle $ \handle_ -> do
+          ok <- c_ConnectNamedPipe handle_ nullPtr
+          unless ok $ do
+            e <- getLastError
+            unless (e == 535) (ioError (userError ("ConnectNamedPipe failed: " <> show e)))
+              -- 535 = ERROR_PIPE_CONNECTED: the client connected before we waited
+          hdl <- hANDLEToHandle handle_
+          pure (Conn (BS.hGetSome hdl 4096) (hClose hdl))
+  pure (pure (), acceptOne, const (pure Nothing), closePending pendingRef)
   where
-    acceptOne = do
-      h <- createNamedPipe name pIPE_ACCESS_INBOUND
-             (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_WAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
-             pIPE_UNLIMITED_INSTANCES 65536 65536 0 Nothing
-      ok <- c_ConnectNamedPipe h nullPtr
-      unless ok $ do
-        e <- getLastError
-        unless (e == 535) (closeHandle h >> ioError (userError ("ConnectNamedPipe failed: " <> show e)))
-          -- 535 = ERROR_PIPE_CONNECTED: the client connected before we waited
-      hdl <- hANDLEToHandle h
-      pure (Conn (BS.hGetSome hdl 4096) (hClose hdl))
+    newInstance =
+      createNamedPipe name pIPE_ACCESS_INBOUND
+        (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_WAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
+        pIPE_UNLIMITED_INSTANCES 65536 65536 0 Nothing
+    closePending ref = do
+      mH <- atomicModifyIORef' ref (\p -> (Nothing, p))
+      case mH of
+        Just h  -> handle (\(_ :: SomeException) -> pure ()) (closeHandle h)
+        Nothing -> pure ()
 
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConn name = do
   h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING 0 Nothing
   hdl <- hANDLEToHandle h
-  pure (BS.hPut hdl, hClose hdl)
+  pure (\bs -> BS.hPut hdl bs >> hFlush hdl, hClose hdl)
 #else
 listenEndpoint :: FilePath -> IO (IO (), IO Conn, Int -> IO (Maybe Conn), IO ())
 listenEndpoint path = do
