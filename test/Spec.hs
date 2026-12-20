@@ -45,7 +45,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
-import System.IO (hIsTerminalDevice, stdout)
+import System.IO (BufferMode (LineBuffering), hIsTerminalDevice, hSetBuffering, stdout)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
 import System.FilePath ((</>))
@@ -1382,6 +1382,7 @@ runWindowsAndEditorProtocolTests = do
 
 main :: IO ()
 main = do
+  hSetBuffering stdout LineBuffering
   putStrLn "=========================================================="
   putStrLn "  buildr Verification & Invariant Suite (QuickCheck)"
   putStrLn "=========================================================="

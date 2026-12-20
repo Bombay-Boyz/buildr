@@ -48,6 +48,7 @@ jobs:
         run: cabal build all --enable-tests -fdev
 
       - name: Test suite (properties, audit regressions, benchmarks)
+        timeout-minutes: 3
         run: cabal test --test-show-details=direct -fdev
 
       - name: Type-check Windows branches against Win32 stubs

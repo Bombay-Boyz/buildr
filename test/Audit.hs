@@ -1363,7 +1363,9 @@ runPerRunTraceFileTests = do
 -- failures), idempotent stop reports, and callback exception observation.
 runIpcDrainAndErrorTests :: IO Bool
 runIpcDrainAndErrorTests = do
+  let step s = putStrLn ("  [F-03/F-04] " <> s) >> hFlush stdout
   -- 1. 16 concurrent clients x 25 events each, immediate stopIpcServerReport
+  step "drain: starting"
   okDrain <- withSessionEndpoint "f03-drain" $ \path -> do
     countRef <- newIORef (0 :: Int)
     srvE <- startIpcServer path (\_ -> threadDelay 200 >> atomicModifyIORef' countRef (\n -> (n + 1, ())))
@@ -1385,8 +1387,10 @@ runIpcDrainAndErrorTests = do
             Left err -> atomicModifyIORef' clientErrs (\es -> (("open " <> show cid <> ": " <> show err) : es, ()))
           putMVar done ()
         mapM_ takeMVar dones
+        step "drain: clients done, stopping server"
         rep1 <- stopIpcServerReport srv
         rep2 <- stopIpcServerReport srv   -- idempotent second stop
+        step "drain: server stopped"
         delivered <- readIORef countRef
         errs <- readIORef clientErrs
         let ok = null errs
@@ -1400,6 +1404,7 @@ runIpcDrainAndErrorTests = do
         pure ok
 
   -- 2. Hung client triggers bounded timeout cancel without spurious WorkerExit failure
+  step "hung: starting"
   okHung <- withSessionEndpoint "f03-hung" $ \path -> do
     got <- newEmptyMVar
     srvE <- startIpcServer path (\_ -> putMVar got ())
@@ -1415,7 +1420,9 @@ runIpcDrainAndErrorTests = do
           Right cl -> do
             _ <- sendIpcClient cl (mkEvent 1 100 SrcGhc ValueObserved (PayloadUnitStarted "hung"))
             _ <- timeout 2000000 (takeMVar got)
+            step "hung: stopping server with 50ms timeout"
             rep <- stopIpcServerWithTimeout 50_000 srv
+            step "hung: server stopped, closing client"
             closeIpcClient cl
             let ok = isrForcedCancels rep == 1 && null (isrWorkerFailures rep)
             unless ok $
@@ -1423,6 +1430,7 @@ runIpcDrainAndErrorTests = do
             pure ok
 
   -- 3. Callback exception surfaces as WorkerCallbackFailed
+  step "cbfail: starting"
   okCbFail <- withSessionEndpoint "f04-cbfail" $ \path -> do
     srvE <- startIpcServer path (\_ -> throwIO (userError "trace write disk full"))
     case srvE of
@@ -2336,9 +2344,14 @@ runAuditTests = do
   rf02 <- runPerRunTraceFileTests
   qf02 <- isSuccess <$> quickCheckResult (withNumTests 100 prop_validateTraceTargetsNormalises)
   let timed tName act = do
+        putStrLn ("  [audit] -> " <> tName)
+        hFlush stdout
         res <- timeout 30_000_000 act
         case res of
-          Just ok -> pure ok
+          Just ok -> do
+            putStrLn ("  [audit] <- " <> tName <> ": " <> (if ok then "PASS" else "FAIL"))
+            hFlush stdout
+            pure ok
           Nothing -> putStrLn ("  " <> tName <> ": TIMED OUT (30s)") >> hFlush stdout >> pure False
   rf03 <- timed "F-03/F-04 IPC drain & errors" runIpcDrainAndErrorTests
   rf21 <- timed "F-21 atomic persistence" runAtomicPersistenceTests
