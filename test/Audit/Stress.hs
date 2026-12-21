@@ -1,0 +1,282 @@
+-- |
+-- Module      : Audit.Stress
+-- Description : Fast fuzz, outlier, back-pressure, and concurrency stress tests (audit M-13 / §6.3).
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+module Audit.Stress
+  ( stressTestTree
+  ) where
+
+import Buildr.Config (BuildConfig, parseTomlConfig)
+import Buildr.Core
+import Buildr.Exception (ignoreSync)
+import Buildr.Ipc
+  ( IpcReader (..)
+  , IpcStats (..)
+  , IpcStopReport (..)
+  , closeIpcClient
+  , createPrivateSessionDir
+  , emptyIpcReader
+  , feedIpcBuffer
+  , openIpcClient
+  , sendIpcClient
+  , sessionEndpoint
+  , startIpcServer
+  , stopIpcServerReport
+  )
+import Buildr.Terminal (TerminalCaps (..), TerminalDimensions (..), formatDiagnosticWithCaps)
+import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
+import Control.Exception (SomeException, bracket, evaluate, try)
+import Control.Monad (forM)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BSC8
+import Data.Char (ord)
+import Data.Int (Int64)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import qualified Data.Text as T
+import System.Directory (removeDirectoryRecursive)
+import System.IO.Unsafe (unsafePerformIO)
+import Test.QuickCheck
+  ( Gen
+  , Property
+  , choose
+  , elements
+  , forAll
+  , listOf
+  , oneof
+  , property
+  , resize
+  , vectorOf
+  , (===)
+  )
+import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
+import Test.Tasty.HUnit (assertBool, testCase)
+import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
+
+stressTestTree :: Maybe Int -> TestTree
+stressTestTree qcOverride =
+  let qc name n prop = localOption (QuickCheckTests (maybe n id qcOverride)) (testProperty name prop)
+      timed name act = localOption (mkTimeout 30_000_000) (testCase name (act >>= assertBool (name <> " failed")))
+  in testGroup "stress-fuzz"
+       [ qc "decodeEventLine never throws on adversarial bytes" 300 prop_decodeEventLineNeverThrows
+       , qc "feedIpcBuffer chunk-boundary invariance" 200 prop_feedIpcBufferChunkInvariant
+       , qc "all views tolerate extreme terminal dimensions" 100 prop_allViewsExtremeDims
+       , qc "unicode adversary pure ASCII in monochrome ASCII tier" 150 prop_unicodeAdversaryAsciiPure
+       , qc "clock anomalies preserve model invariants" 150 prop_clockAnomaliesPreserved
+       , timed "1 MB TOML line returns cleanly without hanging" testLargeTomlBounded
+       , timed "slow consumer back-pressure (16 clients x 20 events)" testSlowConsumerBounded
+       , timed "high-frequency IORef contention (32 concurrent updaters)" testConcurrent32Workers
+       ]
+
+-- | Generates hostile byte sequences: BOM, CRLF, NUL, invalid UTF-8, deep
+-- nesting, huge integers, and truncated valid JSON envelopes.
+genHostileBytes :: Gen BS.ByteString
+genHostileBytes = oneof
+  [ BS.pack <$> resize 128 (listOf (choose (0, 255)))
+  , pure "\xEF\xBB\xBF{\"v\":1,\"seq\":1}\r\n"
+  , pure (BSC8.replicate 400 '[' <> BSC8.replicate 400 ']')
+  , pure "{\"v\":1,\"seq\":99999999999999999999999999999,\"t\":0,\"src\":\"ghc\",\"valueKind\":\"observed\",\"kind\":\"UnitStarted\",\"unit\":\"u\"}"
+  , pure "{\"v\":1,\"seq\":1,\"seq\":2,\"kind\":\"Unknown\",\"x\":\0}"
+  , elements
+      [ ""
+      , "\n"
+      , "\r\n"
+      , "\xFF\xFE\xFD"
+      , "{\"v\":1,\"kind\":\"BuildDone"
+      , "{\"v\":1,\"seq\":1,\"t\":0,\"src\":\"ghc\",\"valueKind\":\"observed\",\"kind\":\"ModulePhase\",\"unit\":\"u\",\"module\":\"M\",\"phase\":\"p\",\"ms\":NaN,\"alloc\":-1}"
+      ]
+  ]
+
+-- | Decoder totality: arbitrary hostile bytes never raise an exception.
+prop_decodeEventLineNeverThrows :: Property
+prop_decodeEventLineNeverThrows = forAll genHostileBytes $ \bs ->
+  let res = unsafePerformIO (try (evaluate (decodeEventLine bs)) :: IO (Either SomeException (Maybe Event)))
+  in case res of
+       Right _ -> property True
+       Left _  -> property False
+
+-- | Split a ByteString at arbitrary cut offsets.
+splitAtLengths :: [Int] -> BS.ByteString -> [BS.ByteString]
+splitAtLengths _ bs | BS.null bs = []
+splitAtLengths [] bs = [bs]
+splitAtLengths (n : ns) bs =
+  let k = max 1 (n `mod` (BS.length bs + 1))
+  in BS.take k bs : splitAtLengths ns (BS.drop k bs)
+
+-- | Chunk invariance: feeding valid + malformed frames in one shot matches
+-- feeding them across arbitrary chunk boundaries.
+prop_feedIpcBufferChunkInvariant :: Property
+prop_feedIpcBufferChunkInvariant =
+  forAll (choose (1, 12)) $ \nEvs ->
+    forAll (resize 25 (listOf (choose (1, 37)))) $ \cuts ->
+      let evs = [ mkEvent (fromIntegral i) (fromIntegral i * 1000) SrcGhc ValueObserved
+                    (PayloadModuleStarted "u1" (ModuleName ("M." <> T.pack (show i))) i nEvs "src/M.hs" "M.o" Nothing)
+                | i <- [1 .. nEvs]
+                ]
+          noise = "not-json\n\n{\"v\":99,\"seq\":1}\n"
+          stream = BS.concat (map encodeEventLine evs) <> noise
+          chunks = splitAtLengths cuts stream
+          (oneShotEvs, oneShotSt) = feedIpcBuffer emptyIpcReader stream
+          step (accEvs, st) ch =
+            let (e', st') = feedIpcBuffer st ch
+            in (accEvs <> e', st')
+          (chunkEvs, chunkSt) = foldl' step ([], emptyIpcReader) chunks
+      in (chunkEvs, irMalformed chunkSt, irOversized chunkSt, irOutOfOrder chunkSt)
+         === (oneShotEvs, irMalformed oneShotSt, irOversized oneShotSt, irOutOfOrder oneShotSt)
+
+-- | Extreme terminal dimensions must never throw across any view mode.
+prop_allViewsExtremeDims :: Property
+prop_allViewsExtremeDims =
+  forAll (elements
+    [ TerminalDimensions 0 0
+    , TerminalDimensions 1 1
+    , TerminalDimensions 3 200
+    , TerminalDimensions 200 3
+    , TerminalDimensions 1 200
+    , TerminalDimensions 7 13
+    , TerminalDimensions 24 80
+    ]) $ \dims ->
+    let m = foldEvents initialModel
+              [ mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady [PlanUnit "u1" "pkg" "0.1.0" "lib" StyleLocal [] Nothing])
+              , mkEvent 2 10 SrcGhc ValueObserved (PayloadModuleStarted "u1" "Mod.A" 1 1 "src/A.hs" "A.o" Nothing)
+              ]
+        caps = TerminalCaps False False False False False DepthMonochrome GlyphAscii7
+        rendered = [ renderViewWithDimsAndCaps caps plainTheme dims vm Nothing m | vm <- allViewModes ]
+        res = unsafePerformIO (try (evaluate (sum (map T.length rendered))) :: IO (Either SomeException Int))
+    in case res of
+         Right _ -> property True
+         Left _  -> property False
+
+-- | Adversarial Unicode and control characters never leak raw controls or
+-- non-ASCII bytes in monochrome ASCII mode.
+prop_unicodeAdversaryAsciiPure :: Property
+prop_unicodeAdversaryAsciiPure =
+  let hostile = oneof
+        [ pure "e\x0301\x1F468\x200D\x1F4BB\x202E"
+        , pure "\ESC[31mred\ESC]0;evil\BEL\x9B\&31m\0\r\b"
+        , pure "日本語العربيةעברית"
+        , T.pack <$> vectorOf 40 (elements ['a', 'z', '\ESC', '\0', '\r', '\x7F', '\x9B', 'λ', '█'])
+        ]
+  in forAll hostile $ \txt ->
+       let caps = TerminalCaps False False False False False DepthMonochrome GlyphAscii7
+           diag = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/A.hs" 1 1 1 5) [txt] [txt] Nothing
+           out = formatDiagnosticWithCaps caps ErrorFriendly diag
+           okChar c = c == '\n' || c == '\t' || (ord c >= 0x20 && ord c <= 0x7E)
+       in property (T.all okChar out)
+
+-- | Backwards, equal, and extreme timestamps never break model invariants;
+-- invalid timing lines are rejected cleanly.
+prop_clockAnomaliesPreserved :: Property
+prop_clockAnomaliesPreserved =
+  forAll (elements
+    [ (0 :: Int64, 0 :: Int64, 0 :: Int64)
+    , (1000, 500, 100)
+    , (maxBound - 10, 0, maxBound)
+    , (-500, -1000, 500)
+    ]) $ \(t1, t2, t3) ->
+      let evs =
+            [ mkEvent 1 t1 SrcPlan ValueReported (PayloadPlanReady [PlanUnit "u1" "pkg" "0.1" "lib" StyleLocal [] Nothing])
+            , mkEvent 2 t2 SrcGhc ValueObserved (PayloadModuleStarted "u1" "Mod.A" 1 1 "src/A.hs" "A.o" Nothing)
+            , mkEvent 3 t3 SrcGhc ValueReported (PayloadModuleFinished "u1" "Mod.A")
+            ]
+          m = foldEvents initialModel evs
+          badTimings = all (== Nothing)
+            [ parseTimingLine "Parser [M]: alloc=10 time=NaN"
+            , parseTimingLine "Parser [M]: alloc=10 time=Infinity"
+            , parseTimingLine "Parser [M]: alloc=10 time=-Infinity"
+            , parseTimingLine "Parser [M]: alloc=10 time=-0.5"
+            , parseTimingLine "Parser [M]: alloc=-5 time=1.0"
+            ]
+      in property (checkModelInvariants m && badTimings)
+
+-- | Large (1 MB) TOML input finishes promptly with either a clean parse error
+-- or valid config, never hanging or throwing.
+testLargeTomlBounded :: IO Bool
+testLargeTomlBounded = do
+  let bigLine = "# " <> T.replicate (1024 * 1024) "x" <> "\nview = \"zen\"\n"
+  res <- try (evaluate (parseTomlConfig bigLine)) :: IO (Either SomeException (Either T.Text BuildConfig))
+  pure $ case res of
+    Right (Right _) -> True
+    Right (Left _)  -> True
+    Left _          -> False
+
+-- | Slow IPC consumer (2 ms per event) under 16 concurrent clients × 20 events
+-- delivers all 320 events with zero loss, zero malformed, and zero forced cancels.
+testSlowConsumerBounded :: IO Bool
+testSlowConsumerBounded = do
+  eSess <- createPrivateSessionDir
+  case eSess of
+    Left _ -> pure False
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+      let endpoint = sessionEndpoint sessDir
+          nClients = 16 :: Int
+          nEvents  = 20 :: Int
+      countRef <- newIORef (0 :: Int)
+      eSrv <- startIpcServer endpoint $ \_ -> do
+        threadDelay 1_000
+        atomicModifyIORef' countRef (\k -> let k' = k + 1 in (k', ()))
+      case eSrv of
+        Left _ -> pure False
+        Right srv -> do
+          dones <- forM [1 .. nClients] $ \cid -> do
+            v <- newEmptyMVar
+            _ <- forkIO $ do
+              ok <- bracket (openIpcClient endpoint) (either (const (pure ())) closeIpcClient) $ \case
+                Left _ -> pure False
+                Right cl -> do
+                  rs <- forM [1 .. nEvents] $ \k -> do
+                    let ev = mkEvent (fromIntegral k) 0 SrcGhc ValueObserved
+                               (PayloadModuleStarted "u1" (ModuleName ("S" <> T.pack (show cid) <> "." <> T.pack (show k))) k nEvents "src/S.hs" "S.o" Nothing)
+                    either (const False) (const True) <$> sendIpcClient cl ev
+                  pure (and rs)
+              putMVar v ok
+            pure v
+          oks <- mapM takeMVar dones
+          rep <- stopIpcServerReport srv
+          got <- readIORef countRef
+          let st = isrStats rep
+          pure (and oks
+                && got == nClients * nEvents
+                && isAccepted st == nClients * nEvents
+                && isMalformed st == 0
+                && isOversized st == 0
+                && isrForcedCancels rep == 0)
+
+-- | 32 concurrent workers hammering a shared IPC server and closing cleanly.
+testConcurrent32Workers :: IO Bool
+testConcurrent32Workers = do
+  eSess <- createPrivateSessionDir
+  case eSess of
+    Left _ -> pure False
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+      let endpoint = sessionEndpoint sessDir
+          nClients = 32 :: Int
+          nEvents  = 50 :: Int
+      eSrv <- startIpcServer endpoint (\_ -> pure ())
+      case eSrv of
+        Left _ -> pure False
+        Right srv -> do
+          dones <- forM [1 .. nClients] $ \cid -> do
+            v <- newEmptyMVar
+            _ <- forkIO $ do
+              ok <- bracket (openIpcClient endpoint) (either (const (pure ())) closeIpcClient) $ \case
+                Left _ -> pure False
+                Right cl -> do
+                  rs <- forM [1 .. nEvents] $ \k -> do
+                    let ev = mkEvent (fromIntegral k) 0 SrcGhc ValueObserved
+                               (PayloadModuleStarted "u1" (ModuleName ("W" <> T.pack (show cid) <> "." <> T.pack (show k))) k nEvents "src/W.hs" "W.o" Nothing)
+                    either (const False) (const True) <$> sendIpcClient cl ev
+                  pure (and rs)
+              putMVar v ok
+            pure v
+          oks <- mapM takeMVar dones
+          rep <- stopIpcServerReport srv
+          let st = isrStats rep
+          pure (and oks
+                && isAccepted st == nClients * nEvents
+                && isMalformed st == 0
+                && isOversized st == 0
+                && null (isrWorkerFailures rep)
+                && isrForcedCancels rep == 0)

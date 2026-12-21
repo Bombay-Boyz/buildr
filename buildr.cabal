@@ -310,6 +310,7 @@ test-suite buildr-test
         Audit.Hardening
         Audit.Runtime
         Audit.Steps
+        Audit.Stress
         TestPaths
     hs-source-dirs:   test
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
