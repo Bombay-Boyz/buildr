@@ -6,11 +6,11 @@
 # usage: scripts/typecheck-windows.sh src/Buildr/Core.hs wrapper/Main.hs app/Main.hs
 set -e
 cd "$(dirname "$0")/.."
-W=$(sed -n '/^common warnings/,/default-language/p' buildr.cabal | grep -o '\-W[A-Za-z=-]*' | tr '\n' ' '); 
+W=$(sed -n '/^common warnings/,/default-language/p' buildr.cabal | grep -o '\-W[A-Za-z=-]*' | grep -vE '^-(Wmissing-home-modules|Wunused-packages)$' | tr '\n' ' '); 
 # one file per invocation: the executables all define module Main
 for f in "$@"; do
   echo "type-checking $f as Windows"
-  cabal exec -- ghc -fno-code -fforce-recomp -XGHC2021 -XCPP -XStrictData -XBangPatterns -XLambdaCase -XOverloadedStrings $W \
-    -Dmingw32_HOST_OS=1 -iscripts/win32-stub -isrc -outputdir dist-newstyle/wincheck "$f"
+  cabal exec -- ghc -fno-code -fforce-recomp -XGHC2021 -XCPP -XDerivingStrategies -XStrictData -XBangPatterns -XLambdaCase -XOverloadedStrings $W \
+    -Dmingw32_HOST_OS=1 -iscripts/win32-stub -isrc-protocol -isrc-core -isrc-render -isrc-ipc -isrc-cli -isrc -outputdir dist-newstyle/wincheck "$f"
 done
 echo "Windows type-check: OK"

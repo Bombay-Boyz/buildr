@@ -48,7 +48,6 @@ module Audit.Core
   , prop_parseTimingLineRejectsNegative
   ) where
 
-import Buildr.Benchmark
 import Buildr.Cli
 import Buildr.Compare
 import Buildr.Core
@@ -893,7 +892,7 @@ runArchitectureTest = do
         , ("Buildr.Utf8", 4), ("Buildr.Lock", 4), ("Buildr.History", 4)
         , ("Buildr.Compare", 4), ("Buildr.Config", 4), ("Buildr.Graph", 4)
         , ("Buildr.Hinsight", 4), ("Buildr.Ipc", 4), ("Buildr.Plan", 4)
-        , ("Buildr.Signal", 4), ("Buildr.Terminal", 4), ("Buildr.Benchmark", 4)
+        , ("Buildr.Signal", 4), ("Buildr.Terminal", 4)
         , ("Buildr.Cli.Args", 5), ("Buildr.Cli.Watch", 5), ("Buildr.Cli.Toolchain", 5)
         , ("Buildr.Cli.Tui", 5), ("Buildr.Cli.Replay", 5), ("Buildr.Cli.Build", 5)
         , ("Buildr.Cli.Build.Plan", 5), ("Buildr.Cli.Build.Stream", 5), ("Buildr.Cli.Build.Finalize", 5)
@@ -906,15 +905,31 @@ runArchitectureTest = do
         , "Dashboard/Projection", "Dashboard/Layout", "Dashboard/Render", "Dashboard"
         , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
         , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
-        , "Ipc", "Plan", "Signal", "Terminal", "Benchmark"
+        , "Ipc", "Plan", "Signal", "Terminal"
         , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay"
         , "Cli/Build/Plan", "Cli/Build/Stream", "Cli/Build/Finalize", "Cli/Build", "Cli"
         ]
+      modSourceDir :: Text -> FilePath
+      modSourceDir m = case layerOf m of
+        Just 0 -> "src-protocol"
+        Just 1 -> "src-protocol"
+        Just 2 -> "src-core"
+        Just 3 -> if m == "Buildr.Core" then "src" else "src-render"
+        Just 4 -> "src-ipc"
+        Just 5 -> "src-cli"
+        _      -> "src"
+      -- Note: Caps and Render.Diagnostic live in src-render (layer 2 in layerOf).
+      moduleFile :: Text -> FilePath
+      moduleFile m
+        | m `elem` ["Buildr.Caps", "Buildr.Render.Diagnostic", "Buildr.Grammar", "Buildr.Theme", "Buildr.Width", "Buildr.Terminal.Sanitize"] =
+            "src-render/" <> T.unpack (T.replace "." "/" m) <> ".hs"
+        | otherwise = modSourceDir m <> "/" <> T.unpack (T.replace "." "/" m) <> ".hs"
       importedMod ws = case filter (/= "qualified") (drop 1 ws) of
         (x : _) -> x
         []      -> ""
   bad <- fmap concat $ forM pureMods $ \m -> do
-    src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
+    let modName = "Buildr." <> T.replace "/" "." m
+    src <- TIO.readFile (moduleFile modName)
     let ls = T.lines src
         imports = [ T.words l | l <- ls, "import " `T.isPrefixOf` l ]
         badImports = [ importedMod ws | ws <- imports, importedMod ws `elem` adapters ]
@@ -923,7 +938,7 @@ runArchitectureTest = do
           <> [ m <> " has IO: " <> T.strip l | m `notElem` ioAllowed, l <- ioSigs ])
   layerBad <- fmap concat $ forM allLayeredMods $ \m -> do
     let modName = "Buildr." <> T.replace "/" "." m
-    src <- TIO.readFile ("src/Buildr/" <> T.unpack m <> ".hs")
+    src <- TIO.readFile (moduleFile modName)
     let imports = [ importedMod (T.words l) | l <- T.lines src, "import " `T.isPrefixOf` l ]
         bImports = [ i | i <- imports, "Buildr." `T.isPrefixOf` i ]
     case layerOf modName of
@@ -937,7 +952,7 @@ runArchitectureTest = do
             | otherwise -> []
         ) bImports
   -- H-01: Buildr.Cli.Tui.consolePrintAbove must accept SafeText, never raw Text.
-  tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
+  tuiSrc <- TIO.readFile "src-cli/Buildr/Cli/Tui.hs"
   let cpaSigOk = any (\l -> "consolePrintAbove ::" `T.isPrefixOf` l && "SafeText -> IO ()" `T.isInfixOf` l) (T.lines tuiSrc)
   -- M-03c: Buildr.Cli Console effect captures command output without touching stdout.
   conRef <- newIORef ([] :: [Text])
@@ -1187,14 +1202,16 @@ runNullDataTest = do
   pure ok
 
 -- | F-29: Live render FPS cap is unified at 15 fps in Buildr.Caps and shared
--- across Buildr.Benchmark and Buildr.Cli.Tui.liveRenderLoop.
+-- across bench/Buildr.Benchmark and Buildr.Cli.Tui.liveRenderLoop.
 runFpsCapTests :: IO Bool
 runFpsCapTests = do
-  tuiSrc <- TIO.readFile "src/Buildr/Cli/Tui.hs"
+  tuiSrc <- TIO.readFile "src-cli/Buildr/Cli/Tui.hs"
+  benchSrc <- TIO.readFile "bench/Buildr/Benchmark.hs"
   let pureOk = targetRenderFps == 15
             && renderMinIntervalNs == (1_000_000_000 `div` 15)
-            && throttleMinIntervalMs == renderMinIntervalMs
+            && abs (renderMinIntervalMs - (1000.0 / 15.0)) < 1e-9
       usesShared = "minGapNs = renderMinIntervalNs" `T.isInfixOf` tuiSrc
+                && "throttleMinIntervalMs = renderMinIntervalMs" `T.isInfixOf` benchSrc
                 && not ("50000000" `T.isInfixOf` tuiSrc)
                 && not ("50_000_000" `T.isInfixOf` tuiSrc)
       ok = pureOk && usesShared
@@ -1204,7 +1221,8 @@ runFpsCapTests = do
 
 prop_estimateCpuMatchesTargetFps :: NonNegative Double -> Property
 prop_estimateCpuMatchesTargetFps (NonNegative frameMs) =
-  estimateCpuUsageAt15Fps frameMs === estimateCpuUsageAtTargetFps frameMs
+  let expected = (fromIntegral targetRenderFps * frameMs / 1000.0) * 100.0
+  in property (abs (estimateCpuUsageAtTargetFps frameMs - expected) < 1e-9)
 
 -- | F-19: parseTimingLine locks real GHC 9.10.3 -ddump-timings lines (ms units),
 -- preserves 0 ms for sub-0.5 ms phases, and rejects non-finite/negative values.

@@ -19,7 +19,6 @@ module Main (main) where
 
 import Audit (runAuditTests)
 import TestPaths (requireFixture)
-import Buildr.Benchmark
 import Buildr.Cli
 import Buildr.Config
 import Buildr.Core
@@ -33,7 +32,6 @@ import Buildr.Signal
 import Buildr.Terminal
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, throwIO)
-import Control.Monad (forM_)
 import System.Timeout (timeout)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
@@ -418,7 +416,7 @@ runBoundaryTests = do
                   && T.isInfixOf "https://errors.haskell.org/messages/GHC-39999 (derived)" formattedDiag
 
   -- Upfront module graph discovery tests (§8.2, §10, §14)
-  (srcNodes, srcEdges) <- discoverUnitGraph "src"
+  (srcNodes, srcEdges) <- discoverUnitGraph "src-render"
   let srcGraphOk = length srcNodes >= 10 && not (null srcEdges)
       srcKahn = kahnTopologicalSort srcNodes srcEdges
       kahnValid = length srcKahn == length srcNodes
@@ -1029,44 +1027,11 @@ runCabalExternalCommandTests = do
   where
     isInfixOfStr sub str = T.isInfixOf (T.pack sub) (T.pack str)
 
--- | Comprehensive execution of automated benchmark criteria (B1, B2, B4, B8) per §5 and §21.
-runBenchmarkSuite :: IO Bool
-runBenchmarkSuite = do
-  putStrLn "Running automated benchmark suite (§5, §21)..."
-  outcomes <- runAllBenchmarks
-  forM_ outcomes $ \bo -> do
-    let statusStr = if boPassed bo then "PASS" else "FAIL"
-    putStrLn ("  [" <> T.unpack (boCriterion bo) <> "] " <> T.unpack (boName bo) <> ": " <> statusStr)
-    putStrLn ("      Target:   " <> T.unpack (boTarget bo))
-    putStrLn ("      Measured: " <> T.unpack (boMeasured bo))
-    putStrLn ("      Details:  " <> T.unpack (boDetails bo))
-  let allPassed = all boPassed outcomes
-  if allPassed
-    then putStrLn "  Benchmark verification suite: PASS"
-    else putStrLn "  Benchmark verification suite: FAIL"
-  pure allPassed
-
--- | Property 36: Percentile calculation is bounded by list minimum and maximum.
-prop_calculatePercentileBounded :: Positive Double -> [Positive Double] -> Property
-prop_calculatePercentileBounded (Positive pct) rawList = not (null rawList) ==>
-  let xs = map getPositive rawList
-      p = min 100.0 pct
-  in case calculatePercentile p xs of
-       Nothing  -> False
-       Just val -> val >= minimum xs && val <= maximum xs
-
--- | Property 37: Pure build overhead percentage is non-negative and linear with overhead duration.
-prop_computeBuildOverheadLinear :: Positive Int64 -> Positive Int64 -> Property
-prop_computeBuildOverheadLinear (Positive o) (Positive b) =
-  let o' = o `div` 2  -- prevent arithmetic overflow when doubling
-      pct = computeBuildOverheadPct o' b
-  in property (pct >= 0.0 && computeBuildOverheadPct (o' * 2) b == pct * 2.0)
-
 -- | Property 38: Estimated CPU usage at 15 fps scales linearly with frame duration.
 prop_estimateCpuUsageLinear :: Positive Double -> Property
 prop_estimateCpuUsageLinear (Positive f) =
-  let u1 = estimateCpuUsageAt15Fps f
-      u2 = estimateCpuUsageAt15Fps (f * 2.0)
+  let u1 = estimateCpuUsageAtTargetFps f
+      u2 = estimateCpuUsageAtTargetFps (f * 2.0)
   in property (u1 >= 0.0 && abs (u2 - u1 * 2.0) < 1e-6)
 
 -- | Generator for LspPosition.
@@ -1426,7 +1391,6 @@ main = do
   cabalCmdOk <- runCabalExternalCommandTests
   winEditorOk <- runWindowsAndEditorProtocolTests
   nonHaskellOk <- runNonHaskellProducerTests
-  benchOk <- runBenchmarkSuite
   auditOk <- runAuditTests
 
   qcOverride <- (>>= (\s -> case readMaybe s of Just n | n > 0 -> Just n; _ -> Nothing)) <$> lookupEnv "QC_MAX_SUCCESS"
@@ -1468,8 +1432,6 @@ main = do
   res33 <- qc 100 prop_partitionCliArgsDoubleDash
   res34 <- qc 100 prop_partitionCliArgsQueryDetection
   res35 <- qc 100 prop_partitionCliArgsSubcommands
-  res36 <- qc 100 prop_calculatePercentileBounded
-  res37 <- qc 100 prop_computeBuildOverheadLinear
   res38 <- qc 100 prop_estimateCpuUsageLinear
   res39 <- qc 100 prop_spanToLspRangeZeroIndexed
   res40 <- qc 100 prop_editorMessageJsonRoundTrip
@@ -1491,7 +1453,7 @@ main = do
   res56 <- qc 100 prop_colorDowngradeContrastPreserved
   res57 <- qc 100 prop_asciiGlyphSetPurity
 
-  let allPassed = auditOk && bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk && benchOk
+  let allPassed = auditOk && bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk
                       && isSuccess res1 && isSuccess res1adv && isSuccess res2 && isSuccess res3
                       && isSuccess res4 && isSuccess res5 && isSuccess res6
                       && isSuccess res7 && isSuccess res8 && isSuccess res9
@@ -1503,8 +1465,8 @@ main = do
                       && isSuccess res25 && isSuccess res26 && isSuccess res27
                       && isSuccess res28 && isSuccess res29 && isSuccess res30
                       && isSuccess res31 && isSuccess res32 && isSuccess res33
-                      && isSuccess res34 && isSuccess res35 && isSuccess res36
-                      && isSuccess res37 && isSuccess res38 && isSuccess res39
+                      && isSuccess res34 && isSuccess res35
+                      && isSuccess res38 && isSuccess res39
                       && isSuccess res40 && isSuccess res41 && isSuccess res42
                       && isSuccess res43 && isSuccess res44 && isSuccess res45
                       && isSuccess res46 && isSuccess res47 && isSuccess res48

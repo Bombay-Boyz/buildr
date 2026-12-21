@@ -25,8 +25,8 @@ module Buildr.Utf8
   , writeFileAtomic
   ) where
 
-import Buildr.Exception (ignoreIO, tryIO)
-import Control.Exception (bracket, displayException, onException)
+import Buildr.Exception (ignoreIO)
+import Control.Exception (displayException, onException)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Text (Text)
@@ -41,6 +41,8 @@ import System.Directory
 import System.FilePath (takeDirectory, takeFileName)
 import System.IO (hClose, hFlush, openBinaryTempFile)
 #if !defined(mingw32_HOST_OS)
+import Buildr.Exception (tryIO)
+import Control.Exception (bracket)
 import Foreign.C.Error (eBADF, eINVAL, eOPNOTSUPP, eROFS, getErrno, throwErrnoIfMinus1_)
 import Foreign.C.Types (CInt (..))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
