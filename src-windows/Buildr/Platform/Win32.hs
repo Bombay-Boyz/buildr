@@ -1,0 +1,116 @@
+{-# LANGUAGE CApiFFI #-}
+{-# LANGUAGE InterruptibleFFI #-}
+-- |
+-- Module      : Buildr.Platform.Win32
+-- Description : Consolidated Windows FFI bindings using CApiFFI (audit M-07).
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+--
+-- Centralizes every Win32 FFI binding that is not already exposed by the
+-- @Win32@ package into one module using @capi@ so the C compiler selects the
+-- exact ABI/calling convention from the Windows SDK headers. Reuses
+-- 'System.Win32.File.closeHandle' instead of binding @CloseHandle@ directly.
+module Buildr.Platform.Win32
+  ( -- * Console VT Processing
+    c_GetStdHandle
+  , c_GetConsoleMode
+  , c_SetConsoleMode
+    -- * Job Objects
+  , c_CreateJobObjectW
+  , c_SetInformationJobObject
+  , c_AssignProcessToJobObject
+  , c_OpenProcess
+  , closeHandleSafe
+    -- * Named Pipes
+  , c_ConnectNamedPipe
+  , c_PeekNamedPipe
+    -- * Process Identity & Owner-Only Security Attributes (M-09)
+  , c_GetCurrentProcessId
+  , withOwnerOnlySecurityAttributes
+  ) where
+
+import Buildr.Exception (ignoreSync)
+import Control.Exception (bracket, bracket_)
+import Control.Monad (when)
+import Data.Word (Word32)
+import Foreign.C.String (withCWString)
+import Foreign.C.Types (CInt (..))
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
+import Foreign.Marshal.Utils (fillBytes)
+import Foreign.Ptr (Ptr, castPtr, nullPtr)
+import Foreign.Storable (peek, poke, pokeByteOff, sizeOf)
+import System.Win32.File (SECURITY_ATTRIBUTES, closeHandle)
+import System.Win32.Types (HANDLE)
+
+foreign import capi "windows.h GetStdHandle"
+  c_GetStdHandle :: Word32 -> IO (Ptr ())
+
+foreign import capi "windows.h GetConsoleMode"
+  c_GetConsoleMode :: Ptr () -> Ptr Word32 -> IO CInt
+
+foreign import capi "windows.h SetConsoleMode"
+  c_SetConsoleMode :: Ptr () -> Word32 -> IO CInt
+
+foreign import capi "windows.h CreateJobObjectW"
+  c_CreateJobObjectW :: Ptr () -> Ptr () -> IO (Ptr ())
+
+foreign import capi "windows.h SetInformationJobObject"
+  c_SetInformationJobObject :: Ptr () -> CInt -> Ptr () -> Word32 -> IO CInt
+
+foreign import capi "windows.h AssignProcessToJobObject"
+  c_AssignProcessToJobObject :: Ptr () -> Ptr () -> IO CInt
+
+foreign import capi "windows.h OpenProcess"
+  c_OpenProcess :: Word32 -> CInt -> Word32 -> IO (Ptr ())
+
+foreign import capi interruptible "windows.h ConnectNamedPipe"
+  c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
+
+foreign import capi "windows.h PeekNamedPipe"
+  c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr Word32 -> Ptr Word32 -> Ptr Word32 -> IO CInt
+
+foreign import capi "windows.h GetCurrentProcessId"
+  c_GetCurrentProcessId :: IO Word32
+
+foreign import capi "sddl.h ConvertStringSecurityDescriptorToSecurityDescriptorW"
+  c_ConvertStringSecurityDescriptorToSecurityDescriptorW
+    :: Ptr () -> Word32 -> Ptr (Ptr ()) -> Ptr Word32 -> IO CInt
+
+foreign import capi "windows.h LocalFree"
+  c_LocalFree :: Ptr () -> IO (Ptr ())
+
+-- | Closes a Win32 HANDLE via the @Win32@ package binding, ignoring failures.
+closeHandleSafe :: HANDLE -> IO ()
+closeHandleSafe h = when (h /= nullPtr) (ignoreSync (closeHandle h))
+
+-- | Builds a @SECURITY_ATTRIBUTES@ struct with a protected owner-only DACL
+-- (@D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)@) for Named Pipe creation so other
+-- local users cannot connect to or squat the session pipe (audit M-07 / M-09).
+-- Passes 'Nothing' if descriptor conversion fails so callers can decide policy.
+withOwnerOnlySecurityAttributes :: (Maybe (Ptr SECURITY_ATTRIBUTES) -> IO a) -> IO a
+withOwnerOnlySecurityAttributes action =
+  let sddl = "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)"
+      sddlRevision1 :: Word32
+      sddlRevision1 = 1
+      ptrSize = sizeOf (nullPtr :: Ptr ())
+      saSize = 3 * ptrSize
+  in withCWString sddl $ \wstr ->
+       alloca $ \sdOutPtr -> do
+         poke sdOutPtr nullPtr
+         ok <- c_ConvertStringSecurityDescriptorToSecurityDescriptorW
+                 (castPtr wstr) sddlRevision1 sdOutPtr nullPtr
+         if ok == 0
+           then action Nothing
+           else bracket (peek sdOutPtr) freeSd $ \sd ->
+             if sd == nullPtr
+               then action Nothing
+               else allocaBytes saSize $ \saBuf -> do
+                 fillBytes saBuf 0 saSize
+                 pokeByteOff saBuf 0 (fromIntegral saSize :: Word32)
+                 pokeByteOff saBuf ptrSize sd
+                 pokeByteOff saBuf (2 * ptrSize) (0 :: Word32)
+                 bracket_ (pure ()) (pure ()) (action (Just (castPtr saBuf)))
+  where
+    freeSd sd = when (sd /= nullPtr) (ignoreSync (c_LocalFree sd >> pure ()))

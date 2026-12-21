@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Signal
--- Description : Windows Job Object and process-termination signal hooks (audit M-05).
+-- Description : Windows Job Object and process-termination signal hooks (audit M-05 / M-07).
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -19,8 +19,14 @@ module Buildr.Platform.Signal
   ) where
 
 import Buildr.Exception (ignoreIO, ignoreSync, trySync)
+import Buildr.Platform.Win32
+  ( c_AssignProcessToJobObject
+  , c_CreateJobObjectW
+  , c_OpenProcess
+  , c_SetInformationJobObject
+  , closeHandleSafe
+  )
 import Control.Exception (bracket, onException)
-import Control.Monad (void, when)
 import Data.Bits ((.|.))
 import Data.Word (Word32)
 import Foreign.C.Types (CInt (..))
@@ -66,13 +72,13 @@ withKillOnCloseJob ph action = do
   case mPid of
     Nothing  -> action
     Just pid ->
-      bracket createKillJob closeSafe $ \job ->
+      bracket createKillJob closeHandleSafe $ \job ->
         if job == nullPtr
           then action
           else do
             _ <- bracket
               (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 (pidToWord32 pid))
-              closeSafe
+              closeHandleSafe
               (\procH -> if procH == nullPtr
                            then pure False
                            else (/= 0) <$> c_AssignProcessToJobObject job procH)
@@ -103,24 +109,7 @@ withKillOnCloseJob ph action = do
             c_SetInformationJobObject job jOB_OBJECT_EXTENDED_LIMIT_INFORMATION buf (fromIntegral infoSize)
           if ok /= 0
             then pure job
-            else closeSafe job >> pure nullPtr
-    closeSafe h =
-      when (h /= nullPtr) (ignoreSync (void (c_CloseHandle h)))
-
-foreign import ccall "windows.h CreateJobObjectW"
-  c_CreateJobObjectW :: Ptr () -> Ptr () -> IO (Ptr ())
-
-foreign import ccall "windows.h SetInformationJobObject"
-  c_SetInformationJobObject :: Ptr () -> CInt -> Ptr () -> Word32 -> IO CInt
-
-foreign import ccall "windows.h AssignProcessToJobObject"
-  c_AssignProcessToJobObject :: Ptr () -> Ptr () -> IO CInt
-
-foreign import ccall "windows.h OpenProcess"
-  c_OpenProcess :: Word32 -> CInt -> Word32 -> IO (Ptr ())
-
-foreign import ccall "windows.h CloseHandle"
-  c_CloseHandle :: Ptr () -> IO CInt
+            else closeHandleSafe job >> pure nullPtr
 
 -- | On Windows, attach a kill-on-close Job Object and terminate on escaping exceptions.
 withProcessGroupSignals :: ProcessHandle -> IO () -> IO a -> IO a

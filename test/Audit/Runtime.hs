@@ -12,11 +12,13 @@ module Audit.Runtime
   , runAtomicPersistenceTests
   , runCancellationClosureTests
   , runWatchRaceTests
+  , runWindowsRuntimeTests
   ) where
 
 import Buildr.Cli
 import Buildr.Compare
 import Buildr.Core
+import Buildr.Exception ( ignoreSync )
 import Buildr.History
 import Buildr.Ipc
 import Buildr.Lock ( LockResult (..), withFileLockOrError, withFileLockTimeout )
@@ -65,6 +67,10 @@ import System.Process ( CreateProcess (..), proc, readCreateProcessWithExitCode 
 import System.IO ( hGetLine )
 import System.Posix.Signals ( sigKILL, signalProcess )
 import System.Process ( StdStream (..), createProcess, getPid, waitForProcess )
+#else
+import Buildr.Exception ( trySync )
+import Buildr.Terminal ( enableVirtualTerminalProcessing )
+import System.Process ( createProcess, waitForProcess )
 #endif
 import System.Timeout ( timeout )
 import Test.QuickCheck
@@ -589,5 +595,73 @@ runWatchRaceTests = do
   unless ok $
     putStrLn ("  F-05 failed: pred=" <> show okPred <> " sameMtime=" <> show okSameMtime
               <> " recover=" <> show okRecover <> " loop=" <> show (okLoop, builds, exitC))
+  pure ok
+
+-- | M-07 / M-09: Verifies 64 concurrent IPC clients (Unix sockets on POSIX,
+-- Named Pipes with owner-only SECURITY_ATTRIBUTES on Windows), random session
+-- directory uniqueness, VT initialization safety, and Job Object execution.
+runWindowsRuntimeTests :: IO Bool
+runWindowsRuntimeTests = do
+  -- 1. Session directory uniqueness (covers Windows PID + clock + 128-bit random nonce)
+  eD1 <- createPrivateSessionDir
+  eD2 <- createPrivateSessionDir
+  dirOk <- case (eD1, eD2) of
+    (Right d1, Right d2) -> do
+      ignoreSync (removeDirectoryRecursive d1)
+      ignoreSync (removeDirectoryRecursive d2)
+      pure (d1 /= d2)
+    _ -> pure False
+
+  -- 2. 64 concurrent IPC clients x 10 events each = 640 accepted, 0 failures/forced cancels
+  let nClients = 64 :: Int
+      nEvents  = 10 :: Int
+  eSess <- createPrivateSessionDir
+  ipcOk <- case eSess of
+    Left _ -> pure False
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+      let endpoint = sessionEndpoint sessDir
+      eSrv <- startIpcServer endpoint (\_ -> pure ())
+      case eSrv of
+        Left _ -> pure False
+        Right srv -> do
+          dones <- forM [1 .. nClients] $ \cid -> do
+            doneVar <- newEmptyMVar
+            _ <- forkIO $ do
+              res <- bracket (openIpcClient endpoint) (\e -> either (const (pure ())) closeIpcClient e) $ \case
+                Left _ -> pure False
+                Right cl -> do
+                  oks <- forM [1 .. nEvents] $ \k -> do
+                    let ev = mkEvent (fromIntegral k) 0 SrcGhc ValueObserved
+                               (PayloadModuleStarted "u1" (ModuleName ("M" <> T.pack (show cid) <> "." <> T.pack (show k))) k nEvents "src/M.hs" "M.o" Nothing)
+                    either (const False) (const True) <$> sendIpcClient cl ev
+                  pure (and oks)
+              putMVar doneVar res
+            pure doneVar
+          clientResults <- mapM takeMVar dones
+          rep <- stopIpcServerReport srv
+          let st = isrStats rep
+          pure (and clientResults
+                && isAccepted st == nClients * nEvents
+                && isMalformed st == 0
+                && isOversized st == 0
+                && null (isrWorkerFailures rep)
+                && isrForcedCancels rep == 0)
+
+  -- 3. Platform-specific VT mode & Job Object smoke checks on Windows
+#if defined(mingw32_HOST_OS)
+  vtOk <- either (const False) (const True) <$> trySync enableVirtualTerminalProcessing
+  jobOk <- either (const False) id <$> trySync $ do
+    (_, _, _, ph) <- createProcess (proc "cmd.exe" ["/c", "exit 0"]) { use_process_jobs = True }
+    ec <- withKillOnCloseJob ph (waitForProcess ph)
+    pure (ec == ExitSuccess)
+#else
+  let vtOk = True
+      jobOk = True
+#endif
+
+  let ok = dirOk && ipcOk && vtOk && jobOk
+  unless ok $
+    putStrLn ("  M-07 runtime failed: dir=" <> show dirOk <> " ipc64=" <> show ipcOk
+              <> " vt=" <> show vtOk <> " job=" <> show jobOk)
   pure ok
 

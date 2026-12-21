@@ -162,8 +162,11 @@ library buildr-ipc
         Buildr.Platform.Terminal
     if os(windows)
         hs-source-dirs: src-ipc, src-windows
+        other-modules:  Buildr.Platform.Win32
         -- System.Win32.NamedPipes (createNamedPipe, connect) appeared in Win32 2.13
-        build-depends: Win32 >=2.13 && <2.15
+        build-depends:
+            Win32 >=2.13 && <2.15,
+            random >=1.2 && <1.4
     else
         hs-source-dirs: src-ipc, src-posix
         build-depends: unix >=2.8 && <2.9

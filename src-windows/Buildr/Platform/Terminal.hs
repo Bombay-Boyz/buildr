@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Terminal
--- Description : Windows Console API VT initialization (audit M-05).
+-- Description : Windows Console API VT initialization (audit M-05 / M-07).
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -10,9 +10,9 @@ module Buildr.Platform.Terminal
   , enableVirtualTerminalProcessing
   ) where
 
+import Buildr.Platform.Win32 (c_GetConsoleMode, c_GetStdHandle, c_SetConsoleMode)
 import Data.Bits ((.|.))
 import Data.Word (Word32)
-import Foreign.C.Types (CInt (..))
 import Foreign.Marshal.Alloc (alloca)
 import Foreign.Ptr (Ptr, intPtrToPtr, nullPtr)
 import Foreign.Storable (peek)
@@ -48,12 +48,3 @@ enableVirtualTerminalProcessing = do
               cur <- peek modePtr
               set <- c_SetConsoleMode h (cur .|. eNABLE_VIRTUAL_TERMINAL_PROCESSING)
               pure (set /= 0)
-
-foreign import ccall "windows.h GetStdHandle"
-  c_GetStdHandle :: Word32 -> IO (Ptr ())
-
-foreign import ccall "windows.h GetConsoleMode"
-  c_GetConsoleMode :: Ptr () -> Ptr Word32 -> IO CInt
-
-foreign import ccall "windows.h SetConsoleMode"
-  c_SetConsoleMode :: Ptr () -> Word32 -> IO CInt

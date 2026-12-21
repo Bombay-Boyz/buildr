@@ -1,7 +1,6 @@
-{-# LANGUAGE InterruptibleFFI #-}
 -- |
 -- Module      : Buildr.Platform.Ipc
--- Description : Windows Named Pipe IPC transport (audit M-05).
+-- Description : Windows Named Pipe IPC transport with owner-only ACL and random nonce (audit M-05 / M-07 / M-09).
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -17,6 +16,12 @@ module Buildr.Platform.Ipc
 
 import Buildr.Error (IpcError (..))
 import Buildr.Exception (ignoreSync, renderException, trySync)
+import Buildr.Platform.Win32
+  ( c_ConnectNamedPipe
+  , c_GetCurrentProcessId
+  , c_PeekNamedPipe
+  , withOwnerOnlySecurityAttributes
+  )
 import Control.Concurrent (threadDelay, yield)
 import Control.Exception (SomeException, bracketOnError, displayException, throwIO)
 import Control.Monad (when)
@@ -24,15 +29,16 @@ import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
-import Data.Word (Word32)
-import Foreign.C.Types (CInt (..))
+import Data.Word (Word32, Word64)
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Ptr (nullPtr)
 import Foreign.Storable (peek, poke)
 import GHC.Clock (getMonotonicTimeNSec)
+import Numeric (showHex)
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
 import System.IO (hClose, hFlush)
+import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
   ( createNamedPipe
@@ -59,24 +65,25 @@ resolveIpcPath name = "\\\\.\\pipe\\buildr-" <> name
 sessionEndpoint :: FilePath -> FilePath
 sessionEndpoint sessDir = "\\\\.\\pipe\\buildr-" <> takeFileName sessDir
 
--- | Creates a fresh session directory under the Windows temp directory.
+-- | Creates a fresh session directory under the Windows temp directory using
+-- process ID, monotonic time, and a 128-bit random nonce (audit M-07 / M-09).
 createPrivateSessionDir :: IO (Either IpcError FilePath)
 createPrivateSessionDir = do
   res <- trySync $ do
     base <- getTemporaryDirectory
+    pid <- c_GetCurrentProcessId
     t <- getMonotonicTimeNSec
-    let dir = base </> ("buildr-session-" <> show t)
+    g0 <- initStdGen
+    let (r1, g1) = uniform g0 :: (Word64, StdGen)
+        (r2, _)  = uniform g1 :: (Word64, StdGen)
+        hex64 x  = let s = showHex x "" in replicate (16 - length s) '0' <> s
+        name     = "buildr-session-" <> show pid <> "-" <> show t <> "-" <> hex64 r1 <> hex64 r2
+        dir      = base </> name
     createDirectoryIfMissing True dir
     pure (Right dir)
   case res of
     Left ex -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (renderException ex)))
     Right v -> pure v
-
-foreign import ccall interruptible "windows.h ConnectNamedPipe"
-  c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
-
-foreign import ccall "windows.h PeekNamedPipe"
-  c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr Word32 -> Ptr Word32 -> Ptr Word32 -> IO CInt
 
 recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
 recvPipe handle_ readAvail = alloca $ \availPtr -> go (0 :: Int) availPtr
@@ -94,7 +101,8 @@ recvPipe handle_ readAvail = alloca $ \availPtr -> go (0 :: Int) availPtr
               then yield >> go (spins + 1) availPtr
               else threadDelay 1000 >> go spins availPtr
 
--- | Listener for a Named Pipe using @PIPE_NOWAIT@ polling.
+-- | Listener for a Named Pipe using @PIPE_NOWAIT@ polling and an owner-only
+-- @SECURITY_ATTRIBUTES@ DACL.
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe PlatformConn), Int -> IO (Maybe PlatformConn), IO (), IO ())
 listenEndpoint name = do
   stoppingRef <- newIORef False
@@ -170,9 +178,10 @@ listenEndpoint name = do
     pIPE_NOWAIT :: Word32
     pIPE_NOWAIT = 0x00000001
     newInstance =
-      createNamedPipe name pIPE_ACCESS_INBOUND
-        (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_NOWAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
-        pIPE_UNLIMITED_INSTANCES 65536 65536 0 Nothing
+      withOwnerOnlySecurityAttributes $ \mSa ->
+        createNamedPipe name pIPE_ACCESS_INBOUND
+          (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_NOWAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
+          pIPE_UNLIMITED_INSTANCES 65536 65536 0 mSa
     closePending ref = do
       mH <- atomicModifyIORef' ref (\p -> (Nothing, p))
       case mH of
