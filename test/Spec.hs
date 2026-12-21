@@ -627,10 +627,23 @@ runConfigTests = do
             Right c3 -> c3 == cfg
             Left _   -> False
 
-      let allOk = parseOk && altOk && fileOk
+      let customIgnoredOk = case parseTomlConfig "[build]\nview = \"zen\"\n[custom]\nfoo = \"bar\"\n" of
+            Right c4 -> cfgViewMode c4 == Just ViewZen
+            Left _   -> False
+      let rejectUnknownOk = case parseTomlConfig "[build]\nno_such_key = true\n" of
+            Left err -> T.isInfixOf "no-such-key" err
+            Right _  -> False
+      let rejectWrongTypeOk = case parseTomlConfig "keep-going = \"yes\"\n" of
+            Left err -> T.isInfixOf "boolean" err
+            Right _  -> False
+      let helpText = formatCliHelp False Nothing
+      let helpOk = all (`T.isInfixOf` T.pack helpText) ["build", "watch", "why", "replay", "stats", "theme", "doctor"]
+      let allOk = parseOk && altOk && fileOk && customIgnoredOk && rejectUnknownOk && rejectWrongTypeOk && helpOk
       if allOk
         then putStrLn "  Configuration tests: PASS"
-        else putStrLn "  Configuration tests: FAIL"
+        else putStrLn ("  Configuration tests: FAIL (parse=" <> show parseOk <> " alt=" <> show altOk <> " file=" <> show fileOk
+                       <> " custom=" <> show customIgnoredOk <> " unk=" <> show rejectUnknownOk <> " type=" <> show rejectWrongTypeOk
+                       <> " help=" <> show helpOk <> ")")
       pure allOk
 
 -- | Property 18: Cancellation state update always guarantees cancelled outcome.

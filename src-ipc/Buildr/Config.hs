@@ -1,13 +1,13 @@
 -- |
 -- Module      : Buildr.Config
--- Description : Configuration file resolution, parsing, and precedence merging.
+-- Description : Configuration file resolution, TOML decoding, and precedence merging.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Implements configuration file discovery, TOML decoding, and hierarchical precedence
--- merging per §18:
+-- Implements configuration file discovery, strict TOML 1.0 decoding via
+-- @toml-reader@ (audit M-06), and hierarchical precedence merging per §18:
 --   CLI flags > Project configuration (buildr.toml) > User configuration (config.toml) > Built-in defaults.
 module Buildr.Config
   ( -- * Configuration Types
@@ -27,26 +27,29 @@ module Buildr.Config
   , resolveEffectiveConfig
   ) where
 
-import Buildr.Utf8 (readUtf8File)
 import Buildr.Error (ConfigError (..))
 import Buildr.Event (ErrorStyle (..))
+import Buildr.Exception (tryIO)
 import Buildr.Grammar (ViewMode (..), parseViewModeText)
 import Buildr.Theme (Theme (themeName), builtinThemes, getThemeByName)
-import Buildr.Exception (tryIO)
+import Buildr.Utf8 (readUtf8File)
 import Control.Applicative ((<|>))
+import Control.Monad (foldM)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.Directory
-  ( canonicalizePath
+  ( XdgDirectory (XdgConfig)
+  , canonicalizePath
   , doesFileExist
   , getCurrentDirectory
   , getHomeDirectory
   , getXdgDirectory
-  , XdgDirectory (XdgConfig)
   )
 import System.Environment (lookupEnv)
 import System.FilePath (takeDirectory, (</>))
+import qualified TOML
 
 -- | Partial configuration values collected from CLI or configuration files.
 data BuildConfig = BuildConfig
@@ -95,8 +98,6 @@ defaultBuildConfig = ResolvedBuildConfig
   }
 
 -- | Merges CLI flags, project configuration, and user configuration against built-in defaults.
--- Enforces strict precedence order:
--- @CLI flags > Project configuration (buildr.toml) > User configuration (config.toml) > Built-in defaults@.
 resolveBuildConfig :: BuildConfig -> BuildConfig -> BuildConfig -> ResolvedBuildConfig
 resolveBuildConfig cli proj user =
   let merged = cli <> proj <> user
@@ -108,92 +109,79 @@ resolveBuildConfig cli proj user =
     , resThemeName    = cfgThemeName merged <|> resThemeName defaultBuildConfig
     }
 
--- | Strips inline TOML comments (@#@) while respecting quoted string literals.
-stripComment :: Text -> Text
-stripComment = go False False
-  where
-    go inDouble inSingle txt = case T.uncons txt of
-      Nothing -> ""
-      Just ('"', rest)
-        | inSingle  -> T.cons '"' (go inDouble inSingle rest)
-        | otherwise -> T.cons '"' (go (not inDouble) inSingle rest)
-      Just ('\'', rest)
-        | inDouble  -> T.cons '\'' (go inDouble inSingle rest)
-        | otherwise -> T.cons '\'' (go inDouble (not inSingle) rest)
-      Just ('#', _)
-        | not inDouble && not inSingle -> ""
-      Just (c, rest) ->
-        T.cons c (go inDouble inSingle rest)
+-- | Recognized section names whose keys configure 'BuildConfig'.
+activeSections :: [Text]
+activeSections = ["build", "buildr", "defaults"]
 
--- | Strips surrounding single or double quotes from a string value.
-unquote :: Text -> Text
-unquote t = case (T.uncons t, T.unsnoc t) of
-  (Just (q, inner), Just (_, q'))
-    | T.compareLength t 1 == GT && q == q' && (q == '"' || q == '\'') ->
-        T.dropEnd 1 inner
-  _ -> t
+-- | Accepted key names (normalized: lowercase, dashes instead of underscores).
+acceptedKeys :: [Text]
+acceptedKeys = ["view", "errors", "keep-going", "explain-holes", "theme"]
 
--- | Normalizes key names by stripping quotes, lowering case, and converting underscores to dashes.
+-- | Normalizes key names by lowering case and converting underscores to dashes.
 normalizeKey :: Text -> Text
-normalizeKey = T.replace "_" "-" . T.toLower . T.strip . unquote
+normalizeKey = T.replace "_" "-" . T.toLower . T.strip
 
--- | Parses a single TOML key-value pair into a field updater for 'BuildConfig'.
-parseTomlLine :: Text -> Text -> Either Text (BuildConfig -> BuildConfig)
-parseTomlLine rawKey rawVal =
-  let key = normalizeKey rawKey
-      val = T.strip (unquote (T.strip rawVal))
-      valLower = T.toLower val
-  in case key of
-    "view" -> case parseViewModeText valLower of
+-- | Decodes a single normalized TOML key/value pair into a 'BuildConfig' updater.
+-- Rejects unknown keys and wrong value types (fail-closed, audit M-06).
+applyTomlEntry :: Text -> TOML.Value -> Either Text (BuildConfig -> BuildConfig)
+applyTomlEntry rawKey val = case normalizeKey rawKey of
+  "view" -> expectString "view" val >>= \s ->
+    case parseViewModeText (T.toLower (T.strip s)) of
       Right vm -> Right (\c -> c { cfgViewMode = Just vm })
       Left err -> Left err
-    "errors" -> case valLower of
+  "errors" -> expectString "errors" val >>= \s ->
+    case T.toLower (T.strip s) of
       "classic"  -> Right (\c -> c { cfgErrorStyle = Just ErrorClassic })
       "friendly" -> Right (\c -> c { cfgErrorStyle = Just ErrorFriendly })
       other      -> Left ("Unknown error style: " <> other)
-    "keep-going" -> case valLower of
-      "true"  -> Right (\c -> c { cfgKeepGoing = Just True })
-      "false" -> Right (\c -> c { cfgKeepGoing = Just False })
-      other   -> Left ("Expected boolean for keep-going, got: " <> other)
-    "explain-holes" -> case valLower of
-      "true"  -> Right (\c -> c { cfgExplainHoles = Just True })
-      "false" -> Right (\c -> c { cfgExplainHoles = Just False })
-      other   -> Left ("Expected boolean for explain-holes, got: " <> other)
-    "theme" -> case getThemeByName val of
-      Just _  -> Right (\c -> c { cfgThemeName = Just (T.unpack val) })
-      Nothing ->
-        let accepted = T.intercalate ", " (map themeName builtinThemes)
-        in Left ("Unknown theme: '" <> val <> "'. Expected one of: " <> accepted <> ".")
-    _ ->
-      -- Unrecognized keys are ignored for forward-compatibility
-      Right id
-
--- | Pure TOML parser converting configuration file text into 'BuildConfig'.
--- Recognizes top-level keys as well as sections named @[build]@, @[buildr]@, or @[defaults]@.
-parseTomlConfig :: Text -> Either Text BuildConfig
-parseTomlConfig input = foldl' parseLine (Right (emptyBuildConfig, True)) (T.lines input) >>= (Right . fst)
+  "keep-going" -> expectBool "keep-going" val >>= \b ->
+    Right (\c -> c { cfgKeepGoing = Just b })
+  "explain-holes" -> expectBool "explain-holes" val >>= \b ->
+    Right (\c -> c { cfgExplainHoles = Just b })
+  "theme" -> expectString "theme" val >>= \s ->
+    let name = T.strip s
+    in case getThemeByName name of
+         Just _  -> Right (\c -> c { cfgThemeName = Just (T.unpack name) })
+         Nothing ->
+           let accepted = T.intercalate ", " (map themeName builtinThemes)
+           in Left ("Unknown theme: '" <> name <> "'. Expected one of: " <> accepted <> ".")
+  other ->
+    Left ("Unknown config key: '" <> other <> "'. Expected one of: "
+          <> T.intercalate ", " acceptedKeys <> ".")
   where
-    parseLine (Left err) _ = Left err
-    parseLine (Right (acc, inActiveSection)) line =
-      let clean = T.strip (stripComment line)
-      in if T.null clean
-           then Right (acc, inActiveSection)
-           else if T.isPrefixOf "[" clean && T.isSuffixOf "]" clean
-                  then
-                    let sec = T.toLower (T.strip (T.drop 1 (T.dropEnd 1 clean)))
-                        isActive = sec `elem` ["", "build", "buildr", "defaults"]
-                    in Right (acc, isActive)
-                  else if not inActiveSection
-                         then Right (acc, inActiveSection)
-                         else
-                           let (k, rest) = T.breakOn "=" clean
-                           in if T.null rest
-                                then Left ("Invalid TOML syntax (missing '='): " <> clean)
-                                else
-                                  let v = T.drop 1 rest
-                                  in case parseTomlLine k v of
-                                       Left err -> Left err
-                                       Right f  -> Right (f acc, inActiveSection)
+    expectString _ (TOML.String s) = Right s
+    expectString k v = Left ("Expected string for '" <> k <> "', got: " <> TOML.renderValue v)
+    expectBool _ (TOML.Boolean b) = Right b
+    expectBool k v = Left ("Expected boolean for '" <> k <> "', got: " <> TOML.renderValue v)
+
+-- | Parses a single TOML @key = value@ assignment via @toml-reader@.
+parseTomlLine :: Text -> Text -> Either Text (BuildConfig -> BuildConfig)
+parseTomlLine rawKey rawVal =
+  case TOML.decode (rawKey <> " = " <> rawVal) of
+    Left err -> Left (TOML.renderTOMLError err)
+    Right tbl -> case Map.toList tbl of
+      [(k, v)] -> applyTomlEntry k v
+      _        -> Left ("Expected a single TOML key/value assignment, got: " <> rawKey <> " = " <> rawVal)
+
+-- | Strict TOML 1.0 parser converting configuration text into 'BuildConfig'.
+-- Accepts top-level keys and tables named @[build]@, @[buildr]@, or @[defaults]@.
+-- Unknown keys inside top-level or active sections are rejected; other top-level
+-- sections (e.g. @[custom]@) are left untouched.
+parseTomlConfig :: Text -> Either Text BuildConfig
+parseTomlConfig input =
+  case TOML.decode input of
+    Left err  -> Left (TOML.renderTOMLError err)
+    Right tbl -> decodeRoot tbl
+  where
+    decodeRoot tbl = foldM stepRoot emptyBuildConfig (Map.toList tbl)
+    stepRoot acc (k, v) = case v of
+      TOML.Table sub
+        | T.toLower k `elem` activeSections -> decodeSection acc sub
+        | otherwise -> Right acc
+      _ -> do
+        f <- applyTomlEntry k v
+        pure (f acc)
+    decodeSection acc sub = foldM (\c (k, v) -> ($ c) <$> applyTomlEntry k v) acc (Map.toList sub)
 
 -- | Loads and parses a TOML configuration file from disk.
 loadConfigFile :: FilePath -> IO (Either ConfigError BuildConfig)
@@ -261,24 +249,16 @@ resolveEffectiveConfig :: BuildConfig -> IO (Either ConfigError ResolvedBuildCon
 resolveEffectiveConfig cliCfg = do
   mProjPath <- findProjectConfigFile
   mProjCfg <- case mProjPath of
-    Just path -> do
-      res <- loadConfigFile path
-      case res of
-        Left err  -> pure (Left err)
-        Right cfg -> pure (Right cfg)
-    Nothing -> pure (Right emptyBuildConfig)
+    Just path -> loadConfigFile path
+    Nothing   -> pure (Right emptyBuildConfig)
 
   case mProjCfg of
     Left err -> pure (Left err)
     Right projCfg -> do
       mUserPath <- findUserConfigFile
       mUserCfg <- case mUserPath of
-        Just path -> do
-          res <- loadConfigFile path
-          case res of
-            Left err  -> pure (Left err)
-            Right cfg -> pure (Right cfg)
-        Nothing -> pure (Right emptyBuildConfig)
+        Just path -> loadConfigFile path
+        Nothing   -> pure (Right emptyBuildConfig)
 
       case mUserCfg of
         Left err -> pure (Left err)

@@ -1,15 +1,13 @@
 -- |
 -- Module      : Buildr.Cli.Args
--- Description : Pure CLI argument model and partitioning.
+-- Description : Pure CLI argument model and optparse-applicative parser (audit M-06).
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Option/command types, the pure argument partitioner (§18), job-slot parsing,
--- and help/version text. No IO beyond formatting.
---
--- Split out of "Buildr.Cli" by responsibility (audit R-10).
+-- Option/command types, @optparse-applicative@ parsers with Cabal passthrough
+-- partitioning (§18), job-slot parsing, and generated help/version text.
 module Buildr.Cli.Args
   ( buildrVersionString
   , CabalQueryType (..)
@@ -23,6 +21,7 @@ module Buildr.Cli.Args
   , ThemeOpts (..)
   , Command (..)
   , CliInvocation (..)
+  , buildrParserInfo
   , isCabalQueryArg
   , parseJobSlots
   , validateTraceTargets
@@ -32,15 +31,48 @@ module Buildr.Cli.Args
   , safeFirstLine
   ) where
 
-import Buildr.Error ( ConfigError(ConfigDuplicateTraceSink), describeConfigError )
-import Buildr.Event ( ErrorStyle(..) )
-import Buildr.Grammar ( ViewMode(..), allViewModes, parseViewModeText, viewModeName )
-import Data.List ( isPrefixOf )
-import Data.Text ( Text )
-import System.FilePath ( normalise )
-import Text.Read ( readMaybe )
-import qualified Data.ByteString.Char8 as BSC8 ()
-import qualified Data.Text as T ( intercalate, pack, unpack )
+import Buildr.Error (ConfigError (ConfigDuplicateTraceSink), describeConfigError)
+import Buildr.Event (ErrorStyle (..))
+import Buildr.Grammar (ViewMode (..), allViewModes, parseViewModeText, viewModeName)
+import Control.Applicative (many, optional, (<|>))
+import Data.List (isPrefixOf)
+import Data.Text (Text)
+import qualified Data.Text as T (intercalate, pack, unpack)
+import Options.Applicative
+  ( CommandFields
+  , Mod
+  , Parser
+  , ParserInfo
+  , ParserResult (..)
+  , ReadM
+  , auto
+  , command
+  , eitherReader
+  , execParserPure
+  , flag'
+  , fullDesc
+  , header
+  , help
+  , helper
+  , hsubparser
+  , info
+  , (<**>)
+  , long
+  , metavar
+  , noBacktrack
+  , option
+  , prefs
+  , progDesc
+  , renderFailure
+  , short
+  , showHelpOnError
+  , strArgument
+  , strOption
+  , switch
+  , value
+  )
+import System.FilePath (normalise)
+import Text.Read (readMaybe)
 
 -- | Current buildr library release version string.
 buildrVersionString :: String
@@ -100,6 +132,7 @@ defaultCliBuildOpts = CliBuildOpts
 
 newtype WatchOpts = WatchOpts [String] deriving stock (Eq, Show)
 data WhyOpts = WhyOpts !String !(Maybe String) deriving stock (Eq, Show)
+
 -- | @replay FILE [--view V] [--theme T] [--speed N] [--paused] [--final]@.
 data ReplayOpts = ReplayOpts
   { roFile   :: !FilePath
@@ -109,6 +142,7 @@ data ReplayOpts = ReplayOpts
   , roPaused :: !Bool     -- ^ start paused, for stepping
   , roFinal  :: !Bool     -- ^ print only the final state (the pre-2026-11 behaviour)
   } deriving stock (Eq, Show)
+
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving stock (Eq, Show)
 newtype ThemeOpts = ThemeOpts [String] deriving stock (Eq, Show)
 
@@ -143,7 +177,6 @@ isCabalQueryArg = \case
   _                    -> Nothing
 
 -- | Parses requested concurrency slot limits from Cabal options or command-line arguments (§14, §18).
--- Recognizes -j<N>, -j <N>, --jobs=<N>, --jobs <N>, and -jsem <semaphore>.
 parseJobSlots :: [String] -> Maybe Int
 parseJobSlots = \case
   [] -> Nothing
@@ -164,9 +197,104 @@ parseJobSlots = \case
     , Just n <- readMaybe (drop 7 tok), n > 0 -> Just n
     | otherwise -> parseJobSlots rest
 
--- | Purely partitions and interprets command-line arguments.
--- When 'isCabalPluginMode' is 'True' (invoked as @cabal-buildr@), arguments without an explicit
--- subcommand default to compilation targeting @cabal build@ per §18.
+-- ---------------------------------------------------------------------------
+-- optparse-applicative parsers (also usable for shell completions & --help)
+
+viewModeReader :: ReadM ViewMode
+viewModeReader = eitherReader (either (Left . T.unpack) Right . parseViewModeText . T.pack)
+
+errorStyleReader :: ReadM ErrorStyle
+errorStyleReader = eitherReader $ \case
+  "classic"  -> Right ErrorClassic
+  "friendly" -> Right ErrorFriendly
+  other      -> Left ("Unknown error style: '" <> other <> "'. Expected one of: classic, friendly.")
+
+buildOptsParser :: Parser CliBuildOpts
+buildOptsParser =
+  CliBuildOpts
+    <$> optional (option viewModeReader (long "view" <> metavar "VIEW" <> help ("Select view: " <> viewList)))
+    <*> optional (option errorStyleReader (long "errors" <> metavar "STYLE" <> help "Select diagnostic layout: classic, friendly"))
+    <*> optional (flag' True (long "keep-going" <> short 'k' <> help "Continue compiling unaffected modules after an error")
+                  <|> flag' False (long "no-keep-going" <> help "Halt compilation immediately on first error"))
+    <*> optional (flag' True (long "explain-holes" <> help "Automatically parse and explain typed-hole candidates")
+                  <|> flag' False (long "no-explain-holes" <> help "Disable typed-hole explanations"))
+    <*> optional (strOption (long "json" <> metavar "FILE|-" <> help "Stream Event Protocol v1 JSON to a file or stdout"))
+    <*> optional (strOption (long "record" <> metavar "FILE.jsonl" <> help "Record deterministic event trace for later replay"))
+    <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette (e.g. rasika)"))
+    <*> many (strArgument (metavar "TARGETS..."))
+    <*> many (strOption (long "cabal-arg" <> metavar "ARG" <> help "Forward an explicit argument to Cabal"))
+    <*> switch (long "summary" <> help "Always print the full summary (a no-op build prints one line)")
+  where
+    viewList = T.unpack (T.intercalate ", " (map viewModeName allViewModes))
+
+replayOptsParser :: Parser ReplayOpts
+replayOptsParser =
+  ReplayOpts
+    <$> strArgument (metavar "FILE.jsonl")
+    <*> option viewModeReader (long "view" <> metavar "VIEW" <> value ViewDashboard <> help "Select view (default: dashboard)")
+    <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette"))
+    <*> option auto (long "speed" <> metavar "N" <> value 1.0 <> help "Trace seconds per wall second (default: 1)")
+    <*> switch (long "paused" <> help "Start paused for stepping")
+    <*> switch (long "final" <> help "Print only the final state")
+
+whyOptsParser :: Parser WhyOpts
+whyOptsParser =
+  WhyOpts
+    <$> strArgument (metavar "MODULE")
+    <*> optional (strOption (long "unit" <> metavar "UNIT" <> help "Restrict lookup to a specific unit"))
+
+statsOptsParser :: Parser StatsOpts
+statsOptsParser =
+  StatsOpts <$> optional (strOption (long "project" <> metavar "DIR" <> help "Project directory"))
+
+commandParser :: Parser Command
+commandParser = hsubparser subcmds
+  where
+    subcmds :: Mod CommandFields Command
+    subcmds =
+      mconcat
+        [ command "build"  (info ((CmdBuild <$> buildOptsParser) <**> helper)   (progDesc "Compile Haskell targets with live rendering"))
+        , command "watch"  (info ((CmdWatch . WatchOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Continuous rebuild on file modification (zen view by default)"))
+        , command "why"    (info ((CmdWhy <$> whyOptsParser) <**> helper)       (progDesc "Explain rebuild reasons and inspect interface diffs"))
+        , command "replay" (info ((CmdReplay <$> replayOptsParser) <**> helper) (progDesc "Replay a recorded Event Protocol v1 JSON log trace"))
+        , command "stats"  (info ((CmdStats <$> statsOptsParser) <**> helper)   (progDesc "Display estimate accuracy, slowest and heaviest module metrics"))
+        , command "theme"  (info ((CmdTheme . ThemeOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Manage, preview, and verify WCAG 2.1 contrast for terminal themes"))
+        , command "doctor" (info (pure CmdDoctor <**> helper)                 (progDesc "Verify environment, compiler, terminal features, and hinsight gate"))
+        ]
+
+-- | Top-level 'ParserInfo' for generated @--help@, shell completions, and man pages.
+buildrParserInfo :: Bool -> ParserInfo Command
+buildrParserInfo isPlugin =
+  info (commandParser <**> helper)
+    ( fullDesc
+   <> header ( "buildr v" <> buildrVersionString
+            <> " — compilation renderer and build front-end for Haskell"
+            <> (if isPlugin then " (cabal external command mode)" else "") )
+    )
+
+-- | Split build tokens into buildr-owned flags/targets and unrecognized Cabal flags
+-- while keeping everything after @--@ verbatim as Cabal passthrough args.
+splitBuildAndCabal :: [String] -> ([String], [String])
+splitBuildAndCabal raw =
+  let (beforeDD, afterDD) = break (== "--") raw
+      passthroughDD = drop 1 afterDD
+      (buildrToks, cabalToks) = go beforeDD [] []
+  in (reverse buildrToks, reverse cabalToks <> passthroughDD)
+  where
+    buildrValueFlags = ["--view", "--errors", "--json", "--record", "--theme", "--cabal-arg"]
+    buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--theme=", "--cabal-arg="]
+    buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary"]
+    go [] bAcc cAcc = (bAcc, cAcc)
+    go (t : ts) bAcc cAcc
+      | t `elem` buildrValueFlags = case ts of
+          (v : rest) -> go rest (v : t : bAcc) cAcc
+          []         -> go [] (t : bAcc) cAcc
+      | any (`isPrefixOf` t) buildrEqPrefixes = go ts (t : bAcc) cAcc
+      | t `elem` buildrSwitchFlags = go ts (t : bAcc) cAcc
+      | "-" `isPrefixOf` t = go ts bAcc (t : cAcc)
+      | otherwise = go ts (t : bAcc) cAcc
+
+-- | Purely partitions and interprets command-line arguments using @optparse-applicative@.
 partitionCliArgs :: Bool -> [String] -> CliInvocation
 partitionCliArgs isPlugin args = case args of
   [] ->
@@ -174,147 +302,57 @@ partitionCliArgs isPlugin args = case args of
       then InvokeCommand (CmdBuild defaultCliBuildOpts)
       else InvokeHelp Nothing
 
-  ("--help":_) -> InvokeHelp Nothing
-  ("-h":_)     -> InvokeHelp Nothing
-  ("help":remArgs) -> case remArgs of
-    (sub:_) -> InvokeHelp (Just sub)
-    []      -> InvokeHelp Nothing
+  ("--help" : _) -> InvokeHelp Nothing
+  ("-h" : _)     -> InvokeHelp Nothing
+  ("help" : remArgs) -> case remArgs of
+    (sub : _) -> InvokeHelp (Just sub)
+    []        -> InvokeHelp Nothing
 
-  ("--version":_) -> InvokeVersion
-  ("-v":remArgs)
+  ("--version" : _) -> InvokeVersion
+  ("-v" : remArgs)
     | null remArgs -> InvokeVersion
     | isPlugin     -> parseAsBuild args
     | otherwise    -> InvokeVersion
-  ("version":_)   -> InvokeVersion
+  ("version" : _) -> InvokeVersion
 
-  (firstArg:rest) ->
-    case firstArg of
-      "build"  -> parseAsBuild rest
-      "watch"  -> InvokeCommand (CmdWatch (WatchOpts rest))
-      "why"    -> parseAsWhy rest
-      "replay" -> parseAsReplay rest
-      "stats"  -> parseAsStats rest
-      "theme"  -> InvokeCommand (CmdTheme (ThemeOpts rest))
-      "doctor" -> InvokeCommand CmdDoctor
-      _        ->
-        case findQueryArg args of
-          Just qtype -> InvokeCabalQuery qtype args
-          Nothing    -> parseAsBuild args
+  (firstArg : rest) -> case firstArg of
+    "build"  -> parseAsBuild rest
+    "watch"  -> InvokeCommand (CmdWatch (WatchOpts rest))
+    "theme"  -> InvokeCommand (CmdTheme (ThemeOpts rest))
+    "doctor" -> InvokeCommand CmdDoctor
+    "why"    -> runSubparser args
+    "replay" -> runSubparser args
+    "stats"  -> runSubparser args
+    _        -> case findQueryArg args of
+                  Just qtype -> InvokeCabalQuery qtype args
+                  Nothing    -> parseAsBuild args
   where
     findQueryArg [] = Nothing
-    findQueryArg (x:xs) = case isCabalQueryArg x of
-      Just qt -> Just qt
-      Nothing -> findQueryArg xs
+    findQueryArg (x : xs) = isCabalQueryArg x <|> findQueryArg xs
 
-    parseAsWhy = \case
-      (m:remA) ->
-        let (u, _) = extractUnitOpt remA Nothing []
-        in InvokeCommand (CmdWhy (WhyOpts m u))
-      [] -> InvokeFailure "Error: 'why' command requires a MODULE name. See 'buildr why --help'."
+    pPrefs = prefs (showHelpOnError <> noBacktrack)
 
-    extractUnitOpt [] accU accRest = (accU, reverse accRest)
-    extractUnitOpt ("--unit":u:xs) _ accRest = extractUnitOpt xs (Just u) accRest
-    extractUnitOpt (x:xs) accU accRest = extractUnitOpt xs accU (x:accRest)
-
-    parseAsReplay = \case
-      (file:remA) ->
-        case extractViewModeE remA ViewDashboard of
-          Left err -> InvokeFailure err
-          Right mode ->
-            let mTheme = extractThemeOpt remA Nothing
-                speed = case dropWhile (/= "--speed") remA of
-                  (_ : v : _) | Just x <- readMaybe v -> x
-                  _                                   -> 1
-            in InvokeCommand (CmdReplay (ReplayOpts file mode mTheme speed ("--paused" `elem` remA) ("--final" `elem` remA)))
-      [] -> InvokeFailure "Error: 'replay' command requires a FILE.jsonl path."
-
-    extractThemeOpt [] acc = acc
-    extractThemeOpt ("--theme":t:_) _ = Just t
-    extractThemeOpt (arg:xs) acc
-      | "--theme=" `isPrefixOf` arg = Just (drop 8 arg)
-      | otherwise = extractThemeOpt xs acc
-
-    extractViewModeE [] def = Right def
-    extractViewModeE (arg:remA) def
-      | arg == "--view" = case remA of
-          (v:_) -> parseViewModeE v
-          []    -> Left "Missing argument for '--view' flag."
-      | "--view=" `isPrefixOf` arg = parseViewModeE (drop 7 arg)
-      | otherwise = extractViewModeE remA def
-
-    parseAsStats = \case
-      ("--project":d:_) -> InvokeCommand (CmdStats (StatsOpts (Just d)))
-      []                -> InvokeCommand (CmdStats (StatsOpts Nothing))
-      _                 -> InvokeCommand (CmdStats (StatsOpts Nothing))
+    runSubparser toks =
+      case execParserPure pPrefs (buildrParserInfo isPlugin) toks of
+        Success cmd -> InvokeCommand cmd
+        Failure failure ->
+          let (msg, _) = renderFailure failure (if isPlugin then "cabal buildr" else "buildr")
+          in InvokeFailure (T.pack msg)
+        CompletionInvoked _ -> InvokeHelp Nothing
 
     parseAsBuild rawTokens =
-      case foldTokens rawTokens defaultCliBuildOpts of
-        Left err   -> InvokeFailure err
-        Right opts -> case validateTraceTargets (cboRecordFile opts) (cboJsonSink opts) of
-          Left cfgErr -> InvokeFailure (describeConfigError cfgErr)
-          Right ()    -> InvokeCommand (CmdBuild opts)
-
-    foldTokens [] opts = Right opts
-    foldTokens ("--":passthrough) opts =
-      Right opts { cboCabalArgs = cboCabalArgs opts <> passthrough }
-    foldTokens (tok:remTokens) opts
-      | tok == "--view" = case remTokens of
-          (v:rest) -> case parseViewModeE v of
-            Right vm -> foldTokens rest opts { cboViewMode = Just vm }
-            Left err -> Left err
-          [] -> Left "Missing argument for '--view' flag."
-      | tok == "--errors" = case remTokens of
-          (s:rest) -> case parseErrorStyleE s of
-            Right es -> foldTokens rest opts { cboErrorStyle = Just es }
-            Left err -> Left err
-          [] -> Left "Missing argument for '--errors' flag."
-      | tok == "--keep-going" = foldTokens remTokens opts { cboKeepGoing = Just True }
-      | tok == "--no-keep-going" = foldTokens remTokens opts { cboKeepGoing = Just False }
-      | tok == "--explain-holes" = foldTokens remTokens opts { cboExplainHoles = Just True }
-      | tok == "--no-explain-holes" = foldTokens remTokens opts { cboExplainHoles = Just False }
-      | tok == "--json" = case remTokens of
-          (j:rest) -> foldTokens rest opts { cboJsonSink = Just j }
-          []       -> Left "Missing argument for '--json' flag."
-      | tok == "--record" = case remTokens of
-          (r:rest) -> foldTokens rest opts { cboRecordFile = Just r }
-          []       -> Left "Missing argument for '--record' flag."
-      | tok == "--theme" = case remTokens of
-          (t:rest) -> foldTokens rest opts { cboThemeName = Just t }
-          []       -> Left "Missing argument for '--theme' flag."
-      | tok == "--cabal-arg" = case remTokens of
-          (a:rest) -> foldTokens rest opts { cboCabalArgs = cboCabalArgs opts <> [a] }
-          []       -> Left "Missing argument for '--cabal-arg' flag."
-      | "--view=" `isPrefix` tok =
-          case parseViewModeE (drop 7 tok) of
-            Right vm -> foldTokens remTokens opts { cboViewMode = Just vm }
-            Left err -> Left err
-      | "--errors=" `isPrefix` tok =
-          case parseErrorStyleE (drop 9 tok) of
-            Right es -> foldTokens remTokens opts { cboErrorStyle = Just es }
-            Left err -> Left err
-      | "--json=" `isPrefix` tok =
-          foldTokens remTokens opts { cboJsonSink = Just (drop 7 tok) }
-      | "--record=" `isPrefix` tok =
-          foldTokens remTokens opts { cboRecordFile = Just (drop 9 tok) }
-      | "--theme=" `isPrefix` tok =
-          foldTokens remTokens opts { cboThemeName = Just (drop 8 tok) }
-      | tok == "-k" = foldTokens remTokens opts { cboKeepGoing = Just True }
-      | tok == "--summary" = foldTokens remTokens opts { cboSummary = True }
-      | tok `elem` ["--help", "-h"] =
-          foldTokens remTokens opts
-      | "-" `isPrefix` tok =
-          foldTokens remTokens opts { cboCabalArgs = cboCabalArgs opts <> [tok] }
-      | otherwise =
-          foldTokens remTokens opts { cboTargets = cboTargets opts <> [tok] }
-
-    isPrefix p s = take (length p) s == p
-
-    parseViewModeE = parseViewModeText . T.pack
-
-    parseErrorStyleE = \case
-      "classic"  -> Right ErrorClassic
-      "friendly" -> Right ErrorFriendly
-      other      -> Left ("Unknown error style: '" <> T.pack other <> "'. Expected one of: classic, friendly.")
+      let (buildrToks, cabalToks) = splitBuildAndCabal rawTokens
+          pInfo = info buildOptsParser fullDesc
+      in case execParserPure pPrefs pInfo buildrToks of
+           Success opts ->
+             let merged = opts { cboCabalArgs = cboCabalArgs opts <> cabalToks }
+             in case validateTraceTargets (cboRecordFile merged) (cboJsonSink merged) of
+                  Left cfgErr -> InvokeFailure (describeConfigError cfgErr)
+                  Right ()    -> InvokeCommand (CmdBuild merged)
+           Failure failure ->
+             let (msg, _) = renderFailure failure (if isPlugin then "cabal buildr" else "buildr build")
+             in InvokeFailure (T.pack msg)
+           CompletionInvoked _ -> InvokeHelp (Just "build")
 
 -- | Rejects identical @--record@ and @--json@ sink paths (audit F-02).
 validateTraceTargets :: Maybe FilePath -> Maybe FilePath -> Either ConfigError ()
@@ -322,52 +360,16 @@ validateTraceTargets (Just a) (Just b)
   | normalise a == normalise b = Left (ConfigDuplicateTraceSink a b)
 validateTraceTargets _ _ = Right ()
 
--- | Formats detailed CLI help for standalone and Cabal external command modes.
+-- | Formats CLI help generated by @optparse-applicative@ for top-level or subcommand topics.
 formatCliHelp :: Bool -> Maybe String -> String
-formatCliHelp isPlugin maybeTopic = case maybeTopic of
-  Just "build"  -> "Usage: " <> cmdPrefix <> " build [TARGETS] [--view VIEW] [--errors STYLE] [--keep-going] [--explain-holes] [--json FILE] [--record FILE] [--theme NAME] [--summary] [-- CABAL-ARGS...]\n\n"
-               <> "Compile Haskell targets with real-time reactive visualization.\n"
-  Just "watch"  -> "Usage: " <> cmdPrefix <> " watch [TARGETS]\n\nRebuild targets automatically on source change (zen view by default).\n"
-  Just "why"    -> "Usage: " <> cmdPrefix <> " why MODULE [--unit U]\n\nInspect interface diffs and understand why GHC recompiled a module.\n"
-  Just "replay" -> "Usage: " <> cmdPrefix <> " replay FILE.jsonl [--view VIEW] [--speed N] [--paused] [--final]\n\nReplay a recorded Event Protocol v1 build trace at its original timing.\nKeys: space pause, n/p step forward/back, +/- speed, g/G start/end, q quit.\n--final prints only the end state (always used when stdout is not a terminal).\n"
-  Just "stats"  -> "Usage: " <> cmdPrefix <> " stats [--project DIR]\n\nDisplay estimation accuracy, timings, and slowest/heaviest modules.\n"
-  Just "theme"  -> "Usage: " <> cmdPrefix <> " theme [list|preview|check|use]\n\nInspect, preview, and test terminal themes.\n"
-  Just "doctor" -> "Usage: " <> cmdPrefix <> " doctor\n\nCheck GHC, Cabal, terminal capabilities, and hinsight integration.\n"
-  _ -> unlines
-    [ "buildr v" <> buildrVersionString <> " — compilation renderer and build front-end for Haskell"
-    , ""
-    , "Usage:"
-    , if isPlugin
-        then "  cabal buildr [TARGETS] [OPTIONS...] [-- CABAL-ARGS...]"
-        else "  buildr build [TARGETS] [OPTIONS...] [-- CABAL-ARGS...]"
-    , "  " <> cmdPrefix <> " <command> [ARGS...]"
-    , ""
-    , "Available Commands:"
-    , "  build    Compile Haskell targets with live rendering (default for 'cabal buildr')"
-    , "  watch    Continuous rebuild on file modification (zen view by default)"
-    , "  why      Explain rebuild reasons and inspect interface diffs"
-    , "  replay   Replay a recorded Event Protocol v1 JSON log trace"
-    , "  stats    Display estimate accuracy, slowest and heaviest module metrics"
-    , "  theme    Manage, preview, and verify WCAG 2.1 contrast for terminal themes"
-    , "  doctor   Verify environment, compiler, terminal features, and hinsight gate"
-    , ""
-    , "Build Options:"
-    , "  --view VIEW            Select view: " <> T.unpack (T.intercalate ", " (map viewModeName allViewModes)) <> " (default: dashboard)"
-    , "  --errors STYLE         Select diagnostic layout: classic, friendly"
-    , "  --keep-going           Continue compiling unaffected modules after an error"
-    , "  --no-keep-going        Halt compilation immediately on first error"
-    , "  --explain-holes        Automatically parse and explain typed-hole candidates"
-    , "  --json FILE|-          Stream Event Protocol v1 JSON to a file or stdout"
-    , "  --record FILE.jsonl    Record deterministic event trace for later replay"
-    , "  --theme NAME           Set terminal visual palette (e.g. rasika)"
-    , "  --summary              Always print the full summary (a no-op build prints one line)"
-    , ""
-    , "Cabal Pass-through:"
-    , "  Any unfamiliar Cabal options (e.g. -j4, --enable-tests, --dry-run) and"
-    , "  all arguments following '--' are passed directly through to Cabal."
-    ]
-  where
-    cmdPrefix = if isPlugin then "cabal buildr" else "buildr"
+formatCliHelp isPlugin maybeTopic =
+  let progName = if isPlugin then "cabal buildr" else "buildr"
+      toks = case maybeTopic of
+        Just sub | sub `elem` ["build", "watch", "why", "replay", "stats", "theme", "doctor"] -> [sub, "--help"]
+        _ -> ["--help"]
+  in case execParserPure (prefs mempty) (buildrParserInfo isPlugin) toks of
+       Failure failure -> fst (renderFailure failure progName)
+       _               -> "buildr v" <> buildrVersionString
 
 -- | Formats version identification for buildr.
 formatCliVersion :: String
@@ -376,5 +378,5 @@ formatCliVersion = "buildr v" <> buildrVersionString
 -- | Safe extraction of the first line from a multiline string without partial functions.
 safeFirstLine :: String -> String
 safeFirstLine s = case lines s of
-  (l:_) -> l
-  []    -> "unknown"
+  (l : _) -> l
+  []      -> "unknown"
