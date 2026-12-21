@@ -1,60 +1,181 @@
 -- |
 -- Module      : Main
--- Description : Entrypoint for the buildr-bench benchmark suite (B1, B2, B4, B8).
+-- Description : tasty-bench entrypoint for B1, B2, and B8 performance benchmarks (audit M-14).
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Runs the automated benchmark criteria moved out of @buildr-test@ (audit M-04).
--- Migrating to @tasty-bench@ with regression-percentage alerts is tracked in M-14.
+-- Measures buildr's own performance using @tasty-bench@ instead of pass/fail
+-- millisecond thresholds inside @cabal test@. CI uploads CSV results as
+-- artifacts for regression tracking (audit M-14).
+--
+-- The B4 transparency correctness invariant (byte-identical artifacts and zero
+-- rebuilds) lives in @buildr-test@ so it stays a hard correctness gate.
 module Main (main) where
 
-import Buildr.Benchmark
-  ( BenchmarkOutcome (..)
-  , calculatePercentile
-  , computeBuildOverheadPct
-  , runAllBenchmarks
+import Buildr.Error (describeIpcError)
+import Buildr.Event
+  ( DiagnosticPayload (..)
+  , DiagnosticSeverity (..)
+  , Event (..)
+  , EventPayload (..)
+  , EventSource (..)
+  , ModuleName (..)
+  , PackageName (..)
+  , PlanUnit (..)
+  , SourceSpan (..)
+  , UnitId (..)
+  , UnitStyle (..)
+  , ValueKind (..)
+  , mkEvent
   )
-import Control.Monad (forM_)
+import Buildr.Exception (ignoreSync)
+import Buildr.Ipc
+  ( IpcServerHandle
+  , createPrivateSessionDir
+  , sendIpcEvent
+  , sessionEndpoint
+  , startIpcServer
+  , stopIpcServer
+  )
+import Buildr.Model (BuildModel, applyEvent, initialModel)
+import Buildr.Render.Diagnostic (formatDiagnostic)
+import Buildr.Terminal (defaultDimensions)
+import Buildr.View
+  ( renderGraphViewWithDims
+  , renderLinearView
+  , renderMosaicViewWithDims
+  , renderZenView
+  )
+import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (bracket, evaluate, throwIO)
+import Data.Int (Int64)
 import qualified Data.Text as T
-import System.Exit (exitFailure, exitSuccess)
-import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
+import System.Directory (removeDirectoryRecursive)
+import System.Timeout (timeout)
+import Test.Tasty.Bench (bench, bgroup, defaultMain, whnf, whnfIO)
 
 main :: IO ()
 main = do
-  hSetBuffering stdout LineBuffering
-  putStrLn "=========================================================="
-  putStrLn "  buildr Benchmark Suite (B1, B2, B4, B8)"
-  putStrLn "=========================================================="
-  let mathOk = checkPureHelpers
-  unlessOk "Pure benchmark helpers" mathOk
-  outcomes <- runAllBenchmarks
-  forM_ outcomes $ \bo -> do
-    let statusStr = if boPassed bo then "PASS" else "FAIL"
-    putStrLn ("  [" <> T.unpack (boCriterion bo) <> "] " <> T.unpack (boName bo) <> ": " <> statusStr)
-    putStrLn ("      Target:   " <> T.unpack (boTarget bo))
-    putStrLn ("      Measured: " <> T.unpack (boMeasured bo))
-    putStrLn ("      Details:  " <> T.unpack (boDetails bo))
-  if mathOk && all boPassed outcomes
-    then do
-      putStrLn "\nAll benchmark checks PASSED."
-      exitSuccess
-    else do
-      putStrLn "\nBenchmark suite FAILED."
-      exitFailure
+  let diags200 = sampleDiagnostics 200
+  _ <- evaluate (length diags200)
+  model1000 <- evaluate buildModel1000
+  bracket setupIpc teardownIpc $ \(sessDir, _srv, var) ->
+    defaultMain
+      [ bgroup "B1-diagnostic-pipeline"
+          [ bench "single-event-format-zen" $ whnf runB1Single sampleDiag
+          , bench "batch-200" $ whnfIO (runB1Batch diags200)
+          ]
+      , bench "B2-ipc-event-roundtrip-100" $
+          whnfIO (runB2RoundTrips (sessionEndpoint sessDir) var 100)
+      , bgroup "B8-render-1000-modules"
+          [ bench "graph"  $ whnf (T.length . renderGraphViewWithDims defaultDimensions Nothing) model1000
+          , bench "zen"    $ whnf (T.length . renderZenView) model1000
+          , bench "mosaic" $ whnf (T.length . renderMosaicViewWithDims defaultDimensions) model1000
+          , bench "linear" $ whnf (T.length . renderLinearView) model1000
+          ]
+      ]
 
-checkPureHelpers :: Bool
-checkPureHelpers =
-  let xs = [1.0, 2.0, 3.0, 4.0, 5.0]
-      pctOk = calculatePercentile 0.0 xs == Just 1.0
-           && calculatePercentile 100.0 xs == Just 5.0
-           && calculatePercentile 50.0 [] == Nothing
-      ovhOk = computeBuildOverheadPct 0 100 == 0.0
-           && computeBuildOverheadPct 50 100 == 50.0
-           && computeBuildOverheadPct 50 0 == 0.0
-  in pctOk && ovhOk
+sampleDiag :: DiagnosticPayload
+sampleDiag =
+  DiagnosticPayload
+    SeverityError
+    (Just 30001)
+    (SourceSpan "src/Module1.hs" 2 5 2 20)
+    [ "Couldn't match expected type 'Text' with actual type 'String'"
+    , "In the expression: putStrLn msg"
+    ]
+    ["Use Data.Text.pack", "Enable OverloadedStrings"]
+    (Just "-Wtype-defaults")
 
-unlessOk :: String -> Bool -> IO ()
-unlessOk _ True = pure ()
-unlessOk label False = putStrLn ("  [FAIL] " <> label)
+sampleDiagnostics :: Int -> [DiagnosticPayload]
+sampleDiagnostics n =
+  [ DiagnosticPayload
+      SeverityError
+      (Just (30000 + i))
+      (SourceSpan ("src/Module" <> show i <> ".hs") (i + 1) 5 (i + 1) 20)
+      [ "Couldn't match expected type 'Text' with actual type 'String'"
+      , "In the expression: putStrLn msg"
+      ]
+      ["Use Data.Text.pack", "Enable OverloadedStrings"]
+      (Just "-Wtype-defaults")
+  | i <- [1 .. n]
+  ]
+
+runB1Single :: DiagnosticPayload -> Int
+runB1Single d =
+  let ev = mkEvent 0 0 SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
+      m' = applyEvent initialModel ev
+  in T.length (formatDiagnostic d) + T.length (renderZenView m')
+
+runB1Batch :: [DiagnosticPayload] -> IO Int
+runB1Batch = go initialModel 0 0
+  where
+    go _ _ acc [] = pure acc
+    go !model !i acc (d : ds) = do
+      let ev = mkEvent (i :: Int64) i SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
+      model' <- evaluate (applyEvent model ev)
+      n1 <- evaluate (T.length (formatDiagnostic d))
+      n2 <- evaluate (T.length (renderZenView model'))
+      go model' (i + 1) (acc + n1 + n2) ds
+
+setupIpc :: IO (FilePath, IpcServerHandle, MVar ())
+setupIpc = do
+  dirE <- createPrivateSessionDir
+  case dirE of
+    Left err -> throwIO (userError ("IPC session dir failed: " <> T.unpack (describeIpcError err)))
+    Right sessDir -> do
+      var <- newEmptyMVar
+      srvE <- startIpcServer (sessionEndpoint sessDir) (\_ -> putMVar var ())
+      case srvE of
+        Left err -> do
+          ignoreSync (removeDirectoryRecursive sessDir)
+          throwIO (userError ("IPC server failed: " <> T.unpack (describeIpcError err)))
+        Right srv -> pure (sessDir, srv, var)
+
+teardownIpc :: (FilePath, IpcServerHandle, MVar ()) -> IO ()
+teardownIpc (sessDir, srv, _) = do
+  ignoreSync (stopIpcServer srv)
+  ignoreSync (removeDirectoryRecursive sessDir)
+
+runB2RoundTrips :: FilePath -> MVar () -> Int -> IO Int
+runB2RoundTrips endpoint var count = go 1 0
+  where
+    go !i !acc
+      | i > count = pure acc
+      | otherwise = do
+          let ev :: Event
+              ev = mkEvent (fromIntegral i) 0 SrcGhc ValueObserved
+                (PayloadModuleStarted "u1" (ModuleName ("Mod." <> T.pack (show i))) i count ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
+          sendRes <- sendIpcEvent endpoint ev
+          case sendRes of
+            Left err -> throwIO (userError ("IPC send failed: " <> T.unpack (describeIpcError err)))
+            Right () -> do
+              mGot <- timeout 2_000_000 (takeMVar var)
+              case mGot of
+                Nothing -> throwIO (userError "IPC receive timed out after 2s")
+                Just () -> go (i + 1) (acc + 1)
+
+buildModel1000 :: BuildModel
+buildModel1000 =
+  let unitCount = 20 :: Int
+      modsPerUnit = 50 :: Int
+      units =
+        [ PlanUnit (UnitId ("u-" <> T.pack (show u))) (PackageName ("pkg-" <> T.pack (show u))) "0.1.0" "lib" StyleLocal [] Nothing
+        | u <- [1 .. unitCount]
+        ]
+      planEvent = mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady units)
+      startEvents =
+        [ mkEvent (fromIntegral (u * 1000 + m)) 0 SrcGhc ValueObserved
+            (PayloadModuleStarted
+              (UnitId ("u-" <> T.pack (show u)))
+              (ModuleName ("Module." <> T.pack (show u) <> "." <> T.pack (show m)))
+              m modsPerUnit
+              ("src/Mod" <> show m <> ".hs")
+              ("Mod" <> show m <> ".o")
+              Nothing)
+        | u <- [1 .. unitCount]
+        , m <- [1 .. modsPerUnit]
+        ]
+  in foldl' applyEvent (applyEvent initialModel planEvent) startEvents

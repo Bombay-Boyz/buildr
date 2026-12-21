@@ -51,9 +51,15 @@ jobs:
         timeout-minutes: 3
         run: cabal --project-file=cabal.project.ci test --test-show-details=direct
 
-      - name: Benchmarks (B1, B2, B4, B8)
-        timeout-minutes: 3
-        run: cabal --project-file=cabal.project.ci bench
+      - name: Benchmarks (tasty-bench B1, B2, B8)
+        timeout-minutes: 5
+        run: cabal --project-file=cabal.project.ci bench --benchmark-options="--csv bench-results.csv --timeout 10"
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ runner.os }}-ghc-${{ matrix.ghc }}
+          path: bench-results.csv
 
       - name: Type-check Windows branches against Win32 stubs
         if: runner.os == 'Linux'
