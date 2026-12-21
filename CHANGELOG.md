@@ -13,6 +13,18 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
 - **Async-exception safety:** Added `Buildr.Exception` (`trySync`, `tryIO`, `handleIO`, `ignoreIO`, `ignoreSync`, `renderException`) and migrated synchronous exception handling across the codebase so async exceptions always propagate.
 - **Total critical-path ordering:** Introduced `Buildr.Dashboard.Topo` / `mkTopo` to validate and deduplicate edges explicitly, surface dropped dangling/self/duplicate edges in `cpPartialGraph`, and eliminate partial `Map.!` / `minimum` / `maximum` calls.
 
+### Architecture, Packaging & Tooling
+- **Internal library split (`M-04`):** Split `buildr.cabal` into 5 private internal libraries (`buildr-protocol`, `buildr-core`, `buildr-render`, `buildr-ipc`, `buildr-cli`) with dedicated `src-*` source directories; narrowed the public `buildr` library to `Buildr.Core` (+ re-exports of the 9 stable API modules) with zero IO/OS dependencies; moved benchmarks into `benchmark buildr-bench` (`bench/`).
+- **Platform separation (`M-05`):** Moved all POSIX/Windows code behind `src-posix/Buildr/Platform/` and `src-windows/Buildr/Platform/` (`Fs`, `Ipc`, `Shim`, `Signal`, `Terminal`) selected via `if os(windows)` in `buildr.cabal`; removed `CPP` from `default-extensions` (zero CPP directives remain in non-test sources).
+- **Maintained TOML & CLI parsers (`M-06`):** Replaced the hand-rolled TOML parser in `Buildr.Config` with `toml-reader` (strict value types; rejects unknown keys in top-level and active sections while ignoring unrelated sections like `[custom]`). Replaced manual CLI parsing in `Buildr.Cli.Args` with `optparse-applicative` while preserving `--` and unrecognized Cabal flag passthrough.
+- **Windows FFI consolidation & hardening (`M-07`):** Consolidated remaining Windows FFI into `Buildr.Platform.Win32` using `CApiFFI`, reused `System.Win32.File.closeHandle`, added owner-only `SECURITY_ATTRIBUTES` DACL (`D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)`) for Named Pipes, switched Windows session dirs to PID + clock + 128-bit random nonce, and added a 64-client concurrent IPC + platform runtime test (`runWindowsRuntimeTests`). *Windows CI runtime confirmation remains pending.*
+- **Event-driven watch mode (`M-10`):** Added `WatchBackend` (`fsnotifyBackend` via `System.FSNotify` + `pollingBackend` fallback + `selectWatchBackend` probe) in `Buildr.Cli.Watch`; `buildr watch` now reports which backend is active and verifies events against content-aware FNV-1a snapshots. *Windows pipe-accept spike remains open.*
+- **IPC worker leak fix:** Held the `workers` map lock across `asyncWithUnmask` and `Map.insert` in `spawnWorker` and forced map updates strictly (`$!`) inside `modifyMVar_`, eliminating a race and lazy thunk chain that retained finished `Async`/`ThreadId`/TSO stacks (`B2` peak memory dropped from `1.6–3.2 GB` to `12 MB` over 100k connections).
+- **RTS tuning (`L-02`):** Changed `buildr` / `cabal-buildr` RTS options from `-N` to `-N2 -qn2 -A16m` (46% less CPU time, 34% lower elapsed time, and 43.5% → 56.8% elapsed productivity on a 1.5 MB trace on macOS arm64 / GHC 9.10.3).
+- **Canonical Event Protocol v1 dialect (`L-08`):** Dropped legacy fallback field aliases from `Buildr.Event.Protocol` and migrated `fixtures/sample-success.jsonl` and `fixtures/sample-failure.jsonl` to canonical keys (1,305 events across 13 files validated with 0 errors).
+- **Test & benchmark harness (`M-11`, `M-14`, `M-13`):** Migrated `buildr-test` to `tasty` / `tasty-hunit` / `tasty-quickcheck` (preserving `B4` transparency as a hard test), moved `B1`/`B2`/`B8` to `tasty-bench` with CI CSV artifact uploads, and added `test/Audit/Stress.hs` (8 fast fuzz, chunk-invariance, extreme-dims, Unicode-adversary, clock-anomaly, 1 MB TOML, back-pressure, and 32-worker stress checks). Total suite: 143 passing tests.
+- **CI supply-chain hardening (`M-15`):** Pinned all GitHub Actions in `.github/workflows/ci.yml` to 40-char commit SHAs, added `bench` CSV artifact upload, updated `hlint` paths for `src-*`/`bench`, and added a `fourmolu --mode check` job (`continue-on-error: true` until first format pass).
+
 ### Packaging, CI & Governance
 - Removed `flags: +dev` (`-Werror`) from `cabal.project` so end-user installs stay resilient across GHC versions; moved strict `-Werror`, tests, benchmarks, and pinned `index-state` into `cabal.project.ci`.
 - Added `extra-source-files` for fixtures/examples and `test/TestPaths.hs` (`BUILDR_TEST_ROOT`, fail-loud missing fixtures) so tests run from unpacked `sdist` tarballs.
@@ -40,6 +52,7 @@ First release of `buildr`: a compilation renderer and build front-end for Haskel
 - **Examples & scripts:** Recorded demo traces under `examples/`, non-Haskell `examples/clang-producer` example, portable `scripts/bench-overhead.sh`, `scripts/test-resize.py`, `scripts/record-demo-traces.sh`, and `scripts/typecheck-windows.sh`.
 
 ### Known Limitations Before Final Tag
-- Windows runtime verification on `windows-latest` CI (plus owner-only pipe ACL hardening) is pending confirmation.
+- Windows runtime verification on `windows-latest` CI remains pending confirmation (owner-only pipe ACL, random nonce, `CApiFFI` consolidation, and 64-client test are implemented in `Buildr.Platform.Win32` / `runWindowsRuntimeTests`).
+- Windows Named Pipe accept still uses `PIPE_NOWAIT` polling (`M-10` spike pending on Windows).
 - Interactive terminal matrix (`iTerm2`, `Terminal.app`, `Ghostty`, `tmux`) and usability study remain to be completed.
 - Replace `YYYY-mm-dd` when cutting the `0.1.0.0` tag.

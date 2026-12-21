@@ -44,8 +44,8 @@
 * **Process Group Signal Safety**:
   * Intercepts `SIGINT`/`SIGTERM` and propagates signals to the Cabal/GHC process group.
   * Restores cursor, echo, and line buffering under all abrupt exit paths.
-* **Phase 3 Standards & Cross-Platform Support**:
-  * Windows: Named Pipe IPC, atomic `.exe` copy shim, kill-on-close Job Object, and VT processing startup are implemented; runtime test verification on Windows CI is still pending — see [Platform support](#platform-support).
+* **Event-driven Watch Mode**: `buildr watch` uses `System.FSNotify` (kqueue/inotify/`ReadDirectoryChangesW`) with automatic capability-probed fallback to polling, verified with content-aware FNV-1a snapshots.
+* **Windows**: Named Pipe IPC (owner-only `SECURITY_ATTRIBUTES` DACL, `PIPE_REJECT_REMOTE_CLIENTS`, PID + clock + 128-bit random nonce), atomic `.exe` copy shim, kill-on-close Job Object, and VT processing startup are implemented via consolidated `CApiFFI` bindings in `Buildr.Platform.Win32`; runtime test verification on Windows CI is still pending — see [Platform support](#platform-support).
   * Editor Protocol: LSP 3.17 diagnostic translation and `$/progress` notifications for editor plugins.
   * An RFC proposal for structured event streaming in `cabal-install` ([docs/cabal-upstream-proposal.md](docs/cabal-upstream-proposal.md)).
 
@@ -105,13 +105,14 @@ Delete `buildr.toml` from projects and `~/.config/buildr/` if you created them.
 
 ### 1. Build and Test
 ```bash
-# Default (no -Werror; cabal.project sets tests: False)
+# Default (no -Werror; cabal.project sets tests: False, benchmarks: False)
 cabal build all
 cabal test --enable-tests
 
 # Strict CI/development profile (enables -Werror, tests, and benchmarks)
 cabal --project-file=cabal.project.ci build all --enable-tests
 cabal --project-file=cabal.project.ci test --test-show-details=direct
+cabal --project-file=cabal.project.ci bench
 ```
 
 ### 2. Standalone Invocation
@@ -220,7 +221,7 @@ theme = "rasika"          # rasika | plain
 
 | Capability | Linux / macOS | Windows |
 |---|---|---|
-| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | Named Pipe `\\.\pipe\buildr-<session>` (local clients only; pre-created instance, handle cleanup on error, flushed client writes). The `ghc.exe` / `ghc-pkg.exe` shims are installed by atomic copy (skipping when size and mtime match), avoiding Developer Mode / admin symlink requirements. **Compiles in CI; runtime test pass pending.** |
+| Wrapper → buildr per-module events (IPC) | Unix domain socket in a private per-session directory (mode 0700) | Named Pipe `\\.\pipe\buildr-<session>` (owner-only `SECURITY_ATTRIBUTES` DACL, local clients only, PID + clock + 128-bit random nonce, pre-created instance, handle cleanup on error, flushed client writes). The `ghc.exe` / `ghc-pkg.exe` shims are installed by atomic copy (skipping when size and mtime match), avoiding Developer Mode / admin symlink requirements. **Compiles in CI; runtime test pass pending.** |
 | Cancelling the build tree | Signal forwarded to the Cabal process group | Child spawned in a Win32 Job Object (`use_process_jobs = True`) plus `withKillOnCloseJob` attaching `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` via Win32 FFI; `terminateProcess` ends the job. **Runtime test pass pending.** |
 | Terminal output | VT sequences | VT sequences after `enableVirtualTerminalProcessing` (`GetStdHandle`/`GetConsoleMode`/`SetConsoleMode` with `ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004`, called on startup in `buildr` and `cabal-buildr`). **Runtime test pass pending.** |
 
@@ -232,14 +233,14 @@ Layout and truncation count terminal **cells**, not code points: East Asian Wide
 
 ## Verification & Benchmark Criteria
 
-The test suite runs these on every `cabal test --enable-tests`. Figures below are one run on the reference machine noted; they are examples, not guarantees — re-run on your hardware.
+The test suite (`cabal test`, built with `tasty`) verifies invariants, audit regressions, fast fuzz/stress checks (`test/Audit/Stress.hs`), and **B4** transparency (143 tests total). Performance benchmarks (**B1**, **B2**, **B8**) run separately under `tasty-bench` via `cabal --project-file=cabal.project.ci bench` (uploading CSV artifacts in CI). Figures below are example runs on the reference machines noted — re-run on your hardware.
 
-| Metric | What is actually timed | Target | Example (GHC 9.10.1, aarch64 Linux, 4 cores) |
+| Metric | What is actually timed | Target | Example |
 |---|---|---|---|
-| **B1** Diagnostic pipeline latency | `applyEvent` + `formatDiagnostic` + `renderZenView`, fully forced, in-process. Excludes GHC, IPC and the terminal. | p95 < 50 ms | p95 ≈ 0.01 ms |
-| **B2** IPC event cost | One wrapper→server round trip per event over a real Unix socket (connect, send, decode, callback), 1,000 events | mean < 1 ms | mean ≈ 0.06 ms |
-| **B4** Transparency | Real `ghc` invocations with and without buildr's flags | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
-| **B8** Render cost | Forced render of each view at 1,000 modules, 50 frames per view; CPU % is *derived* (frame cost × the 15 fps cap) | derived < 3 % | Linux 2026-11-30: 0.49 ms; macOS arm64 2026-12-20 (GHC 9.10.3): `graph` 0.128 ms, worst view `mosaic` 0.349 ms (≈ 0.52 % derived at 15 fps) |
+| **B1** Diagnostic pipeline latency | `applyEvent` + `formatDiagnostic` + `renderZenView`, fully forced, in-process. Excludes GHC, IPC and the terminal. | p95 < 50 ms | macOS arm64 / GHC 9.10.3 (`tasty-bench`): single `1.51 μs`, batch-200 `572 μs` |
+| **B2** IPC event cost | Wrapper→server round trips over a real Unix socket (connect, send, decode, callback) | mean < 1 ms/event | macOS arm64 / GHC 9.10.3 (`tasty-bench`): 100 round trips `3.15 ms` (~`31.5 μs`/event, `12 MB` peak memory) |
+| **B4** Transparency | Real `ghc` invocations with and without buildr's flags (runs in `buildr-test`) | byte-identical `.o`, same ABI hash, 0 rebuilds | pass |
+| **B8** Render cost | Forced render of each view at 1,000 modules | derived < 3 % at 15 fps | macOS arm64 / GHC 9.10.3 (`tasty-bench`): `graph 130 μs`, `zen 32.5 μs`, `mosaic 349 μs`, `linear 13.2 μs` (≈ `0.52 %` derived worst case) |
 
 ### Build overhead (real cabal builds, `scripts/bench-overhead.sh`)
 
@@ -288,14 +289,17 @@ The live view redraws when something changes, capped at 15 times a second (~66.7
 
 After each build buildr prints what changed since the previous build of the same project: modules compiled versus up to date, new / resolved / unchanged warnings (matched by file, code and message, not line number), and wall-time and per-module changes. If the GHC version, cabal version or optimisation level differ it says the builds are not comparable, and why. Stored in `$XDG_CACHE_HOME/buildr/builds.json`.
 
-Run the complete invariant and benchmark suite:
+Run the test and benchmark suites:
 ```bash
-cabal test --enable-tests
+cabal --project-file=cabal.project.ci test --test-show-details=direct
+cabal --project-file=cabal.project.ci bench
 ```
 
 ---
 
 ## Architecture Overview
+
+`buildr.cabal` splits the codebase into 5 private internal libraries (`buildr-protocol`, `buildr-core`, `buildr-render`, `buildr-ipc` with `src-posix/`/`src-windows/`, and `buildr-cli`), exposing only the pure `Buildr.Core` facade from `lib:buildr`. Benchmarks live separately in `bench/` (`buildr-bench`).
 
 ```
                       ┌──────────────────────────────────────┐
@@ -329,11 +333,11 @@ cabal test --enable-tests
                    ┌─────────────────────┼─────────────────────┐
                    ▼                     ▼                     ▼
          ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐
-         │ Buildr.Dashboard │  │  Buildr.Editor   │  │ Buildr.Benchmark │
-         │  & Buildr.View   │  │(LSP 3.17 events &│  │(B1, B2, B4, B8   │
-         │(Dashboard/Graph/ │  │  diagnostics)    │  │ automated suite) │
-         │Zen/Mosaic/Plain/ │  └──────────────────┘  └──────────────────┘
-         │     Linear)      │
+         │ Buildr.Dashboard │  │  Buildr.Editor   │  │   buildr-bench   │
+         │  & Buildr.View   │  │(LSP 3.17 events &│  │ (tasty-bench B1, │
+         │(Dashboard/Graph/ │  │  diagnostics)    │  │ B2, B8; B4 in    │
+         │Zen/Mosaic/Plain/ │  └──────────────────┘  │   buildr-test)   │
+         │     Linear)      │                        └──────────────────┘
          └──────────────────┘
 ```
 
