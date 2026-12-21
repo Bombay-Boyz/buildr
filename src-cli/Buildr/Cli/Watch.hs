@@ -1,14 +1,14 @@
 -- |
 -- Module      : Buildr.Cli.Watch
--- Description : Watch-mode content-aware source scanning and generation-tracked loop.
+-- Description : Watch-mode content-aware source scanning and WatchBackend abstraction (audit F-05 / M-10).
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Content-aware polling snapshots and a generation-tracked watch coordinator
--- for @buildr watch@ (§18, audit F-05). Note: no OS fsnotify backend is linked
--- in this build; callers should disclose polling honestly.
+-- Content-aware snapshots and a generation-tracked watch coordinator for
+-- @buildr watch@ (§18, audit F-05 / M-10). Supports an OS event backend via
+-- @System.FSNotify@ with automatic capability-probed fallback to polling.
 module Buildr.Cli.Watch
   ( -- * Source & Ignore Predicates
     isSourceFile
@@ -23,6 +23,12 @@ module Buildr.Cli.Watch
   , fingerprintFile
   , scanSourceSnapshot
   , hasSnapshotChanges
+    -- * Watch Backends (audit M-10)
+  , WatchBackendKind (..)
+  , WatchBackend (..)
+  , pollingBackend
+  , fsnotifyBackend
+  , selectWatchBackend
     -- * Generation-Tracked Watch Coordinator (audit F-05)
   , WatcherConfig (..)
   , defaultWatcherConfig
@@ -30,17 +36,18 @@ module Buildr.Cli.Watch
   , WatchBuildResult (..)
   , WatcherHandle
   , withWatcher
+  , withWatcherWith
   , readWatcherState
   , waitForNextChange
   , runWatchLoop
+  , runWatchLoopWith
   ) where
 
-import Buildr.Exception (tryIO)
-import Control.Exception (displayException)
-import Control.Concurrent (threadDelay)
+import Buildr.Exception (tryIO, trySync)
+import Control.Concurrent (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar, takeMVar, threadDelay, tryPutMVar)
 import Control.Concurrent.Async (withAsync)
-import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
-import Control.Monad (foldM, forever, unless, when)
+import Control.Exception (displayException)
+import Control.Monad (foldM, forever, unless, void, when)
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as Map
@@ -56,7 +63,8 @@ import System.Directory
   , listDirectory
   )
 import System.Exit (ExitCode (..))
-import System.FilePath ((</>), takeExtension, takeFileName)
+import System.FilePath (splitDirectories, takeExtension, takeFileName, (</>))
+import qualified System.FSNotify as FSN
 import System.IO.Error (isDoesNotExistError)
 
 -- | Purely checks if a file is a source or project configuration file watched by buildr (§18).
@@ -187,7 +195,59 @@ scanSourceSnapshot root = do
 hasSnapshotChanges :: Map.Map FilePath FileFingerprint -> Map.Map FilePath FileFingerprint -> Bool
 hasSnapshotChanges a b = a /= b
 
--- | Timing parameters for the polling watcher and bounded debounce.
+-- | Active file-watching backend selected at runtime (audit M-10).
+data WatchBackendKind
+  = WatchBackendFsNotify
+  | WatchBackendPolling
+  deriving stock (Eq, Show)
+
+-- | Abstraction over how watch-mode change capture is driven.
+data WatchBackend = WatchBackend
+  { wbKind :: !WatchBackendKind
+  , wbRun  :: !(WatcherConfig -> IO SnapshotResult -> (SnapshotResult -> IO ()) -> IO ())
+  }
+
+-- | Periodic polling backend (fallback for unsupported/network filesystems and tests).
+pollingBackend :: WatchBackend
+pollingBackend = WatchBackend
+  { wbKind = WatchBackendPolling
+  , wbRun  = \cfg scanner emit -> forever $ do
+      scanner >>= emit
+      threadDelay (max 1_000 (wcPollIntervalUs cfg))
+  }
+
+-- | OS event-driven backend using @System.FSNotify@ (kqueue / inotify / ReadDirectoryChangesW),
+-- re-scanning with the content-aware FNV-1a snapshot on relevant file events.
+fsnotifyBackend :: FilePath -> WatchBackend
+fsnotifyBackend root = WatchBackend
+  { wbKind = WatchBackendFsNotify
+  , wbRun  = \_cfg scanner emit -> do
+      trigger <- newEmptyMVar
+      let relevant ev =
+            let p = FSN.eventPath ev
+                inIgnored = any shouldIgnoreDirectory (splitDirectories p)
+            in isSourceFile p && not inIgnored
+      FSN.withManager $ \mgr -> do
+        _ <- FSN.watchTree mgr root relevant (\_ -> void (tryPutMVar trigger ()))
+        -- Take initial baseline after installing the watch so no edits are missed.
+        scanner >>= emit
+        forever $ do
+          takeMVar trigger
+          scanner >>= emit
+  }
+
+-- | Capability-probes @fsnotify@ on @root@ and falls back cleanly to
+-- 'pollingBackend' with an explanatory message if OS watching fails.
+selectWatchBackend :: FilePath -> IO (WatchBackend, Maybe Text)
+selectWatchBackend root = do
+  probe <- trySync $ FSN.withManager $ \mgr -> do
+    stop <- FSN.watchTree mgr root (const False) (\_ -> pure ())
+    stop
+  case probe of
+    Right () -> pure (fsnotifyBackend root, Nothing)
+    Left ex  -> pure (pollingBackend, Just (T.pack (displayException ex)))
+
+-- | Timing parameters for the watcher and bounded debounce.
 data WatcherConfig = WatcherConfig
   { wcPollIntervalUs :: !Int
   , wcDebounceUs     :: !Int
@@ -245,21 +305,15 @@ applySnapshot nowNs snap st = case snap of
                 , wsLastError      = Nothing
                 }
 
--- | Runs a background change-capture thread for the duration of @action@.
-withWatcher :: WatcherConfig -> IO SnapshotResult -> (WatcherHandle -> IO a) -> IO a
-withWatcher cfg scanner action = do
+-- | Runs a background change-capture thread using the chosen 'WatchBackend'.
+withWatcherWith :: WatchBackend -> WatcherConfig -> IO SnapshotResult -> (WatcherHandle -> IO a) -> IO a
+withWatcherWith backend cfg scanner action = do
   stVar <- newMVar (WatcherState Nothing 0 0 Nothing Nothing)
-  let pollOnce = do
-        snap <- scanner
+  let emit snap = do
         nowNs <- getMonotonicTimeNSec
-        modifyMVar_ stVar (pure . applySnapshot nowNs snap)
-      captureLoop = forever $ do
-        pollOnce
-        threadDelay (max 1_000 (wcPollIntervalUs cfg))
-  -- Start capture BEFORE taking the initial snapshot / running the initial build.
-  withAsync captureLoop $ \_ -> do
+        modifyMVar_ stVar (\s -> pure $! applySnapshot nowNs snap s)
+  withAsync (wbRun backend cfg scanner emit) $ \_ -> do
     let handle' = WatcherHandle stVar
-    -- Wait briefly for the first complete baseline (retries on SnapshotIncomplete).
     let awaitBaseline n
           | n <= (0 :: Int) = pure ()
           | otherwise = do
@@ -269,6 +323,10 @@ withWatcher cfg scanner action = do
                 Nothing -> threadDelay (max 1_000 (wcPollIntervalUs cfg `div` 2)) >> awaitBaseline (n - 1)
     awaitBaseline 10
     action handle'
+
+-- | Runs a background change-capture thread using 'pollingBackend'.
+withWatcher :: WatcherConfig -> IO SnapshotResult -> (WatcherHandle -> IO a) -> IO a
+withWatcher = withWatcherWith pollingBackend
 
 -- | Reads the current watcher state snapshot.
 readWatcherState :: WatcherHandle -> IO WatcherState
@@ -294,17 +352,16 @@ waitForNextChange cfg h builtGen = go
         Just g  -> pure g
         Nothing -> threadDelay sleepUs >> go
 
--- | Race-free, serialized watch loop. Compiler failures keep watching; only
--- 'WatchBuildCancelled' terminates the loop. Edits occurring during a build
--- advance 'wsGen' above @builtGen@ and trigger an immediate debounced rebuild.
-runWatchLoop
-  :: WatcherConfig
+-- | Race-free, serialized watch loop over a chosen 'WatchBackend'.
+runWatchLoopWith
+  :: WatchBackend
+  -> WatcherConfig
   -> IO SnapshotResult
   -> IO WatchBuildResult
   -> (Text -> IO ())
   -> IO ExitCode
-runWatchLoop cfg scanner runOneBuild logMsg =
-  withWatcher cfg scanner $ \wh -> do
+runWatchLoopWith backend cfg scanner runOneBuild logMsg =
+  withWatcherWith backend cfg scanner $ \wh -> do
     g0 <- wsGen <$> readWatcherState wh
     firstRes <- runOneBuild
     case firstRes of
@@ -322,3 +379,12 @@ runWatchLoop cfg scanner runOneBuild logMsg =
           unless (maybe True T.null (wsLastError st)) $
             maybe (pure ()) (\e -> logMsg ("Warning: snapshot incomplete (" <> e <> "); retrying")) (wsLastError st)
           loop wh nextGen
+
+-- | Race-free, serialized watch loop using 'pollingBackend'.
+runWatchLoop
+  :: WatcherConfig
+  -> IO SnapshotResult
+  -> IO WatchBuildResult
+  -> (Text -> IO ())
+  -> IO ExitCode
+runWatchLoop = runWatchLoopWith pollingBackend

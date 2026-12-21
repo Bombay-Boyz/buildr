@@ -29,12 +29,16 @@ import Buildr.Terminal.Sanitize ( SanitizePolicy (SgrOnly), sanitize )
 import Buildr.Cli.Watch
   ( FileFingerprint (..)
   , SnapshotResult (..)
+  , WatchBackend (wbKind)
+  , WatchBackendKind (..)
   , WatchBuildResult (..)
   , WatcherConfig (..)
   , WatcherState (..)
   , readWatcherState
   , runWatchLoop
+  , runWatchLoopWith
   , scanSourceSnapshot
+  , selectWatchBackend
   , withWatcher
   )
 import Control.Concurrent ( forkIO, threadDelay )
@@ -591,10 +595,35 @@ runWatchRaceTests = do
   exitC <- runWatchLoop cfg scanner builder (\_ -> pure ())
   builds <- readIORef buildCountRef
   let okLoop = builds == 3 && exitC == ExitFailure 130
-      ok = okPred && okSameMtime && okRecover && okLoop
+
+  -- 4. M-10: Exercise selectWatchBackend + fsnotifyBackend on real file edits
+  fsnRoot <- (</> "buildr-fsn-test") <$> getTemporaryDirectory
+  createDirectoryIfMissing True fsnRoot
+  let fsnFile = fsnRoot </> "Mod.hs"
+  okFsn <- bracket (pure fsnRoot) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+    TIO.writeFile fsnFile "module Mod where\nx = 1\n"
+    (backend, _) <- selectWatchBackend fsnRoot
+    fsnBuilds <- newIORef (0 :: Int)
+    let fsnBuild = do
+          n <- atomicModifyIORef' fsnBuilds (\k -> (k + 1, k + 1))
+          case n of
+            1 -> do
+              _ <- forkIO $ do
+                threadDelay 80_000
+                TIO.writeFile fsnFile "module Mod where\nx = 2\n"
+              pure (WatchBuildCompleted ExitSuccess)
+            _ -> pure WatchBuildCancelled
+    mRes <- timeout 5_000_000 (runWatchLoopWith backend cfg (scanSourceSnapshot fsnRoot) fsnBuild (\_ -> pure ()))
+    nb <- readIORef fsnBuilds
+    pure (wbKind backend `elem` [WatchBackendFsNotify, WatchBackendPolling]
+          && mRes == Just (ExitFailure 130)
+          && nb == 2)
+
+  let ok = okPred && okSameMtime && okRecover && okLoop && okFsn
   unless ok $
-    putStrLn ("  F-05 failed: pred=" <> show okPred <> " sameMtime=" <> show okSameMtime
-              <> " recover=" <> show okRecover <> " loop=" <> show (okLoop, builds, exitC))
+    putStrLn ("  F-05/M-10 failed: pred=" <> show okPred <> " sameMtime=" <> show okSameMtime
+              <> " recover=" <> show okRecover <> " loop=" <> show (okLoop, builds, exitC)
+              <> " fsn=" <> show okFsn)
   pure ok
 
 -- | M-07 / M-09: Verifies 64 concurrent IPC clients (Unix sockets on POSIX,

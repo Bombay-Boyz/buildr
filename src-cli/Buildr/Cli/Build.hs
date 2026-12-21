@@ -84,7 +84,15 @@ import Buildr.Cli.Tui
   , liveRenderLoop
   , newLiveConsole
   )
-import Buildr.Cli.Watch (WatchBuildResult (..), defaultWatcherConfig, runWatchLoop, scanSourceSnapshot)
+import Buildr.Cli.Watch
+  ( WatchBackend (wbKind)
+  , WatchBackendKind (..)
+  , WatchBuildResult (..)
+  , defaultWatcherConfig
+  , runWatchLoopWith
+  , scanSourceSnapshot
+  , selectWatchBackend
+  )
 import Buildr.Compare (defaultSummaryPath, savePreviousSummary, summarizeBuild)
 import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), describeConfigError, describeError)
 import Buildr.Event
@@ -403,7 +411,13 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
 runWatch :: [String] -> IO ()
 runWatch targets = do
   putStrLn "=== buildr watch: continuous rebuild mode (default: zen view) ==="
-  putStrLn "Note: using content-aware polling (no OS fsnotify backend in this build)."
+  (backend, mFallbackReason) <- selectWatchBackend "."
+  case wbKind backend of
+    WatchBackendFsNotify ->
+      putStrLn "Watch backend: fsnotify (OS events + content-aware FNV-1a verification)."
+    WatchBackendPolling ->
+      let reason = maybe "" ("; fallback: " <>) mFallbackReason
+      in TIO.hPutStrLn stdout ("Watch backend: polling (200 ms interval" <> reason <> ").")
   putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
   let opts = BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False
       oneBuild = do
@@ -416,5 +430,5 @@ runWatch targets = do
             hFlush stderr
             pure (WatchBuildCompleted (ExitFailure 1))
       logMsg msg = TIO.hPutStrLn stdout ("=== " <> msg <> " ===") >> hFlush stdout
-  code <- runWatchLoop defaultWatcherConfig (scanSourceSnapshot ".") oneBuild logMsg
+  code <- runWatchLoopWith backend defaultWatcherConfig (scanSourceSnapshot ".") oneBuild logMsg
   exitWith code
