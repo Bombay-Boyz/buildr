@@ -25,9 +25,9 @@ jobs:
           - os: windows-latest
             ghc: "9.10.1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: haskell-actions/setup@v2
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         id: setup
         with:
           ghc-version: ${{ matrix.ghc }}
@@ -38,7 +38,7 @@ jobs:
           cabal --project-file=cabal.project.ci configure --enable-tests
           cabal --project-file=cabal.project.ci build all --enable-tests --dry-run
 
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.setup.outputs.cabal-store }}
           key: ${{ runner.os }}-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project', 'cabal.project.ci', 'dist-newstyle/cache/plan.json') }}
@@ -56,7 +56,7 @@ jobs:
         run: cabal --project-file=cabal.project.ci bench --benchmark-options="--csv bench-results.csv --timeout 10"
 
       - name: Upload benchmark results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bench-${{ runner.os }}-ghc-${{ matrix.ghc }}
           path: bench-results.csv
@@ -120,8 +120,8 @@ jobs:
           - os: windows-latest
             ghc: "9.10.1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: haskell-actions/setup@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         with:
           ghc-version: ${{ matrix.ghc }}
           cabal-version: "3.12.1.0"
@@ -143,9 +143,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Check relative Markdown links
-        uses: lycheeverse/lychee-action@v2
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2
         with:
           args: --config lychee.toml README.md CHANGELOG.md docs examples
           fail: true
@@ -157,15 +157,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: haskell-actions/setup@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         with:
           ghc-version: "9.10.3"
           cabal-version: "3.12.1.0"
       - name: Build Haddock documentation
         run: cabal --project-file=cabal.project.ci haddock lib:buildr
       - name: Upload Haddock artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: haddock-docs
           path: dist-newstyle/build/**/doc/html/buildr
@@ -176,10 +176,26 @@ jobs:
     timeout-minutes: 10
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: haskell-actions/hlint-setup@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/hlint-setup@fe9cd1cd1af94a23900c06738e73f6ddb092966a # v2
       - name: Run hlint
         run: hlint --hint=.hlint.yaml src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper test bench
+
+  format:
+    name: fourmolu format check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.12.1.0"
+      - name: Install and run fourmolu
+        run: |
+          cabal install fourmolu --overwrite-policy=always
+          fourmolu --mode check src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper test bench
 
   weeder:
     name: weeder dead-code check
@@ -187,8 +203,8 @@ jobs:
     timeout-minutes: 25
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
-      - uses: haskell-actions/setup@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         with:
           ghc-version: "9.10.3"
           cabal-version: "3.12.1.0"
@@ -208,8 +224,8 @@ jobs:
       matrix:
         cabal: ["3.14.1.1", "3.16.1.0"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: haskell-actions/setup@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         with:
           ghc-version: "9.10.3"
           cabal-version: ${{ matrix.cabal }}
