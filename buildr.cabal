@@ -316,6 +316,9 @@ test-suite buildr-test
         filepath,
         process,
         QuickCheck >=2.14 && <2.20,
+        tasty >=1.5 && <1.6,
+        tasty-hunit >=0.10 && <0.11,
+        tasty-quickcheck >=0.10 && <0.12,
         text
     if !os(windows)
         build-depends: unix

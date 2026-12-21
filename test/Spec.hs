@@ -17,7 +17,7 @@
 --   * Cabal plan.json decoding and validation
 module Main (main) where
 
-import Audit (runAuditTests)
+import Audit (auditTestTree)
 import TestPaths (requireFixture)
 import Buildr.Cli
 import Buildr.Config
@@ -30,6 +30,7 @@ import Buildr.Ipc
 import Buildr.Plan
 import Buildr.Signal
 import Buildr.Terminal
+import Buildr.Utf8 (writeUtf8File)
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, throwIO)
 import System.Timeout (timeout)
@@ -44,17 +45,21 @@ import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
-import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, findExecutable, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, findExecutable, getModificationTime, getTemporaryDirectory, removeDirectoryRecursive)
 import System.IO (BufferMode (LineBuffering), hIsTerminalDevice, hSetBuffering, stdout)
 import System.Environment (getEnvironment, lookupEnv)
 import Text.Read (readMaybe)
-import System.Exit (ExitCode (..), exitFailure, exitSuccess)
+import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
 #if !defined(mingw32_HOST_OS)
 import System.Posix.Signals (sigTERM)
 #endif
 import System.Process (CreateProcess (..), createProcess, proc, readCreateProcessWithExitCode, readProcessWithExitCode, waitForProcess)
 import Test.QuickCheck
+import Test.Tasty (TestTree, defaultMain, localOption, testGroup)
+import Test.Tasty.HUnit (assertBool, testCase)
+import Test.Tasty.QuickCheck (QuickCheckTests (..), testProperty)
+import Test.Tasty.Runners (NumThreads (..))
 
 -- | Generator for valid Event Protocol v1 event sources.
 genSource :: Gen EventSource
@@ -1375,108 +1380,145 @@ runWindowsAndEditorProtocolTests = do
     else putStrLn "  Windows portability & Editor/LSP protocol tests: FAIL"
   pure allOk
 
+-- | B4 transparency correctness invariant: bare GHC and buildr-ghc flags
+-- produce byte-identical object files, identical interface ABI hashes, and
+-- zero rebuilds on alternating invocations.
+runB4TransparencyTest :: IO Bool
+runB4TransparencyTest = do
+  tmpBase <- getTemporaryDirectory
+  let workDir = tmpBase </> "buildr-transparency-test"
+      srcFile = workDir </> "TransparencySample.hs"
+      d1      = workDir </> "d1"
+      d2      = workDir </> "d2"
+      dAlt    = workDir </> "dAlt"
+      bareObj = d1 </> "TransparencySample.o"
+      bareHi  = d1 </> "TransparencySample.hi"
+      wrapObj = d2 </> "TransparencySample.o"
+      wrapHi  = d2 </> "TransparencySample.hi"
+      altObj  = dAlt </> "TransparencySample.o"
+      sourceContent = T.unlines
+        [ "module TransparencySample (add, value) where"
+        , "add :: Int -> Int -> Int"
+        , "add a b = a + b"
+        , "value :: Int"
+        , "value = 100"
+        ]
+      extractAbiHash out =
+        case filter (T.isInfixOf "ABI hash:") (T.lines (T.pack out)) of
+          (line : _) -> case T.words line of
+            (_ : _ : hashVal : _) -> Just hashVal
+            _                     -> Nothing
+          [] -> Nothing
+  createDirectoryIfMissing True d1
+  createDirectoryIfMissing True d2
+  createDirectoryIfMissing True dAlt
+  bracket (pure workDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+    writeUtf8File srcFile sourceContent
+    (code1, _, err1) <- readProcessWithExitCode "ghc" ["--make", srcFile, "-outputdir", d1] ""
+    (code2, _, err2) <- readProcessWithExitCode "ghc" ["--make", srcFile, "-outputdir", d2, "-fdiagnostics-as-json", "-ddump-timings"] ""
+    if code1 /= ExitSuccess || code2 /= ExitSuccess
+      then do
+        putStrLn ("  B4 GHC failed: bare=" <> err1 <> " wrap=" <> err2)
+        pure False
+      else do
+        bareBytes <- BS.readFile bareObj
+        wrapBytes <- BS.readFile wrapObj
+        (_, iface1, _) <- readProcessWithExitCode "ghc" ["--show-iface", bareHi] ""
+        (_, iface2, _) <- readProcessWithExitCode "ghc" ["--show-iface", wrapHi] ""
+        let abi1 = extractAbiHash iface1
+            abi2 = extractAbiHash iface2
+        _ <- readProcessWithExitCode "ghc" ["--make", srcFile, "-outputdir", dAlt] ""
+        t1 <- getModificationTime altObj
+        _ <- readProcessWithExitCode "ghc" ["--make", srcFile, "-outputdir", dAlt, "-fdiagnostics-as-json", "-ddump-timings"] ""
+        t2 <- getModificationTime altObj
+        let ok = bareBytes == wrapBytes && abi1 == abi2 && isJust abi1 && t1 == t2
+        if ok
+          then pure True
+          else do
+            putStrLn ("  B4 mismatch: objEq=" <> show (bareBytes == wrapBytes) <> " abiEq=" <> show (abi1 == abi2) <> " zeroRebuild=" <> show (t1 == t2))
+            pure False
+
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
-  putStrLn "=========================================================="
-  putStrLn "  buildr Verification & Invariant Suite (QuickCheck)"
-  putStrLn "=========================================================="
-  bOk <- runBoundaryTests
-  planOk <- runPlanTests
-  ipcOk <- runIpcTests
-  goldenOk <- runGoldenReplayTests
-  cfgOk <- runConfigTests
-  sigOk <- runSignalAndCancellationTests
-  termOk <- runTerminalAndResizeTests
-  cabalCmdOk <- runCabalExternalCommandTests
-  winEditorOk <- runWindowsAndEditorProtocolTests
-  nonHaskellOk <- runNonHaskellProducerTests
-  auditOk <- runAuditTests
-
   qcOverride <- (>>= (\s -> case readMaybe s of Just n | n > 0 -> Just n; _ -> Nothing)) <$> lookupEnv "QC_MAX_SUCCESS"
-  let qc n prop = quickCheckResult (withNumTests (fromMaybe n qcOverride) prop)
-
-  res1 <- qc 100 prop_eventJsonRoundTrip
-  res1adv <- qc 200 prop_eventJsonRoundTripAdversarial
-  res2 <- qc 200 prop_barWidthRespectsBounds
-  res3 <- qc 200 prop_modelInvariantsPreserved
-  res4 <- qc 100 prop_foldDeterminism
-  res5 <- qc 100 prop_historyMedianBounded
-  res6 <- qc 100 prop_overrunDetection
-  res7 <- qc 50 prop_rasikaThemeContrast
-  res8 <- qc 100 prop_summaryBlockCountsMatchModel
-  res9 <- qc 100 prop_historyCacheJsonRoundTrip
-  res10 <- qc 100 prop_diagnosticJsonRoundTrip
-  res11 <- qc 50 prop_kahnTopologicalSortValid
-  res12 <- qc 50 prop_hinsightGateJsonRoundTrip
-  res13 <- qc 50 prop_holeFitJsonRoundTrip
-  res14 <- qc 100 prop_errorStyleHonestyPreserved
-  res15 <- qc 100 prop_configSemigroupAssociative
-  res16 <- qc 100 prop_configMonoidIdentity
-  res17 <- qc 100 prop_configPrecedenceLaw
-  res18 <- qc 100 prop_modelCancellationOutcome
-  res19 <- qc 100 prop_cancellationSummaryLabelAndCounts
-  res20 <- qc 100 prop_cancellationPreservesInvariants
-  res21 <- qc 100 prop_effectiveViewModeZenCollapse
-  res22 <- qc 100 prop_calculateDynamicBarWidthBounds
-  res23 <- qc 200 prop_truncateToColsLength
-  res24 <- qc 50 prop_pureDetectCapsNoColor
-  res25 <- qc 10 prop_pureDetectCapsGhostty
-  res26 <- qc 100 prop_formatOsc8FileHyperlink
-  res27 <- qc 100 prop_formatUndercurl
-  res28 <- qc 100 prop_formatOsc9Progress
-  res29 <- qc 100 prop_formatDiagnosticWithCapsHonesty
-  res30 <- qc 100 prop_partitionCliArgsCabalPluginDefaultsToBuild
-  res31 <- qc 100 prop_partitionCliArgsRecognizesBuildrOptions
-  res32 <- qc 100 prop_partitionCliArgsCabalPassthrough
-  res33 <- qc 100 prop_partitionCliArgsDoubleDash
-  res34 <- qc 100 prop_partitionCliArgsQueryDetection
-  res35 <- qc 100 prop_partitionCliArgsSubcommands
-  res38 <- qc 100 prop_estimateCpuUsageLinear
-  res39 <- qc 100 prop_spanToLspRangeZeroIndexed
-  res40 <- qc 100 prop_editorMessageJsonRoundTrip
-  res41 <- qc 50 prop_detectIpcTransportSound
-  res42 <- qc 100 prop_handleTuiKeySound
-  res43 <- qc 100 prop_renderPlainViewCiEmitsAnnotations
-  res44 <- qc 100 prop_summaryBlockFailedUnitsRebuildSuggestion
-  res45 <- qc 100 prop_parseCabalLifecycleLineStoreFailureLog
-  res46 <- qc 100 prop_attachStoreLogBoundsToTwentyLines
-  res47 <- qc 100 prop_summaryBlockRendersStoreLogTail
-  res48 <- qc 100 prop_computeMedianAbsoluteErrorBounded
-  res49 <- qc 100 prop_parseJobSlotsSound
-  res50 <- qc 100 prop_busySlotsTracksCompilingModules
-  res51 <- qc 100 prop_computeWeightedCriticalPathMonotonic
-  res52 <- qc 100 prop_parseThemeTomlRoundTrip
-  res53 <- qc 100 prop_isSourceFileSound
-  res54 <- qc 100 prop_rgbTo256IndexSound
-  res55 <- qc 100 prop_semanticRoleToAnsi16NonEmpty
-  res56 <- qc 100 prop_colorDowngradeContrastPreserved
-  res57 <- qc 100 prop_asciiGlyphSetPurity
-
-  let allPassed = auditOk && bOk && planOk && ipcOk && goldenOk && cfgOk && sigOk && termOk && cabalCmdOk && winEditorOk && nonHaskellOk
-                      && isSuccess res1 && isSuccess res1adv && isSuccess res2 && isSuccess res3
-                      && isSuccess res4 && isSuccess res5 && isSuccess res6
-                      && isSuccess res7 && isSuccess res8 && isSuccess res9
-                      && isSuccess res10 && isSuccess res11 && isSuccess res12
-                      && isSuccess res13 && isSuccess res14 && isSuccess res15
-                      && isSuccess res16 && isSuccess res17 && isSuccess res18
-                      && isSuccess res19 && isSuccess res20 && isSuccess res21
-                      && isSuccess res22 && isSuccess res23 && isSuccess res24
-                      && isSuccess res25 && isSuccess res26 && isSuccess res27
-                      && isSuccess res28 && isSuccess res29 && isSuccess res30
-                      && isSuccess res31 && isSuccess res32 && isSuccess res33
-                      && isSuccess res34 && isSuccess res35
-                      && isSuccess res38 && isSuccess res39
-                      && isSuccess res40 && isSuccess res41 && isSuccess res42
-                      && isSuccess res43 && isSuccess res44 && isSuccess res45
-                      && isSuccess res46 && isSuccess res47 && isSuccess res48
-                      && isSuccess res49 && isSuccess res50
-                      && isSuccess res51 && isSuccess res52 && isSuccess res53
-                      && isSuccess res54 && isSuccess res55 && isSuccess res56 && isSuccess res57
-  if allPassed
-    then do
-      putStrLn "\nAll QuickCheck properties, IPC tests, and boundary invariants PASSED."
-      exitSuccess
-    else do
-      putStrLn "\nVerification suite FAILED."
-      exitFailure
+  let check name act = testCase name (act >>= assertBool (name <> " failed"))
+      qc :: Testable p => String -> Int -> p -> TestTree
+      qc name n prop = localOption (QuickCheckTests (fromMaybe n qcOverride)) (testProperty name prop)
+  -- Run sequentially (NumThreads 1) because several integration/audit tests
+  -- mutate process-wide environment variables or working directories.
+  defaultMain . localOption (NumThreads 1) $
+    testGroup "buildr"
+      [ testGroup "unit"
+          [ check "boundary outliers" runBoundaryTests
+          , check "cabal plan.json" runPlanTests
+          , check "IPC transport" runIpcTests
+          , check "golden replay logs" runGoldenReplayTests
+          , check "config resolution & TOML" runConfigTests
+          , check "signal & cancellation" runSignalAndCancellationTests
+          , check "terminal resizing & VT sequences" runTerminalAndResizeTests
+          , check "cabal external command" runCabalExternalCommandTests
+          , check "Windows portability & LSP" runWindowsAndEditorProtocolTests
+          , check "non-Haskell producer" runNonHaskellProducerTests
+          , check "B4 transparency" runB4TransparencyTest
+          ]
+      , auditTestTree qcOverride
+      , testGroup "properties"
+          [ qc "eventJsonRoundTrip" 100 prop_eventJsonRoundTrip
+          , qc "eventJsonRoundTripAdversarial" 200 prop_eventJsonRoundTripAdversarial
+          , qc "barWidthRespectsBounds" 200 prop_barWidthRespectsBounds
+          , qc "modelInvariantsPreserved" 200 prop_modelInvariantsPreserved
+          , qc "foldDeterminism" 100 prop_foldDeterminism
+          , qc "historyMedianBounded" 100 prop_historyMedianBounded
+          , qc "overrunDetection" 100 prop_overrunDetection
+          , qc "rasikaThemeContrast" 50 prop_rasikaThemeContrast
+          , qc "summaryBlockCountsMatchModel" 100 prop_summaryBlockCountsMatchModel
+          , qc "historyCacheJsonRoundTrip" 100 prop_historyCacheJsonRoundTrip
+          , qc "diagnosticJsonRoundTrip" 100 prop_diagnosticJsonRoundTrip
+          , qc "kahnTopologicalSortValid" 50 prop_kahnTopologicalSortValid
+          , qc "hinsightGateJsonRoundTrip" 50 prop_hinsightGateJsonRoundTrip
+          , qc "holeFitJsonRoundTrip" 50 prop_holeFitJsonRoundTrip
+          , qc "errorStyleHonestyPreserved" 100 prop_errorStyleHonestyPreserved
+          , qc "configSemigroupAssociative" 100 prop_configSemigroupAssociative
+          , qc "configMonoidIdentity" 100 prop_configMonoidIdentity
+          , qc "configPrecedenceLaw" 100 prop_configPrecedenceLaw
+          , qc "modelCancellationOutcome" 100 prop_modelCancellationOutcome
+          , qc "cancellationSummaryLabelAndCounts" 100 prop_cancellationSummaryLabelAndCounts
+          , qc "cancellationPreservesInvariants" 100 prop_cancellationPreservesInvariants
+          , qc "effectiveViewModeZenCollapse" 100 prop_effectiveViewModeZenCollapse
+          , qc "calculateDynamicBarWidthBounds" 100 prop_calculateDynamicBarWidthBounds
+          , qc "truncateToColsLength" 200 prop_truncateToColsLength
+          , qc "pureDetectCapsNoColor" 50 prop_pureDetectCapsNoColor
+          , qc "pureDetectCapsGhostty" 10 prop_pureDetectCapsGhostty
+          , qc "formatOsc8FileHyperlink" 100 prop_formatOsc8FileHyperlink
+          , qc "formatUndercurl" 100 prop_formatUndercurl
+          , qc "formatOsc9Progress" 100 prop_formatOsc9Progress
+          , qc "formatDiagnosticWithCapsHonesty" 100 prop_formatDiagnosticWithCapsHonesty
+          , qc "partitionCliArgsCabalPluginDefaultsToBuild" 100 prop_partitionCliArgsCabalPluginDefaultsToBuild
+          , qc "partitionCliArgsRecognizesBuildrOptions" 100 prop_partitionCliArgsRecognizesBuildrOptions
+          , qc "partitionCliArgsCabalPassthrough" 100 prop_partitionCliArgsCabalPassthrough
+          , qc "partitionCliArgsDoubleDash" 100 prop_partitionCliArgsDoubleDash
+          , qc "partitionCliArgsQueryDetection" 100 prop_partitionCliArgsQueryDetection
+          , qc "partitionCliArgsSubcommands" 100 prop_partitionCliArgsSubcommands
+          , qc "estimateCpuUsageLinear" 100 prop_estimateCpuUsageLinear
+          , qc "spanToLspRangeZeroIndexed" 100 prop_spanToLspRangeZeroIndexed
+          , qc "editorMessageJsonRoundTrip" 100 prop_editorMessageJsonRoundTrip
+          , qc "detectIpcTransportSound" 50 prop_detectIpcTransportSound
+          , qc "handleTuiKeySound" 100 prop_handleTuiKeySound
+          , qc "renderPlainViewCiEmitsAnnotations" 100 prop_renderPlainViewCiEmitsAnnotations
+          , qc "summaryBlockFailedUnitsRebuildSuggestion" 100 prop_summaryBlockFailedUnitsRebuildSuggestion
+          , qc "parseCabalLifecycleLineStoreFailureLog" 100 prop_parseCabalLifecycleLineStoreFailureLog
+          , qc "attachStoreLogBoundsToTwentyLines" 100 prop_attachStoreLogBoundsToTwentyLines
+          , qc "summaryBlockRendersStoreLogTail" 100 prop_summaryBlockRendersStoreLogTail
+          , qc "computeMedianAbsoluteErrorBounded" 100 prop_computeMedianAbsoluteErrorBounded
+          , qc "parseJobSlotsSound" 100 prop_parseJobSlotsSound
+          , qc "busySlotsTracksCompilingModules" 100 prop_busySlotsTracksCompilingModules
+          , qc "computeWeightedCriticalPathMonotonic" 100 prop_computeWeightedCriticalPathMonotonic
+          , qc "parseThemeTomlRoundTrip" 100 prop_parseThemeTomlRoundTrip
+          , qc "isSourceFileSound" 100 prop_isSourceFileSound
+          , qc "rgbTo256IndexSound" 100 prop_rgbTo256IndexSound
+          , qc "semanticRoleToAnsi16NonEmpty" 100 prop_semanticRoleToAnsi16NonEmpty
+          , qc "colorDowngradeContrastPreserved" 100 prop_colorDowngradeContrastPreserved
+          , qc "asciiGlyphSetPurity" 100 prop_asciiGlyphSetPurity
+          ]
+      ]
