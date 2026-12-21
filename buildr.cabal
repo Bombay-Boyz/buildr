@@ -246,7 +246,7 @@ executable buildr
     import:           warnings
     main-is:          Main.hs
     hs-source-dirs:   app
-    ghc-options:      -threaded -rtsopts -with-rtsopts=-N
+    ghc-options:      -threaded -rtsopts "-with-rtsopts=-N2 -qn2 -A16m"
     build-depends:
         base,
         buildr-cli,
@@ -256,7 +256,7 @@ executable cabal-buildr
     import:           warnings
     main-is:          CabalMain.hs
     hs-source-dirs:   app
-    ghc-options:      -threaded -rtsopts -with-rtsopts=-N
+    ghc-options:      -threaded -rtsopts "-with-rtsopts=-N2 -qn2 -A16m"
     build-depends:
         base,
         buildr-cli,
