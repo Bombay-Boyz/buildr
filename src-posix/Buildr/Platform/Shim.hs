@@ -1,0 +1,26 @@
+-- |
+-- Module      : Buildr.Platform.Shim
+-- Description : POSIX atomic symlink wrapper shim placement (audit M-05).
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+module Buildr.Platform.Shim
+  ( ensureShim
+  ) where
+
+import Buildr.Exception (trySync)
+import GHC.Clock (getMonotonicTimeNSec)
+import System.Directory (createFileLink, getSymbolicLinkTarget, renamePath)
+
+-- | Atomically creates or updates a symlink at @dst@ pointing to @target@.
+ensureShim :: FilePath -> FilePath -> IO ()
+ensureShim target dst = do
+  current <- trySync (getSymbolicLinkTarget dst)
+  case current of
+    Right t | t == target -> pure ()
+    _ -> do
+      n <- getMonotonicTimeNSec
+      let tmp = dst <> ".tmp" <> show n
+      createFileLink target tmp
+      renamePath tmp dst

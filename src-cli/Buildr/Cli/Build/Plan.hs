@@ -28,7 +28,7 @@ import Buildr.Event
   , ValueKind (ValueReported)
   , mkEvent
   )
-import Buildr.Exception (tryIO, trySync)
+import Buildr.Exception (tryIO)
 import Buildr.Graph (discoverUnitGraph)
 import Buildr.Plan (defaultPlanPath, loadLocalPackageDirs, loadPlanJson, parseHsSourceDirs)
 import Buildr.Utf8 (readUtf8File)
@@ -47,55 +47,9 @@ import System.Directory
   , doesFileExist
   , getModificationTime
   , listDirectory
-  , renamePath
   )
-#if defined(mingw32_HOST_OS)
-import Buildr.Exception (ignoreSync)
-import Control.Exception (onException)
-import Control.Monad (unless)
-import System.Directory (copyFile, getFileSize, removeFile)
-#else
-import System.Directory (createFileLink, getSymbolicLinkTarget)
-#endif
+import Buildr.Platform.Shim (ensureShim)
 import System.FilePath ((</>), takeExtension, takeFileName)
-
--- | Places a shim executable for @target@ at @dst@.
--- On POSIX, atomically creates or updates a symlink.
--- On Windows, atomically copies the executable (avoiding Developer Mode /
--- admin privileges required for file symlinks) and skips copying when size
--- and mtime are already up to date.
-ensureShim :: FilePath -> FilePath -> IO ()
-ensureShim target dst = do
-#if defined(mingw32_HOST_OS)
-  upToDate <- do
-    dstExists <- doesFileExist dst
-    if not dstExists
-      then pure False
-      else do
-        eCheck <- trySync $ do
-          szSrc <- getFileSize target
-          szDst <- getFileSize dst
-          mtSrc <- getModificationTime target
-          mtDst <- getModificationTime dst
-          pure (szSrc == szDst && mtDst >= mtSrc)
-        case eCheck of
-          Right ok -> pure ok
-          Left _   -> pure False
-  unless upToDate $ do
-    n <- getMonotonicTimeNSec
-    let tmp = dst <> ".tmp" <> show n
-    copyFile target tmp `onException` ignoreSync (removeFile tmp)
-    renamePath tmp dst `onException` ignoreSync (removeFile tmp)
-#else
-  current <- trySync (getSymbolicLinkTarget dst)
-  case current of
-    Right t | t == target -> pure ()
-    _ -> do
-      n <- getMonotonicTimeNSec
-      let tmp = dst <> ".tmp" <> show n
-      createFileLink target tmp
-      renamePath tmp dst
-#endif
 
 -- | True when plan.json exists and is newer than every project/package file
 -- that can change the plan (.cabal files, cabal.project, cabal.project.local,

@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- |
 -- Module      : Audit.Hardening
 -- Description : Audit regression tests (Audit.Hardening).

@@ -1,4 +1,3 @@
-{-# LANGUAGE CPP #-}
 -- |
 -- Module      : Buildr.Caps
 -- Description : Terminal capabilities, dimensions and VT sequence formatting (pure).

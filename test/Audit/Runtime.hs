@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- |
 -- Module      : Audit.Runtime
 -- Description : Audit regression tests (Audit.Runtime).

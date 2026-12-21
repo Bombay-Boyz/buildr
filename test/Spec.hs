@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 -- |
 -- Module      : Main
 -- Description : Comprehensive property, IPC, theme, and plan test suite for buildr.

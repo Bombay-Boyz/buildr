@@ -1,4 +1,3 @@
-{-# LANGUAGE CPP #-}
 -- |
 -- Module      : Buildr.Width
 -- Description : Terminal cell width, truncation and in-place frame painting (pure).

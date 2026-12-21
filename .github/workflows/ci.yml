@@ -179,7 +179,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: haskell-actions/hlint-setup@v2
       - name: Run hlint
-        run: hlint --hint=.hlint.yaml src src-protocol src-core src-render src-ipc src-cli app wrapper test bench
+        run: hlint --hint=.hlint.yaml src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper test bench
 
   weeder:
     name: weeder dead-code check

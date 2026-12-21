@@ -1,5 +1,3 @@
-{-# LANGUAGE CPP #-}
-{-# LANGUAGE DerivingStrategies #-}
 -- |
 -- Module      : Buildr.Utf8
 -- Description : Locale-independent text file IO and durable atomic writes.
@@ -26,6 +24,7 @@ module Buildr.Utf8
   ) where
 
 import Buildr.Exception (ignoreIO)
+import Buildr.Platform.Fs (applyFileMode, captureFileMode, syncDir, syncFile)
 import Control.Exception (displayException, onException)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
@@ -40,35 +39,6 @@ import System.Directory
   )
 import System.FilePath (takeDirectory, takeFileName)
 import System.IO (hClose, hFlush, openBinaryTempFile)
-#if !defined(mingw32_HOST_OS)
-import Buildr.Exception (tryIO)
-import Control.Exception (bracket)
-import Foreign.C.Error (eBADF, eINVAL, eOPNOTSUPP, eROFS, getErrno, throwErrnoIfMinus1_)
-import Foreign.C.Types (CInt (..))
-import System.Posix.Files (fileMode, getFileStatus, setFileMode)
-import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
-import System.Posix.Types (Fd (..))
-
-foreign import ccall "unistd.h fsync"
-  c_fsync :: CInt -> IO CInt
-
-syncFile :: FilePath -> IO ()
-syncFile p =
-  bracket (openFd p ReadOnly defaultFileFlags) closeFd $ \(Fd fd) ->
-    throwErrnoIfMinus1_ "fsync" (c_fsync fd)
-
-syncDir :: FilePath -> IO ()
-syncDir p =
-  bracket (openFd p ReadOnly defaultFileFlags) closeFd $ \(Fd fd) -> do
-    rc <- c_fsync fd
-    if rc == 0
-      then pure ()
-      else do
-        err <- getErrno
-        if err `elem` [eINVAL, eROFS, eOPNOTSUPP, eBADF]
-          then pure ()
-          else throwErrnoIfMinus1_ "fsync(dir)" (pure rc)
-#endif
 
 -- | Reads a UTF-8 file leniently, replacing invalid bytes with @U+FFFD@.
 -- Use only for read-only display/parsing; never rewrite the result back to
@@ -96,24 +66,16 @@ writeFileAtomic :: FilePath -> BSL.ByteString -> IO ()
 writeFileAtomic path bytes = do
   let dir = takeDirectory path
   createDirectoryIfMissing True dir
-#if !defined(mingw32_HOST_OS)
-  eMode <- tryIO (fileMode <$> getFileStatus path)
-#endif
+  mMode <- captureFileMode path
   (tmpPath, h) <- openBinaryTempFile dir (takeFileName path <> ".tmp")
   let writeAndSwap = do
         BSL.hPut h bytes
         hFlush h
         hClose h
-#if !defined(mingw32_HOST_OS)
         syncFile tmpPath
-        case eMode of
-          Right mode -> setFileMode tmpPath mode
-          Left _     -> pure ()
-#endif
+        maybe (pure ()) (applyFileMode tmpPath) mMode
         renameFile tmpPath path
-#if !defined(mingw32_HOST_OS)
         syncDir dir
-#endif
       cleanupTmp = do
         ignoreIO (hClose h)
         ignoreIO (removeFile tmpPath)

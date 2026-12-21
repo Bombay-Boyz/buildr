@@ -892,6 +892,8 @@ runArchitectureTest = do
         , ("Buildr.Utf8", 4), ("Buildr.Lock", 4), ("Buildr.History", 4)
         , ("Buildr.Compare", 4), ("Buildr.Config", 4), ("Buildr.Graph", 4)
         , ("Buildr.Hinsight", 4), ("Buildr.Ipc", 4), ("Buildr.Plan", 4)
+        , ("Buildr.Platform.Fs", 4), ("Buildr.Platform.Ipc", 4), ("Buildr.Platform.Shim", 4)
+        , ("Buildr.Platform.Signal", 4), ("Buildr.Platform.Terminal", 4)
         , ("Buildr.Signal", 4), ("Buildr.Terminal", 4)
         , ("Buildr.Cli.Args", 5), ("Buildr.Cli.Watch", 5), ("Buildr.Cli.Toolchain", 5)
         , ("Buildr.Cli.Tui", 5), ("Buildr.Cli.Replay", 5), ("Buildr.Cli.Build", 5)
@@ -905,6 +907,7 @@ runArchitectureTest = do
         , "Dashboard/Projection", "Dashboard/Layout", "Dashboard/Render", "Dashboard"
         , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
         , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
+        , "Platform/Fs", "Platform/Ipc", "Platform/Shim", "Platform/Signal", "Platform/Terminal"
         , "Ipc", "Plan", "Signal", "Terminal"
         , "Cli/Args", "Cli/Watch", "Cli/Toolchain", "Cli/Tui", "Cli/Replay"
         , "Cli/Build/Plan", "Cli/Build/Stream", "Cli/Build/Finalize", "Cli/Build", "Cli"
@@ -921,6 +924,8 @@ runArchitectureTest = do
       -- Note: Caps and Render.Diagnostic live in src-render (layer 2 in layerOf).
       moduleFile :: Text -> FilePath
       moduleFile m
+        | "Buildr.Platform." `T.isPrefixOf` m =
+            "src-posix/" <> T.unpack (T.replace "." "/" m) <> ".hs"
         | m `elem` ["Buildr.Caps", "Buildr.Render.Diagnostic", "Buildr.Grammar", "Buildr.Theme", "Buildr.Width", "Buildr.Terminal.Sanitize"] =
             "src-render/" <> T.unpack (T.replace "." "/" m) <> ".hs"
         | otherwise = modSourceDir m <> "/" <> T.unpack (T.replace "." "/" m) <> ".hs"

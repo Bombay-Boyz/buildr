@@ -68,7 +68,6 @@ common warnings
       ghc-options: -Werror
     default-language:   GHC2021
     default-extensions:
-      CPP
       DerivingStrategies
       StrictData
       BangPatterns
@@ -152,10 +151,22 @@ library buildr-ipc
         Buildr.Ipc
         Buildr.Lock
         Buildr.Plan
+        Buildr.Platform.Shim
         Buildr.Signal
         Buildr.Terminal
         Buildr.Utf8
-    hs-source-dirs:   src-ipc
+    other-modules:
+        Buildr.Platform.Fs
+        Buildr.Platform.Ipc
+        Buildr.Platform.Signal
+        Buildr.Platform.Terminal
+    if os(windows)
+        hs-source-dirs: src-ipc, src-windows
+        -- System.Win32.NamedPipes (createNamedPipe, connect) appeared in Win32 2.13
+        build-depends: Win32 >=2.13 && <2.15
+    else
+        hs-source-dirs: src-ipc, src-posix
+        build-depends: unix >=2.8 && <2.9
     build-depends:
         base >=4.20 && <4.23,
         aeson >=2.0 && <2.4,
@@ -172,11 +183,6 @@ library buildr-ipc
         process >=1.6 && <1.7,
         terminal-size >=0.3 && <0.4,
         text >=2.0 && <2.2
-    if !os(windows)
-        build-depends: unix >=2.8 && <2.9
-    if os(windows)
-        -- System.Win32.NamedPipes (createNamedPipe, connect) appeared in Win32 2.13
-        build-depends: Win32 >=2.13 && <2.15
 
 library buildr-cli
     import:           warnings
