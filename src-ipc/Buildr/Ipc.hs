@@ -570,10 +570,16 @@ spawnWorker
   -> IO ()
 spawnWorker workers nextId failures stats onEvent c = do
   wid <- atomicModifyIORef' nextId (\i -> (i + 1, i))
-  w <- asyncWithUnmask (\unmask ->
-         unmask (runWorker c) `finally` cleanupWorker wid c)
-       `onException` ignoreSync (connClose c)
-  modifyMVar_ workers (pure . Map.insert wid w)
+  -- Hold @workers@ across fork and insert so a fast worker's @cleanupWorker@
+  -- (@Map.delete wid@) cannot run before registration and leak the 'Async'.
+  -- Use '$!' on both insert and delete because 'modifyMVar_' is lazy: without
+  -- it the map builds a chain of unevaluated thunks retaining every finished
+  -- 'Async' / 'ThreadId' / TSO stack (3.2 GB over 100k connections in B2).
+  modifyMVar_ workers $ \m -> do
+    w <- asyncWithUnmask (\unmask ->
+           unmask (runWorker c) `finally` cleanupWorker wid c)
+         `onException` ignoreSync (connClose c)
+    pure $! Map.insert wid w m
   where
     runWorker conn =
       (do
@@ -586,7 +592,7 @@ spawnWorker workers nextId failures stats onEvent c = do
       ) `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
     cleanupWorker wid conn = do
       ignoreSync (connClose conn)
-      modifyMVar_ workers (pure . Map.delete wid)
+      modifyMVar_ workers (\m -> pure $! Map.delete wid m)
 
 acceptLoop :: IO () -> IO (Maybe Conn) -> (Conn -> IO ()) -> IO ()
 acceptLoop waitReady acceptOne spawn = loop
