@@ -1,5 +1,5 @@
 {"kind":"PlanReady","seq":1,"src":"plan","t":0,"units":[{"puComponent":"lib","puDependencies":[],"puId":"core-lib","puPackage":"core-pkg","puRebuildReason":null,"puStyle":"local","puVersion":"0.1.0"}],"v":1,"valueKind":"reported"}
-{"edges":[{"geIsSourceImport":false,"geTarget":"Core.Types"}],"kind":"GraphKnown","modules":[{"mnIsBoot":false,"mnName":"Core.Types","mnSourcePath":"src/Core/Types.hs"},{"mnIsBoot":false,"mnName":"Core.Logic","mnSourcePath":"src/Core/Logic.hs"},{"mnIsBoot":false,"mnName":"Core.Main","mnSourcePath":"src/Core/Main.hs"}],"seq":2,"src":"graph","t":10000000,"unit":"core-lib","v":1,"valueKind":"reported"}
+{"edges":[{"isSourceImport":false,"target":"Core.Types"}],"kind":"GraphKnown","modules":[{"isBoot":false,"name":"Core.Types","sourcePath":"src/Core/Types.hs"},{"isBoot":false,"name":"Core.Logic","sourcePath":"src/Core/Logic.hs"},{"isBoot":false,"name":"Core.Main","sourcePath":"src/Core/Main.hs"}],"seq":2,"src":"graph","t":10000000,"unit":"core-lib","v":1,"valueKind":"reported"}
 {"kind":"UnitStarted","seq":3,"src":"cabal","t":20000000,"unit":"core-lib","v":1,"valueKind":"observed"}
 {"k":1,"kind":"ModuleStarted","module":"Core.Types","n":3,"obj":"src/Core/Types.o","reason":"source changed","seq":4,"src":"ghc","t":30000000,"unit":"core-lib","v":1,"valueKind":"observed"}
 {"alloc":5242880,"kind":"ModulePhase","module":"Core.Types","ms":120,"phase":"typecheck","seq":5,"src":"ghc","t":150000000,"unit":"core-lib","v":1,"valueKind":"reported"}
@@ -11,4 +11,4 @@
 {"alloc":2097152,"kind":"ModulePhase","module":"Core.Main","ms":80,"phase":"simplify","seq":11,"src":"ghc","t":520000000,"unit":"core-lib","v":1,"valueKind":"reported"}
 {"kind":"ModuleFinished","module":"Core.Main","seq":12,"src":"ghc","t":530000000,"unit":"core-lib","v":1,"valueKind":"reported"}
 {"exitCode":0,"kind":"UnitCompleted","seq":13,"src":"cabal","t":540000000,"unit":"core-lib","v":1,"valueKind":"observed"}
-{"counts":{"countBlocked":0,"countDone":3,"countFailed":0,"countNotReached":0,"countSkipped":0},"kind":"BuildDone","outcome":"success","seq":14,"src":"buildr","t":550000000,"v":1,"valueKind":"derived","wallNs":550000000}
+{"counts":{"bcBlocked":0,"bcDone":3,"bcFailed":0,"bcNotReached":0,"bcSkipped":0},"kind":"BuildDone","outcome":"BuildSuccess","seq":14,"src":"buildr","t":550000000,"v":1,"valueKind":"derived","wallNs":550000000}

@@ -36,7 +36,6 @@ module Buildr.Event.Protocol
   , decodeEventLine
   ) where
 
-import Control.Applicative ((<|>))
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=), object, withObject, encode, decodeStrict)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString as BS
@@ -160,15 +159,14 @@ data ModuleNode = ModuleNode
   , mnIsBoot     :: !Bool
   } deriving stock (Eq, Show, Generic)
 
--- | Wire names per docs/event-protocol-v1.md §3.3; the old generic names
--- (@mnName@, …) are still accepted.
+-- | Wire names per docs/event-protocol-v1.md §3.3 (canonical single dialect, audit L-08).
 instance ToJSON ModuleNode where
   toJSON n = object [ "name" .= mnName n, "sourcePath" .= mnSourcePath n, "isBoot" .= mnIsBoot n ]
 instance FromJSON ModuleNode where
   parseJSON = withObject "ModuleNode" $ \o -> ModuleNode
-    <$> (o .: "name" <|> o .: "mnName")
-    <*> (o .: "sourcePath" <|> o .: "mnSourcePath")
-    <*> (fromMaybe False <$> (o .:? "isBoot" >>= maybe (o .:? "mnIsBoot") (pure . Just)))
+    <$> o .: "name"
+    <*> o .: "sourcePath"
+    <*> (fromMaybe False <$> o .:? "isBoot")
 
 -- | A directed edge in the module dependency graph.
 data GraphEdge = GraphEdge
@@ -181,9 +179,9 @@ instance ToJSON GraphEdge where
   toJSON e = object [ "source" .= geSource e, "target" .= geTarget e, "isSourceImport" .= geIsSourceImport e ]
 instance FromJSON GraphEdge where
   parseJSON = withObject "GraphEdge" $ \o -> GraphEdge
-    <$> (o .:? "source" >>= maybe (o .:? "geSource") (pure . Just))
-    <*> (o .: "target" <|> o .: "geTarget")
-    <*> (fromMaybe False <$> (o .:? "isSourceImport" >>= maybe (o .:? "geIsSourceImport") (pure . Just)))
+    <$> o .:? "source"
+    <*> o .: "target"
+    <*> (fromMaybe False <$> o .:? "isSourceImport")
 
 -- | Source code span for diagnostics.
 data SourceSpan = SourceSpan
@@ -198,15 +196,14 @@ instance ToJSON SourceSpan where
   toJSON sp = object [ "file" .= spanFile sp, "startLine" .= spanStartLine sp, "startCol" .= spanStartCol sp
                      , "endLine" .= spanEndLine sp, "endCol" .= spanEndCol sp ]
 
--- | Accepts the encoder's field names (@spanFile@, @spanStartLine@, …) and
--- the names in docs/event-protocol-v1.md §3.8 (@file@, @startLine@, …).
+-- | Canonical field names per docs/event-protocol-v1.md §3.8 (audit L-08).
 instance FromJSON SourceSpan where
   parseJSON = withObject "SourceSpan" $ \o -> SourceSpan
-    <$> (o .: "spanFile" <|> o .: "file")
-    <*> (o .: "spanStartLine" <|> o .: "startLine")
-    <*> (o .: "spanStartCol" <|> o .: "startCol")
-    <*> (o .: "spanEndLine" <|> o .: "endLine")
-    <*> (o .: "spanEndCol" <|> o .: "endCol")
+    <$> o .: "file"
+    <*> o .: "startLine"
+    <*> o .: "startCol"
+    <*> o .: "endLine"
+    <*> o .: "endCol"
 
 -- | Whether GHC reported where the diagnostic is (file and line).
 spanKnown :: SourceSpan -> Bool
@@ -248,16 +245,15 @@ data DiagnosticPayload = DiagnosticPayload
 instance ToJSON DiagnosticPayload where
   toJSON d = object [ "severity" .= diagSeverity d, "code" .= diagCode d, "span" .= diagSpan d
                     , "message" .= diagMessage d, "hints" .= diagHints d, "flag" .= diagFlag d ]
--- | Accepts the encoder's names (@diagSeverity@, @diagSpan@, …) and the
--- spec's (§3.8: @severity@, @code@, @span@, @message@, @hints@, @flag@).
+-- | Canonical field names per docs/event-protocol-v1.md §3.8 (audit L-08).
 instance FromJSON DiagnosticPayload where
   parseJSON = withObject "DiagnosticPayload" $ \o -> DiagnosticPayload
-    <$> (o .: "diagSeverity" <|> o .: "severity")
-    <*> (o .:? "diagCode" >>= maybe (o .:? "code") (pure . Just))
-    <*> (o .: "diagSpan" <|> o .: "span")
-    <*> (o .: "diagMessage" <|> o .: "message")
-    <*> (fromMaybe [] <$> (o .:? "diagHints" >>= maybe (o .:? "hints") (pure . Just)))
-    <*> (o .:? "diagFlag" >>= maybe (o .:? "flag") (pure . Just))
+    <$> o .: "severity"
+    <*> o .:? "code"
+    <*> o .: "span"
+    <*> o .: "message"
+    <*> (fromMaybe [] <$> o .:? "hints")
+    <*> o .:? "flag"
 
 -- | Terminal outcome of a build run.
 data BuildOutcome = BuildSuccess | BuildFailed | BuildCancelled deriving stock (Eq, Show, Generic)
@@ -270,11 +266,8 @@ instance ToJSON BuildOutcome where
 
 instance FromJSON BuildOutcome where
   parseJSON = Aeson.withText "BuildOutcome" $ \case
-    "success"        -> pure BuildSuccess
     "BuildSuccess"   -> pure BuildSuccess
-    "failed"         -> pure BuildFailed
     "BuildFailed"    -> pure BuildFailed
-    "cancelled"      -> pure BuildCancelled
     "BuildCancelled" -> pure BuildCancelled
     other            -> fail ("Unknown build outcome: " <> T.unpack other)
 
@@ -299,11 +292,11 @@ instance ToJSON BuildCounts where
 instance FromJSON BuildCounts where
   parseJSON = withObject "BuildCounts" $ \o ->
     BuildCounts
-      <$> (o .: "countDone" <|> o .: "bcDone" <|> o .: "done")
-      <*> (o .: "countFailed" <|> o .: "bcFailed" <|> o .: "failed")
-      <*> (o .: "countBlocked" <|> o .: "bcBlocked" <|> o .: "blocked")
-      <*> (o .: "countNotReached" <|> o .: "bcNotReached" <|> o .: "notReached")
-      <*> (o .: "countSkipped" <|> o .: "bcSkipped" <|> o .: "skipped")
+      <$> o .: "bcDone"
+      <*> o .: "bcFailed"
+      <*> o .: "bcBlocked"
+      <*> o .: "bcNotReached"
+      <*> o .: "bcSkipped"
 
 -- | Coverage level for a module dependency graph (Protocol v1 additive field).
 data GraphCoverage
@@ -392,9 +385,9 @@ instance FromJSON EventPayload where
   parseJSON = withObject "EventPayload" $ \o -> do
     kind <- o .: "kind"
     case (kind :: Text) of
-      "BuildStarted"   -> PayloadBuildStarted <$> (o .: "buildr" <|> o .: "buildrVersion")
-                                              <*> (o .: "cabal" <|> o .: "cabalVersion")
-                                              <*> (o .: "ghc" <|> o .: "ghcVersion")
+      "BuildStarted"   -> PayloadBuildStarted <$> o .: "buildrVersion"
+                                              <*> o .: "cabalVersion"
+                                              <*> o .: "ghcVersion"
                                               <*> (fromMaybe "" <$> o .:? "profile")
                                               <*> (fromMaybe [] <$> o .:? "userFlags")
       "PlanReady"      -> PayloadPlanReady <$> o .: "units"
@@ -407,21 +400,20 @@ instance FromJSON EventPayload where
           _              -> PayloadGraphKnown <$> o .: "unit" <*> o .: "modules" <*> o .: "edges"
       "UnitStarted"    -> PayloadUnitStarted <$> o .: "unit"
       "UnitCompleted"  -> PayloadUnitCompleted <$> o .: "unit" <*> o .: "exitCode"
-      "UnitFailed"     -> PayloadUnitFailed <$> o .: "unit" <*> o .: "exitCode" <*> (o .:? "logPath" >>= maybe (o .:? "log") (pure . Just))
+      "UnitFailed"     -> PayloadUnitFailed <$> o .: "unit" <*> o .: "exitCode" <*> o .:? "logPath"
       "UnitStopped"    -> PayloadUnitStopped <$> o .: "unit"
       "ModuleStarted"  -> PayloadModuleStarted <$> o .: "unit" <*> o .: "module" <*> o .: "k" <*> o .: "n"
-                            <*> (o .: "sourcePath" <|> o .: "source" <|> o .: "srcPath" <|> pure "")
-                            -- old traces: their "src" is the envelope source, not a file
+                            <*> (fromMaybe "" <$> o .:? "sourcePath")
                             <*> o .: "obj" <*> o .:? "reason"
       "ModulePhase"    -> PayloadModulePhase <$> o .: "unit" <*> o .: "module" <*> o .: "phase"
                             <*> o .: "ms" <*> o .: "alloc"
       "ModuleFinished" -> PayloadModuleFinished <$> o .: "unit" <*> o .: "module"
       "ModuleSkipped"  -> PayloadModuleSkipped <$> o .: "unit" <*> o .: "module" <*> o .: "reason"
-      "Diagnostic"     -> PayloadDiagnostic <$> o .:? "unit" <*> (o .: "diag" <|> o .: "diagnostic")
+      "Diagnostic"     -> PayloadDiagnostic <$> o .:? "unit" <*> o .: "diagnostic"
       "Opaque"         -> PayloadOpaque <$> o .:? "unit" <*> o .: "stream" <*> o .: "lines" <*> o .: "class"
-      "SlotsChanged"   -> PayloadSlotsChanged <$> (o .: "busy" <|> o .: "busySlots") <*> (o .: "total" <|> o .: "totalSlots")
+      "SlotsChanged"   -> PayloadSlotsChanged <$> o .: "busy" <*> o .: "total"
       "Linking"        -> PayloadLinking <$> o .: "unit" <*> o .: "target"
-      "BuildDone"      -> PayloadBuildDone <$> o .: "outcome" <*> o .: "counts" <*> (o .: "wallNs" <|> o .: "wallTimeNs")
+      "BuildDone"      -> PayloadBuildDone <$> o .: "outcome" <*> o .: "counts" <*> o .: "wallNs"
       other            -> fail ("Unrecognised event kind: " <> T.unpack other)
 
 -- | The canonical Event Protocol v1 envelope.
