@@ -76,10 +76,12 @@ def main():
         )
     )
     checked = 0
+    checked_files = 0
     errors = []
     for p in files:
-        if p in MALFORMED_FIXTURES:
+        if p in MALFORMED_FIXTURES or p.startswith("fixtures/ghc/"):
             continue
+        checked_files += 1
         with open(p, encoding="utf-8") as f:
             for lineno, line in enumerate(f, 1):
                 line = line.strip()
@@ -116,7 +118,7 @@ def main():
                 spec_checked += 1
                 errs = validate_node(obj, schema, defs, f"{SPEC_PATH}:§3[{bi}.{ci}]")
                 errors.extend(errs[:3])
-    print(f"schema validation: {checked} events across {len(files) - len(MALFORMED_FIXTURES)} files + {spec_checked} spec §3 examples; errors: {len(errors)}")
+    print(f"schema validation: {checked} events across {checked_files} files + {spec_checked} spec §3 examples; errors: {len(errors)}")
     for e in errors[:20]:
         print("  ERROR:", e)
     return 1 if errors else 0

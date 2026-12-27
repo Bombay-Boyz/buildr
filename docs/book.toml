@@ -1,0 +1,8 @@
+[book]
+title = "buildr Documentation"
+authors = ["bombay boyz"]
+language = "en"
+src = "."
+
+[output.html]
+git-repository-url = "https://github.com/Bombay-Boyz/buildr"
