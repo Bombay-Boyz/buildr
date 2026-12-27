@@ -41,7 +41,7 @@ for i, f in enumerate(frames):
     n = body.count(b'\n') + 1
     if n > size_at(f) - 1: worst.append((i, n, size_at(f)))
 text = [''.join(ch.data for ch in l.values()).rstrip() for l in scr.history.top] + [l.rstrip() for l in scr.display]
-remnants = [l for l in text if 'Graph Frontier' in l or l.startswith('Overall:')]
+remnants = [l for l in text if 'Graph Frontier' in l or l.startswith('Overall:') or 'Package / Component / Module' in l]
 print(f"resizes at byte offsets {[(o, r, c) for o, r, c in marks]}, frames {len(frames)}")
 print(f"frames taller than their window: {len(worst)} {worst[:3]}")
 print(f"live-frame remnants left on screen/scrollback: {len(remnants)}")

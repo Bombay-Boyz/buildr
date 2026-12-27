@@ -4,9 +4,11 @@ schema/event-protocol-v1.schema.json (zero external dependencies).
 """
 import glob
 import json
+import re
 import sys
 
 SCHEMA_PATH = "schema/event-protocol-v1.schema.json"
+SPEC_PATH = "docs/event-protocol-v1.md"
 MALFORMED_FIXTURES = {"fixtures/dashboard/malformed-stream.jsonl"}
 
 
@@ -91,7 +93,30 @@ def main():
                 checked += 1
                 errs = validate_node(obj, schema, defs, f"{p}:{lineno}")
                 errors.extend(errs[:3])
-    print(f"schema validation: {checked} events across {len(files) - len(MALFORMED_FIXTURES)} files; errors: {len(errors)}")
+    with open(SPEC_PATH, encoding="utf-8") as f:
+        spec_md = f.read()
+    # Validate complete event examples under §3 Event Catalog (skip §2 bare envelope).
+    sec3 = spec_md.split("## 3. Event Catalog", 1)
+    spec_checked = 0
+    if len(sec3) == 2:
+        catalog = sec3[1].split("## 4.", 1)[0]
+        for bi, block in enumerate(re.findall(r"```json\s*\n(.*?)```", catalog, re.S), 1):
+            block = block.strip()
+            candidates = (
+                [l.strip() for l in block.splitlines() if l.strip()]
+                if block.startswith("{") and block.count("\n{") > 0
+                else [block]
+            )
+            for ci, raw in enumerate(candidates, 1):
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError as ex:
+                    errors.append(f"{SPEC_PATH} block {bi}.{ci}: invalid JSON: {ex}")
+                    continue
+                spec_checked += 1
+                errs = validate_node(obj, schema, defs, f"{SPEC_PATH}:§3[{bi}.{ci}]")
+                errors.extend(errs[:3])
+    print(f"schema validation: {checked} events across {len(files) - len(MALFORMED_FIXTURES)} files + {spec_checked} spec §3 examples; errors: {len(errors)}")
     for e in errors[:20]:
         print("  ERROR:", e)
     return 1 if errors else 0

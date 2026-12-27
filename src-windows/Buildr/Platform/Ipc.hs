@@ -23,7 +23,7 @@ import Buildr.Platform.Win32
   , withOwnerOnlySecurityAttributes
   )
 import Control.Concurrent (threadDelay, yield)
-import Control.Exception (SomeException, bracketOnError, displayException, throwIO)
+import Control.Exception (SomeException, bracketOnError, displayException, fromException, throwIO)
 import Control.Monad (when)
 import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
@@ -35,9 +35,10 @@ import Foreign.Ptr (nullPtr)
 import Foreign.Storable (peek, poke)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
-import System.Directory (createDirectoryIfMissing, getTemporaryDirectory)
+import System.Directory (createDirectory, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
 import System.IO (hClose, hFlush)
+import System.IO.Error (isAlreadyExistsError)
 import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
@@ -67,23 +68,35 @@ sessionEndpoint sessDir = "\\\\.\\pipe\\buildr-" <> takeFileName sessDir
 
 -- | Creates a fresh session directory under the Windows temp directory using
 -- process ID, monotonic time, and a 128-bit random nonce (audit M-07 / M-09).
+-- Uses exclusive 'createDirectory' (retrying on collision) instead of
+-- 'createDirectoryIfMissing' so a pre-existing directory/symlink is never reused.
 createPrivateSessionDir :: IO (Either IpcError FilePath)
 createPrivateSessionDir = do
   res <- trySync $ do
     base <- getTemporaryDirectory
     pid <- c_GetCurrentProcessId
-    t <- getMonotonicTimeNSec
-    g0 <- initStdGen
-    let (r1, g1) = uniform g0 :: (Word64, StdGen)
-        (r2, _)  = uniform g1 :: (Word64, StdGen)
-        hex64 x  = let s = showHex x "" in replicate (16 - length s) '0' <> s
-        name     = "buildr-session-" <> show pid <> "-" <> show t <> "-" <> hex64 r1 <> hex64 r2
-        dir      = base </> name
-    createDirectoryIfMissing True dir
-    pure (Right dir)
+    attemptCreate base pid (8 :: Int)
   case res of
     Left ex -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (renderException ex)))
     Right v -> pure v
+  where
+    attemptCreate _ _ 0 =
+      pure (Left (IpcSocketCreationFailed "<session dir>" "exhausted retries creating unique session directory"))
+    attemptCreate base pid attempts = do
+      t <- getMonotonicTimeNSec
+      g0 <- initStdGen
+      let (r1, g1) = uniform g0 :: (Word64, StdGen)
+          (r2, _)  = uniform g1 :: (Word64, StdGen)
+          hex64 x  = let s = showHex x "" in replicate (16 - length s) '0' <> s
+          name     = "buildr-session-" <> show pid <> "-" <> show t <> "-" <> hex64 r1 <> hex64 r2
+          dir      = base </> name
+      eMk <- trySync (createDirectory dir)
+      case eMk of
+        Right () -> pure (Right dir)
+        Left ex
+          | maybe False isAlreadyExistsError (fromException ex) ->
+              attemptCreate base pid (attempts - 1)
+          | otherwise -> throwIO ex
 
 recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
 recvPipe handle_ readAvail = alloca $ \availPtr -> go (0 :: Int) availPtr
@@ -178,10 +191,13 @@ listenEndpoint name = do
     pIPE_NOWAIT :: Word32
     pIPE_NOWAIT = 0x00000001
     newInstance =
-      withOwnerOnlySecurityAttributes $ \mSa ->
-        createNamedPipe name pIPE_ACCESS_INBOUND
-          (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_NOWAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
-          pIPE_UNLIMITED_INSTANCES 65536 65536 0 mSa
+      withOwnerOnlySecurityAttributes $ \case
+        Nothing ->
+          ioError (userError "failed to construct owner-only SECURITY_ATTRIBUTES DACL for Named Pipe")
+        mSa@(Just _) ->
+          createNamedPipe name pIPE_ACCESS_INBOUND
+            (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_NOWAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
+            pIPE_UNLIMITED_INSTANCES 65536 65536 0 mSa
     closePending ref = do
       mH <- atomicModifyIORef' ref (\p -> (Nothing, p))
       case mH of

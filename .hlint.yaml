@@ -46,6 +46,9 @@
     - name: Data.Map.Strict.!
       within: []
       message: "Partial lookup; use Data.Map.Strict.lookup."
+    - name: Data.Map.!
+      within: []
+      message: "Partial lookup; use Data.Map.lookup."
     - name: Data.Text.head
       within: []
       message: "Partial on empty Text; use Data.Text.uncons."

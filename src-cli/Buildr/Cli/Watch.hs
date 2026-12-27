@@ -73,7 +73,7 @@ isSourceFile :: FilePath -> Bool
 isSourceFile fp =
   let ext = takeExtension fp
       base = takeFileName fp
-  in (ext `elem` [".hs", ".lhs", ".hs-boot", ".cabal", ".toml"])
+  in (ext `elem` [".hs", ".lhs", ".hs-boot", ".lhs-boot", ".cabal", ".toml"])
      || (base `elem` ["cabal.project", "cabal.project.local", "cabal.project.freeze", "buildr.toml"])
 
 -- | Purely checks if a directory should be skipped during file watching (§18).

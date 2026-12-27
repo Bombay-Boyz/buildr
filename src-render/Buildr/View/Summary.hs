@@ -19,6 +19,7 @@ module Buildr.View.Summary
   ) where
 
 import Buildr.Caps ( TerminalCaps(tcGlyphSet), defaultCaps )
+import Buildr.Dashboard.Projection ( Topo(topoOrder, topoPreds), mkTopo )
 import Buildr.Event
   ( BuildOutcome(..)
   , DiagnosticPayload(..)
@@ -192,10 +193,9 @@ diagnosticDigest model =
 -- estimate (previously 1000 ms per unfinished module, which invented time).
 --
 -- Longest path in a DAG by dynamic programming over a topological order:
--- O(V + E). Nodes are (unit, module), so equally named modules in different
--- units do not merge. Edges that close a cycle (malformed graphs) are ignored.
--- The previous implementation enumerated every path and took 12 s on a
--- 40-module project.
+-- O((V + E) log V) via 'Buildr.Dashboard.Projection.mkTopo'. Nodes are
+-- (unit, module), so equally named modules in different units do not merge.
+-- Cyclic graphs return @([], 0)@ rather than inventing a topological order (§9.4).
 computeWeightedCriticalPath :: BuildModel -> ([Text], Int64)
 computeWeightedCriticalPath model =
   let nodes = [ ((uiId u, miName m), m) | u <- Map.elems (bmUnits model), m <- Map.elems (uiModules u) ]
@@ -204,35 +204,26 @@ computeWeightedCriticalPath model =
         ModDone ms _ -> max 0 ms
         _            -> 0
       depsOf (uid, _) m = [ k | d <- Set.toList (miDependencies m), let k = (uid, d), Map.member k nodeMap ]
-      -- Kahn's algorithm; leftovers (cycles) are appended in key order.
-      indeg0 = Map.fromList [ (k, length (depsOf k m)) | (k, m) <- nodes ]
-      dependents = Map.fromListWith (++) [ (d, [k]) | (k, m) <- nodes, d <- depsOf k m ]
-      kahn [] _ acc = reverse acc
-      kahn (k : q) deg acc =
-        let ds = Map.findWithDefault [] k dependents
-            (deg', ready) = foldl' (\(dm, r) d -> let n = Map.findWithDefault 1 d dm - 1
-                                                  in (Map.insert d n dm, if n == 0 then d : r else r)) (deg, []) ds
-        in kahn (q ++ reverse ready) deg' (k : acc)
-      ordered0 = kahn [ k | (k, n) <- Map.toList indeg0, n == 0 ] indeg0 []
-      placed = Set.fromList ordered0
-      ordered = ordered0 ++ [ k | (k, _) <- nodes, not (Set.member k placed) ]
-      -- best.(k) = (total ms of the heaviest chain ending at k, predecessor on it)
-      step acc k = case Map.lookup k nodeMap of
-        Nothing -> acc
-        Just m ->
-          let cands = [ (t, Just d) | d <- depsOf k m, Just (t, _) <- [Map.lookup d acc] ]
-              (pre, from) = case cands of
-                [] -> (0, Nothing)
-                _  -> maximumBy (comparing fst) cands
-          in Map.insert k (pre + weight m, from) acc
-      best = foldl' step Map.empty ordered
-      walk k acc = case Map.lookup k best of
-        Just (_, Just p) -> walk p (k : acc)
-        _                -> k : acc
-  in case Map.toList best of
-       [] -> ([], 0)
-       xs -> let (endK, (total, _)) = maximumBy (comparing (fst . snd)) xs
-             in (map (unModuleName . snd) (walk endK []), total)
+      rawEdges = [ (d, k) | (k, m) <- nodes, d <- depsOf k m ]
+  in case mkTopo (map fst nodes) rawEdges of
+       Left _cyclic -> ([], 0)
+       Right topo ->
+         let step acc k = case Map.lookup k nodeMap of
+               Nothing -> acc
+               Just m ->
+                 let cands = [ (t, Just d) | d <- Map.findWithDefault [] k (topoPreds topo), Just (t, _) <- [Map.lookup d acc] ]
+                     (pre, from) = case cands of
+                       [] -> (0, Nothing)
+                       _  -> maximumBy (comparing fst) cands
+                 in Map.insert k (pre + weight m, from) acc
+             best = foldl' step Map.empty (topoOrder topo)
+             walk k acc = case Map.lookup k best of
+               Just (_, Just p) -> walk p (k : acc)
+               _                -> k : acc
+         in case Map.toList best of
+              [] -> ([], 0)
+              xs -> let (endK, (total, _)) = maximumBy (comparing (fst . snd)) xs
+                    in (map (unModuleName . snd) (walk endK []), total)
 
 -- | Approximates the critical path (longest chain by module count and dependencies).
 computeCriticalPath :: BuildModel -> [Text]

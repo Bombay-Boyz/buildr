@@ -547,7 +547,9 @@ prop_criticalPathIsRealChain = forAll genGraphModel $ \m ->
   let (path, tot) = computeWeightedCriticalPath m
       byName = Map.fromList [ (unModuleName (miName x), x) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u) ]
       w x = case miStatus x of ModDone d _ -> d; _ -> 0
-  in validChain m path && tot == sum [ w x | p <- path, Just x <- [Map.lookup p byName] ]
+  in (isAcyclic m || (null path && tot == 0))
+     && validChain m path
+     && tot == sum [ w x | p <- path, Just x <- [Map.lookup p byName] ]
 
 validChain :: BuildModel -> [Text] -> Bool
 validChain m path =

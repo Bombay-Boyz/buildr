@@ -67,7 +67,7 @@ stressTestTree qcOverride =
        , qc "clock anomalies preserve model invariants" 150 prop_clockAnomaliesPreserved
        , timed "1 MB TOML line returns cleanly without hanging" testLargeTomlBounded
        , timed "slow consumer back-pressure (16 clients x 20 events)" testSlowConsumerBounded
-       , timed "high-frequency IORef contention (32 concurrent updaters)" testConcurrent32Workers
+       , timed "32 concurrent IPC workers (32 clients x 50 events)" testConcurrent32Workers
        ]
 
 -- | Generates hostile byte sequences: BOM, CRLF, NUL, invalid UTF-8, deep
@@ -202,7 +202,7 @@ testLargeTomlBounded = do
     Right (Left _)  -> True
     Left _          -> False
 
--- | Slow IPC consumer (2 ms per event) under 16 concurrent clients × 20 events
+-- | Slow IPC consumer (1 ms per event) under 16 concurrent clients × 20 events
 -- delivers all 320 events with zero loss, zero malformed, and zero forced cancels.
 testSlowConsumerBounded :: IO Bool
 testSlowConsumerBounded = do

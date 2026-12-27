@@ -27,6 +27,7 @@ import Buildr.Platform.Win32
   , closeHandleSafe
   )
 import Control.Exception (bracket, onException)
+import Control.Monad (unless)
 import Data.Bits ((.|.))
 import Data.Word (Word32)
 import Foreign.C.Types (CInt (..))
@@ -34,6 +35,7 @@ import Foreign.Marshal.Alloc (allocaBytes)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (pokeByteOff, sizeOf)
+import System.IO (hPutStrLn, stderr)
 import System.Process (ProcessHandle, getPid, terminateProcess)
 
 -- | 'True' on Windows hosts.
@@ -66,6 +68,8 @@ terminateProcessTree :: ProcessHandle -> IO ()
 terminateProcessTree ph = ignoreIO (terminateProcess ph)
 
 -- | Attaches a Win32 Job Object with @JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE@.
+-- Logs a diagnostic warning to stderr if the OS rejects job creation or
+-- assignment instead of failing silently (audit M-07).
 withKillOnCloseJob :: ProcessHandle -> IO a -> IO a
 withKillOnCloseJob ph action = do
   mPid <- either (const Nothing) id <$> trySync (getPid ph)
@@ -74,14 +78,18 @@ withKillOnCloseJob ph action = do
     Just pid ->
       bracket createKillJob closeHandleSafe $ \job ->
         if job == nullPtr
-          then action
+          then do
+            ignoreIO (hPutStrLn stderr "buildr: warning: failed to create kill-on-close Job Object")
+            action
           else do
-            _ <- bracket
+            assigned <- bracket
               (c_OpenProcess (pROCESS_SET_QUOTA .|. pROCESS_TERMINATE) 0 (pidToWord32 pid))
               closeHandleSafe
               (\procH -> if procH == nullPtr
                            then pure False
                            else (/= 0) <$> c_AssignProcessToJobObject job procH)
+            unless assigned $
+              ignoreIO (hPutStrLn stderr ("buildr: warning: failed to assign PID " <> show pid <> " to kill-on-close Job Object"))
             action
   where
     -- Polymorphic so real Windows (Pid = Word32) avoids -Widentities while
