@@ -26,6 +26,9 @@ module Buildr.Platform.Win32
     -- * Named Pipes
   , c_ConnectNamedPipe
   , c_PeekNamedPipe
+  , c_ReadFile
+  , c_WriteFile
+  , c_GetLastError
     -- * Process Identity & Owner-Only Security Attributes (M-09)
   , c_GetCurrentProcessId
   , withOwnerOnlySecurityAttributes
@@ -65,11 +68,20 @@ foreign import capi "windows.h AssignProcessToJobObject"
 foreign import capi "windows.h OpenProcess"
   c_OpenProcess :: Word32 -> CInt -> Word32 -> IO (Ptr ())
 
-foreign import capi interruptible "windows.h ConnectNamedPipe"
+foreign import capi unsafe "windows.h ConnectNamedPipe"
   c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
 
 foreign import capi "windows.h PeekNamedPipe"
   c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr CULong -> Ptr CULong -> IO CInt
+
+foreign import capi unsafe "windows.h ReadFile"
+  c_ReadFile :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> IO CInt
+
+foreign import capi "windows.h WriteFile"
+  c_WriteFile :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> IO CInt
+
+foreign import capi unsafe "windows.h GetLastError"
+  c_GetLastError :: IO Word32
 
 foreign import capi "windows.h GetCurrentProcessId"
   c_GetCurrentProcessId :: IO Word32

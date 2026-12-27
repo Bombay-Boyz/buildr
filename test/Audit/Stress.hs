@@ -374,11 +374,17 @@ testClientAbruptDisconnectStorm = do
           _ <- mapM takeMVar badDones
           rep <- stopIpcServerWithTimeout 5_000_000 srv
           let st = isrStats rep
-          pure (and goodOks
+              ok = and goodOks
                 && isAccepted st == nGood * nEvents
                 && isMalformed st == 0
                 && isOversized st == 0
-                && isrForcedCancels rep == 0)
+                && isrForcedCancels rep == 0
+          unless ok $
+            putStrLn ("  64-client storm failure: goodOks=" <> show (length (filter id goodOks)) <> "/" <> show nGood
+                      <> " stats=" <> show st
+                      <> " workerFailures=" <> show (isrWorkerFailures rep)
+                      <> " forcedCancels=" <> show (isrForcedCancels rep))
+          pure ok
 
 -- | History cache strictly exceeding maxHistoryEntries (55,000 entries) prunes
 -- deterministically down to maxHistoryEntries while keeping active-project keys.

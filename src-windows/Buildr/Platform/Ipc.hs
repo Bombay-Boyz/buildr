@@ -19,7 +19,9 @@ import Buildr.Exception (ignoreSync, renderException, trySync)
 import Buildr.Platform.Win32
   ( c_ConnectNamedPipe
   , c_GetCurrentProcessId
-  , c_PeekNamedPipe
+  , c_GetLastError
+  , c_ReadFile
+  , c_WriteFile
   , withOwnerOnlySecurityAttributes
   )
 import Control.Concurrent (threadDelay, yield)
@@ -32,15 +34,14 @@ import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Word (Word32, Word64)
 import Foreign.C.Types (CULong)
-import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (Ptr, nullPtr)
+import Foreign.Marshal.Alloc (alloca, allocaBytes)
+import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
 import Foreign.Storable (peek, poke)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
 import System.Directory (createDirectory, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
-import System.IO (BufferMode (NoBuffering), hClose, hFlush, hSetBinaryMode, hSetBuffering)
-import System.IO.Error (isAlreadyExistsError, isEOFError)
+import System.IO.Error (isAlreadyExistsError)
 import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
@@ -52,7 +53,7 @@ import System.Win32.NamedPipes
   , pIPE_UNLIMITED_INSTANCES
   )
 import qualified System.Win32.NamedPipes as NP
-import System.Win32.Types (HANDLE, getLastError, hANDLEToHandle)
+import System.Win32.Types (HANDLE)
 
 -- | One accepted IPC connection: read up to n bytes (empty = EOF), close.
 data PlatformConn = PlatformConn
@@ -100,38 +101,34 @@ createPrivateSessionDir = do
               attemptCreate base pid (attempts - 1)
           | otherwise -> throwIO ex
 
-recvPipe :: HANDLE -> (Int -> IO BS.ByteString) -> IO BS.ByteString
-recvPipe handle_ readAvail = alloca $ \(availPtr :: Ptr CULong) -> go (0 :: Int) availPtr
+recvPipe :: HANDLE -> IO BS.ByteString
+recvPipe handle_ = allocaBytes 4096 $ \buf ->
+  alloca $ \(nReadPtr :: Ptr CULong) -> go (0 :: Int) buf nReadPtr
   where
-    isPipeEof ex =
-      let msg = map toLower (displayException ex)
-      in maybe False isEOFError (fromException ex)
-         || "broken" `isInfixOf` msg
-         || "pipe has been ended" `isInfixOf` msg
-         || "pipe is being closed" `isInfixOf` msg
-         || "no process is on the other end" `isInfixOf` msg
-         || "error 109" `isInfixOf` msg
-         || "error 232" `isInfixOf` msg
-         || "error 233" `isInfixOf` msg
-    go spins availPtr = do
-      poke availPtr 0
-      ok <- c_PeekNamedPipe handle_ nullPtr 0 nullPtr availPtr nullPtr
-      if ok == 0
-        then pure BS.empty
+    go spins buf nReadPtr = do
+      poke nReadPtr 0
+      ok <- c_ReadFile handle_ buf 4096 nReadPtr nullPtr
+      if ok /= 0
+        then do
+          n <- fromIntegral <$> peek nReadPtr
+          if n > 0
+            then BS.packCStringLen (castPtr buf, n)
+            else waitMore spins buf nReadPtr
         else do
-          avail <- peek availPtr
-          if avail > 0
-            then do
-              let want = min 4096 (fromIntegral avail)
-              eBs <- trySync (readAvail want)
-              case eBs of
-                Right bs -> pure bs
-                Left ex
-                  | isPipeEof ex -> pure BS.empty
-                  | otherwise    -> throwIO ex
-            else if spins < 200
-              then yield >> go (spins + 1) availPtr
-              else threadDelay 1000 >> go spins availPtr
+          e <- c_GetLastError
+          case e of
+            234 -> do -- ERROR_MORE_DATA
+              n <- fromIntegral <$> peek nReadPtr
+              if n > 0
+                then BS.packCStringLen (castPtr buf, n)
+                else waitMore spins buf nReadPtr
+            232 -> waitMore spins buf nReadPtr -- ERROR_NO_DATA (PIPE_NOWAIT empty, still open)
+            109 -> pure BS.empty                -- ERROR_BROKEN_PIPE (true EOF)
+            233 -> pure BS.empty                -- ERROR_PIPE_NOT_CONNECTED (EOF)
+            _   -> ioError (userError ("ReadFile failed: " <> show e))
+    waitMore spins buf nReadPtr
+      | spins < 200 = yield >> go (spins + 1) buf nReadPtr
+      | otherwise   = threadDelay 1000 >> go spins buf nReadPtr
 
 -- | Listener for a Named Pipe using @PIPE_NOWAIT@ polling, a pre-created
 -- pool of listening instances (preventing @ERROR_PIPE_BUSY@ under bursts), and
@@ -147,7 +144,7 @@ listenEndpoint name = do
         if ok
           then pure (Right True)
           else do
-            e <- getLastError
+            e <- c_GetLastError
             case e of
               535 -> pure (Right True)   -- ERROR_PIPE_CONNECTED
               232 -> pure (Right True)   -- ERROR_NO_DATA (client sent & closed)
@@ -207,11 +204,8 @@ listenEndpoint name = do
                   then ignoreSync (closeHandle nextH)
                   else atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
               Left _ -> pure ()
-      wrapAccepted handle_ = do
-        hdl <- hANDLEToHandle handle_
-        hSetBinaryMode hdl True
-        hSetBuffering hdl NoBuffering
-        pure (PlatformConn (recvPipe handle_ (BS.hGetSome hdl)) (hClose hdl))
+      wrapAccepted handle_ =
+        pure (PlatformConn (recvPipe handle_) (ignoreSync (closeHandle handle_)))
       acceptOne = do
         stopping0 <- readIORef stoppingRef
         if stopping0
@@ -261,9 +255,22 @@ listenEndpoint name = do
 openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConnOnce name = do
   h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING 0 Nothing
-  hdl <- hANDLEToHandle h
-  hSetBinaryMode hdl True
-  pure (\bs -> BS.hPut hdl bs >> hFlush hdl, hClose hdl)
+  let writeAll bs = BS.useAsCStringLen bs $ \(ptr, len) ->
+        go (castPtr ptr) len
+      go _ 0 = pure ()
+      go p remaining = alloca $ \(writtenPtr :: Ptr CULong) -> do
+        poke writtenPtr 0
+        ok <- c_WriteFile h p (fromIntegral (min remaining 65536)) writtenPtr nullPtr
+        if ok == 0
+          then do
+            e <- c_GetLastError
+            ioError (userError ("WriteFile failed: " <> show e))
+          else do
+            n <- fromIntegral <$> peek writtenPtr
+            if n <= 0
+              then ioError (userError "WriteFile wrote 0 bytes")
+              else go (p `plusPtr` n) (remaining - n)
+  pure (writeAll, ignoreSync (closeHandle h))
 
 -- | Connects to a Windows Named Pipe endpoint, retrying on ERROR_PIPE_BUSY
 -- and brief ERROR_FILE_NOT_FOUND gaps while the server replenishes its pool.
