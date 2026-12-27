@@ -21,8 +21,9 @@ import Buildr.Exception (ignoreSync, trySync)
 import Buildr.Hinsight ( HoleFit (..), applyHoleFitToFileChecked )
 import Buildr.Ipc
 import Buildr.Utf8 ( readUtf8Strict, writeFileAtomic )
+import System.Environment ( getExecutablePath )
 #if !defined(mingw32_HOST_OS)
-import System.Environment ( getExecutablePath, lookupEnv, setEnv, unsetEnv )
+import System.Environment ( lookupEnv, setEnv, unsetEnv )
 import System.Posix.Files ( createSymbolicLink, fileMode, getFileStatus, intersectFileModes, setFileMode )
 #endif
 import Buildr.Terminal

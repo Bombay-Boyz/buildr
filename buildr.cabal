@@ -175,7 +175,9 @@ library buildr-ipc
             random >=1.2 && <1.4
     else
         hs-source-dirs: src-ipc, src-posix
-        build-depends: unix >=2.8 && <2.9
+        build-depends:
+            network >=3.1 && <3.3,
+            unix >=2.8 && <2.9
     build-depends:
         base >=4.20 && <4.23,
         aeson >=2.0 && <2.4,
@@ -188,7 +190,6 @@ library buildr-ipc
         directory >=1.3 && <1.4,
         filelock >=0.1.1 && <0.2,
         filepath >=1.4 && <1.6,
-        network >=3.1 && <3.3,
         process >=1.6 && <1.7,
         terminal-size >=0.3 && <0.4,
         text >=2.0 && <2.2,

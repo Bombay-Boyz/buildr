@@ -734,7 +734,7 @@ runWindowsRuntimeTests = do
   -- 3. Platform-specific VT mode & Job Object descendant-kill check on Windows
 #if defined(mingw32_HOST_OS)
   vtOk <- either (const False) (const True) <$> trySync enableVirtualTerminalProcessing
-  jobOk <- either (const False) id <$> trySync $ do
+  jobOk <- fmap (either (const False) id) $ trySync $ do
     tmpDir <- getTemporaryDirectory
     let pidFile = tmpDir </> "buildr-job-grandchild.pid"
         psScript =

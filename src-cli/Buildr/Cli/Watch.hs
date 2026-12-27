@@ -257,7 +257,11 @@ fsnotifyBackend root = WatchBackend
               _                    -> normalise rawPath
           relevant ev =
             let p = FSN.eventPath ev
-                inIgnored = any shouldIgnoreDirectory (splitDirectories p)
+                -- Only check subdirectories below root so projects under e.g. /tmp are never ignored.
+                relPath = case eCanonRoot of
+                  Right cr -> makeRelative cr p
+                  Left _   -> makeRelative root p
+                inIgnored = any shouldIgnoreDirectory (splitDirectories relPath)
             in isSourceFile p && not inIgnored
           recordAndEmitFull = do
             snap <- scanner
