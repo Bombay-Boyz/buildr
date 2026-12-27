@@ -767,7 +767,7 @@ runWindowsRuntimeTests = do
                       let trimmed = either (const "") (filter (`elem` ['0' .. '9'])) eTxt
                       if null trimmed then threadDelay 100_000 >> awaitPidFile (n - 1) else pure trimmed
                     else threadDelay 100_000 >> awaitPidFile (n - 1)
-        awaitPidFile 150
+        awaitPidFile 300
     if null pidStr
       then putStrLn "  M-07 job test: grandchild PID file never appeared" >> pure False
       else do

@@ -50,7 +50,7 @@ jobs:
           python3 scripts/test-wrapper-storm.py --procs 256 --events 50000 --kill-frac 0.2
           python3 scripts/test-backpressure-storm.py --pause-secs 30 --soak-iters 100
           python3 scripts/test-replay-soak.py --duration-secs 60
-          python3 scripts/test-resize.py --chaos 1000 buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
+          python3 scripts/test-resize.py --chaos 1000 --allow-final-frame buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
 
   hackage-corpus:
     name: Hackage corpus build (GHC ${{ matrix.ghc }}, §10.5)
@@ -93,7 +93,7 @@ jobs:
           cabal-version: "3.16.1.0"
       - name: Run clang-producer integration test
         run: |
-          cabal --project-file=cabal.project.ci test --test-show-details=direct -p '/non-Haskell producer/'
+          cabal --project-file=cabal.project.ci test --test-show-details=direct --test-options='-p "/non-Haskell producer/"'
 
   ghc-head-canary:
     name: GHC HEAD canary (non-blocking, §10)

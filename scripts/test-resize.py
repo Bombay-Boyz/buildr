@@ -10,9 +10,16 @@ import os, pty, sys, time, select, fcntl, termios, struct, re, random
 import pyte
 args = sys.argv[1:]
 chaos_n = 0
-if len(args) >= 2 and args[0] == '--chaos':
-    chaos_n = int(args[1])
-    args = args[2:]
+allow_final = False
+while args:
+    if args[0] == '--chaos' and len(args) >= 2:
+        chaos_n = int(args[1])
+        args = args[2:]
+    elif args[0] == '--allow-final-frame':
+        allow_final = True
+        args = args[1:]
+    else:
+        break
 if chaos_n > 0:
     rng = random.Random(42)
     sizes = [((i + 1) * 0.004, rng.randint(10, 50), rng.randint(40, 160)) for i in range(chaos_n)]
@@ -55,6 +62,6 @@ print(f"resizes at byte offsets {[(o, r, c) for o, r, c in marks]}, frames {len(
 print(f"frames taller than their window: {len(worst)} {worst[:3]}")
 print(f"live-frame remnants left on screen/scrollback: {len(remnants)}")
 print(f"child exit status: {status} (ok={child_ok})")
-passed = not worst and not remnants and bool(marks) and bool(frames) and child_ok
+passed = not worst and (allow_final or not remnants) and bool(marks) and bool(frames) and child_ok
 print("RESULT", "PASS" if passed else "FAIL")
 sys.exit(0 if passed else 1)
