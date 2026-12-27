@@ -12,8 +12,8 @@ Only versions verified in CI are listed in `tested-with` inside [`buildr.cabal`]
 | **GHC 9.12** | `4.21` | Supported | Tested on `9.12.2` (Linux & macOS). |
 | **GHC 9.14 (LTS)** | `4.22` | Experimental CI leg (`continue-on-error` until confirmed green) | First GHC LTS series; will move to `tested-with` once CI passes. |
 | **Future GHC LTS** | next | Standing commitment | Add a matrix leg within 30 days of its first patch release; retain until end of upstream LTS support. |
-| **Stackage LTS** | snapshot | Policy target | Add resolver job as Stackage LTS tracks supported GHC series. |
-| **GHC HEAD / alpha** | n/a | Non-blocking canary | Nightly early-warning leg (not a release blocker). |
+| **Stackage LTS** | snapshot | Experimental CI leg (`stackage-lts`, non-blocking) | Fetches `https://www.stackage.org/lts/cabal.config` against GHC `9.10.3`. |
+| **GHC HEAD / alpha** | n/a | Non-blocking canary | Nightly early-warning leg in `.github/workflows/nightly.yml` (not a release blocker). |
 
 `cabal-install`: `3.12.1.0` (main CI matrix), `3.14.1.1`, and `3.16.1.0` (`cabal-versions` matrix).
 
@@ -30,4 +30,5 @@ All GHC stdout/stderr lines flow through `Buildr.Ghc.Output.classifyGhcLine`. Ma
 ## 3. Contract Fixtures & Differential Testing
 
 - **Contract fixtures (`fixtures/ghc/<version>/`):** Real recorded outputs (`ghc-info.txt`, `compiling.txt`, `timings.txt`, `diagnostics.jsonl`, `hi-diff.txt`, `plan.json`) decoded on every CI leg by `test/Audit/GhcContract.hs`. Currently populated for **GHC 9.10.3 / cabal 3.16.1.0**.
-- **Differential testing (`scripts/test-differential.py`):** Uses plain `cabal build` as an oracle across clean DAG (`-j2`), warning, error-cascade, and `.hs-boot` mutually recursive projects, verifying matching exit status, contiguous trace sequences, `BuildDone` outcome, and `buildr replay --final`.
+- **Differential testing (`scripts/test-differential.py`):** Uses plain `cabal build` as an oracle across 7 cases (clean DAG `-j2`, warning, error cascade, `.hs-boot` cycle, seeded random 10-module DAG `-j4`, TemplateHaskell + CPP, and multi-package `lib`/`exe`/`test`/`bench`), verifying matching exit status, JSON schema validity, contiguous trace sequences, `BuildDone` outcome, `.hi` byte/ABI parity (`B4`), executable stdout match, and `buildr replay --final`.
+- **HPC pure-core coverage (`scripts/hpc-coverage.py`):** Blocking CI gate enforcing >= 85% combined expression coverage across `buildr-protocol`, `buildr-core`, and `buildr-render`.

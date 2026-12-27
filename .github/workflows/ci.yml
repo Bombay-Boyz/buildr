@@ -282,6 +282,27 @@ jobs:
           cabal --project-file=cabal.project.ci build all --enable-tests ${{ matrix.extra_flags }}
           cabal --project-file=cabal.project.ci test --test-show-details=direct ${{ matrix.extra_flags }}
 
+  stackage-lts:
+    name: Stackage LTS resolver check
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.12.1.0"
+      - name: Fetch latest Stackage LTS freeze config and build
+        run: |
+          curl -sSL https://www.stackage.org/lts/cabal.config -o stackage-lts.config
+          {
+            echo "import: stackage-lts.config"
+            cat cabal.project.ci
+          } > cabal.project.stackage
+          cabal --project-file=cabal.project.stackage build all --enable-tests
+          cabal --project-file=cabal.project.stackage test --test-show-details=direct
+
   hpc-coverage:
     name: HPC pure-core coverage
     runs-on: ubuntu-latest
@@ -295,3 +316,5 @@ jobs:
       - name: Test with HPC coverage enabled
         run: |
           cabal --project-file=cabal.project.ci test --enable-coverage --test-show-details=direct
+      - name: Enforce pure-core HPC expression coverage threshold (audit §10)
+        run: python3 scripts/hpc-coverage.py 85
