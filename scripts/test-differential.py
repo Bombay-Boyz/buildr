@@ -33,6 +33,8 @@ import subprocess
 import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(SCRIPT_DIR)
 SCHEMA_PATH = os.path.join(REPO_ROOT, "schema", "event-protocol-v1.schema.json")
@@ -344,6 +346,11 @@ def check_trace(trace_path, expect_outcome, validate_node, schema, defs):
 
 def main():
     validate_node, schema, defs = load_schema_validator()
+    extra_seeds = 0
+    if "--random-seeds" in sys.argv:
+        idx = sys.argv.index("--random-seeds")
+        if idx + 1 < len(sys.argv):
+            extra_seeds = int(sys.argv[idx + 1])
     cases = [
         ("clean-dag-j2", make_clean_project, ["-j2"], "BuildSuccess", True, False),
         ("warning", make_warning_project, [], "BuildSuccess", True, False),
@@ -353,6 +360,17 @@ def main():
         ("th-cpp", make_th_cpp_project, [], "BuildSuccess", True, False),
         ("multi-pkg-components", make_multipkg_project, ["all", "--enable-tests", "--enable-benchmarks"], "BuildSuccess", True, True),
     ]
+    for s in range(1, extra_seeds + 1):
+        seed_val = 100 + s
+        jobs = f"-j{(s % 4) + 1}"
+        cases.append((
+            f"random-dag-seed-{seed_val}-{jobs}",
+            lambda d, sv=seed_val: make_random_dag_project(d, seed=sv, count=8 + (sv % 6)),
+            [jobs],
+            "BuildSuccess",
+            True,
+            False,
+        ))
     failures = 0
     for name, builder, extra_args, expected_outcome, expect_ok, check_exe in cases:
         work = tempfile.mkdtemp(prefix=f"buildr-diff-{name}-")

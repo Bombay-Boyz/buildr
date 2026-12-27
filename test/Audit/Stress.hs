@@ -76,6 +76,7 @@ stressTestTree qcOverride =
        , qc "clock anomalies preserve model invariants" 150 prop_clockAnomaliesPreserved
        , timed "1 MB TOML line returns cleanly without hanging" testLargeTomlBounded
        , timed "slow consumer back-pressure (16 clients x 20 events)" testSlowConsumerBounded
+       , timed "true slow consumer (1 s stall every 100 events)" testSlowConsumerStall1s
        , timed "32 concurrent IPC workers (32 clients x 50 events)" testConcurrent32Workers
        , timed "64-client storm with 32 abrupt disconnects & zero valid loss" testClientAbruptDisconnectStorm
        , timed "55k-entry history cache strictly caps at maxHistoryEntries" testLargeHistoryPrunedBounded
@@ -251,6 +252,41 @@ testSlowConsumerBounded = do
           pure (and oks
                 && got == nClients * nEvents
                 && isAccepted st == nClients * nEvents
+                && isMalformed st == 0
+                && isOversized st == 0
+                && isrForcedCancels rep == 0)
+
+-- | True slow consumer (§6.3): sleeps 1 s on the 100th event across 200 events.
+-- Server must drain all 200 events with zero loss, zero malformed, and zero forced cancels.
+testSlowConsumerStall1s :: IO Bool
+testSlowConsumerStall1s = do
+  eSess <- createPrivateSessionDir
+  case eSess of
+    Left _ -> pure False
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+      let endpoint = sessionEndpoint sessDir
+          nEvents  = 200 :: Int
+      countRef <- newIORef (0 :: Int)
+      eSrv <- startIpcServer endpoint $ \_ -> do
+        n <- atomicModifyIORef' countRef (\k -> let k' = k + 1 in (k', k'))
+        if n `mod` 100 == 0 then threadDelay 1_000_000 else pure ()
+      case eSrv of
+        Left _ -> pure False
+        Right srv -> do
+          ok <- bracket (openIpcClient endpoint) (either (const (pure ())) closeIpcClient) $ \case
+            Left _ -> pure False
+            Right cl -> do
+              rs <- forM [1 .. nEvents] $ \k -> do
+                let ev = mkEvent (fromIntegral k) 0 SrcGhc ValueObserved
+                           (PayloadModuleStarted "u1" (ModuleName ("Stall." <> T.pack (show k))) k nEvents "src/S.hs" "S.o" Nothing)
+                either (const False) (const True) <$> sendIpcClient cl ev
+              pure (and rs)
+          rep <- stopIpcServerReport srv
+          got <- readIORef countRef
+          let st = isrStats rep
+          pure (ok
+                && got == nEvents
+                && isAccepted st == nEvents
                 && isMalformed st == 0
                 && isOversized st == 0
                 && isrForcedCancels rep == 0)

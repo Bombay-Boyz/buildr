@@ -288,21 +288,15 @@ benchmark buildr-bench
     import:           warnings
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
-    other-modules:
-        Buildr.Benchmark
     hs-source-dirs:   bench
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
     build-depends:
         base,
-        aeson,
         buildr-core,
         buildr-ipc,
         buildr-protocol,
         buildr-render,
-        bytestring,
         directory,
-        filepath,
-        process,
         tasty-bench >=0.3.3 && <0.6,
         text
 

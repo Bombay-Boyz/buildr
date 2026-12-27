@@ -72,7 +72,7 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 
 ## Verification & Benchmarks
 
-The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **165 tests** covering invariants, audit regressions, GHC contract fixtures, exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
+The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **168 tests** covering invariants, audit regressions, GHC contract fixtures, exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
 
 | Metric | Target | Reference Run |
 |---|---|---|

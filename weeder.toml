@@ -5,6 +5,5 @@
 roots = [
   "^Main.main$",
   "^Buildr.Core.",
-  "^Paths_buildr.",
 ]
 type-class-roots = true
