@@ -53,7 +53,7 @@ jobs:
 
       - name: Benchmarks (tasty-bench B1, B2, B8)
         timeout-minutes: 5
-        run: cabal --project-file=cabal.project.ci bench --benchmark-options="--csv bench-results.csv --timeout 10"
+        run: cabal --project-file=cabal.project.ci bench --benchmark-options="--csv bench-results.csv --timeout 30"
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

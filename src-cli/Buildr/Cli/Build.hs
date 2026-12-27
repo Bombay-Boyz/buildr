@@ -265,11 +265,11 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 Nothing -> pure []
 
               mGhcPkgPath <- findExecutable "ghc-pkg"
-              case mGhcPkgPath of
+              ghcPkgArgs <- case mGhcPkgPath of
                 Just pkgPath -> do
                   absPkgPath <- canonicalizePath pkgPath
-                  ensureShim absPkgPath (wrapBinDir </> ("ghc-pkg" <> exeExtension))
-                Nothing -> pure ()
+                  pure ["--with-ghc-pkg=" <> absPkgPath]
+                Nothing -> pure []
 
               caps <- detectTerminalCaps
               let sanPol = if not outTty || tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
@@ -345,6 +345,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                         <> passthroughEnv
                                         <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON", "BUILDR_REAL_GHC"]) . fst) curEnv
                             cabalArgsAll = [ "build", "-w", ghcLink ]
+                                        <> ghcPkgArgs
                                         <> [ "--keep-going" | keepGoing ]
                                         <> targets
                                         <> cabalArgs
