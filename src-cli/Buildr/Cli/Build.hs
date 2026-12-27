@@ -110,6 +110,7 @@ import Buildr.Event
   , mkEvent
   )
 import Buildr.Exception (ignoreSync, tryIO)
+import Buildr.Export (renderChromeTrace, renderSarif, renderStepSummary)
 import Buildr.Grammar (asciiFor)
 import Buildr.History
   ( HistoryKey (HistoryKey)
@@ -139,14 +140,15 @@ import Control.Concurrent.MVar (modifyMVar_, newMVar, readMVar)
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as BS (hPut)
+import qualified Data.ByteString.Lazy as BSL (writeFile)
 import Data.Int (Int64)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Text as T (pack, unpack)
-import qualified Data.Text.IO as TIO (hPutStr, hPutStrLn)
+import qualified Data.Text.IO as TIO (appendFile, hPutStr, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, exeExtension, findExecutable, removeDirectoryRecursive)
-import System.Environment (getEnvironment)
+import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (takeDirectory, (</>))
 import System.IO (hFlush, hIsTerminalDevice, stderr, stdin, stdout)
@@ -162,16 +164,16 @@ import System.Timeout (timeout)
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO BuildRunResult
-runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) =
+runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary) =
   case validateTraceTargets recordFile jsonSink of
     Left cfgErr -> do
       TIO.hPutStrLn stderr (describeConfigError cfgErr)
       hFlush stderr
       pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
-    Right () -> runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary)
+    Right () -> runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary)
 
 runBuildValidated :: BuildOpts -> IO BuildRunResult
-runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile themeNameOpt targets cabalArgs fullSummary) = do
+runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary) = do
   startNs <- getMonotonicTimeNSec
   outTty <- hIsTerminalDevice stdout
   let nonTtyFallback = not outTty && jsonSink /= Just "-" && reqViewMode /= ViewPlain && reqViewMode /= ViewLinear
@@ -208,12 +210,15 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
 
           -- Single writer of the trace and JSON sink; seq is stamped in write order.
           traceSeq <- newMVar (0 :: Int64)
+          capturedEvsRef <- newIORef ([] :: [Event])
           let logEvent ev0 = modifyMVar_ traceSeq $ \n0 -> do
                 let n = n0 + 1
                     ev = ev0 { eventSeq = n, eventTimestamp = max 0 (eventTimestamp ev0 - fromIntegral startNs) }
                     enc = encodeEventLine ev
                 mapM_ (\h -> BS.hPut h enc >> hFlush h) mRecordH
                 mapM_ (\h -> BS.hPut h enc >> hFlush h) mJsonH
+                when (isJust chromeTraceFile) $
+                  atomicModifyIORef' capturedEvsRef (\xs -> (ev : xs, ()))
                 pure n
 
           modelVar <- newMVar m1
@@ -403,6 +408,22 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                         TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
                                         reportComparison humanH (tcGlyphSet caps) hctx totalWallNs doneModel
                               hFlush humanH
+                              -- Optional M-16 exporters: SARIF 2.1.0, Chrome Trace/Perfetto, $GITHUB_STEP_SUMMARY
+                              mapM_ (\p -> do
+                                _ <- tryIO (createDirectoryIfMissing True (takeDirectory p) >> BSL.writeFile p (renderSarif (T.pack buildrVersionString) doneModel))
+                                pure ()
+                                ) sarifFile
+                              mapM_ (\p -> do
+                                evs <- reverse <$> readIORef capturedEvsRef
+                                _ <- tryIO (createDirectoryIfMissing True (takeDirectory p) >> BSL.writeFile p (renderChromeTrace evs))
+                                pure ()
+                                ) chromeTraceFile
+                              mStepSum <- lookupEnv "GITHUB_STEP_SUMMARY"
+                              case mStepSum of
+                                Just p | not (null p) -> do
+                                  _ <- tryIO (TIO.appendFile p (renderStepSummary doneModel totalWallNs))
+                                  pure ()
+                                _ -> pure ()
                               pure (if wasCancelled then BuildRunCancelled else BuildCompleted code)
 
                             cleanupChild (_, _, _, ph) = do
@@ -434,7 +455,7 @@ runWatch targets = do
       let reason = maybe "" ("; fallback: " <>) mFallbackReason
       in TIO.hPutStrLn stdout ("Watch backend: polling (200 ms interval" <> reason <> ").")
   putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
-  let opts = BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing targets [] False
+  let opts = BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing Nothing Nothing targets [] False
       oneBuild = do
         res <- runBuild opts
         case res of

@@ -81,6 +81,7 @@ import Buildr.Cli.Args
       CliBuildOpts(..),
       BuildOpts(..),
       CabalQueryType(..),
+      buildrVersionString,
       defaultCliBuildOpts,
       isCabalQueryArg,
       parseJobSlots,
@@ -111,6 +112,7 @@ import Buildr.Config
 import Buildr.Dashboard ( dashboardOptionsFromEvents, renderDashboard )
 import Buildr.Error (ConfigError (..), describeConfigError)
 import Buildr.Exception (trySync)
+import Buildr.Export ( parseShell, renderChromeTrace, renderSarif, renderShellCompletion )
 import Buildr.Event ( StreamFinality (..), StreamValidationResult (..), validateEventLines )
 import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
 import Buildr.History
@@ -149,11 +151,11 @@ import Buildr.View ( ViewMode (ViewDashboard), renderViewWithDimsAndCaps )
 import Data.Char ( isDigit )
 import Data.List ( intercalate )
 import Data.Maybe ( fromMaybe )
-import System.Directory ( doesFileExist )
+import System.Directory ( createDirectoryIfMissing, doesFileExist )
 import System.Environment ( getEnvironment )
 import System.Exit
     ( ExitCode(..), exitFailure, exitSuccess, exitWith )
-import System.FilePath ( (</>) )
+import System.FilePath ( (</>), takeDirectory )
 import System.IO ( hIsTerminalDevice, stderr, stdin, stdout )
 import System.Process
     ( CreateProcess(..),
@@ -165,7 +167,7 @@ import System.Process
       waitForProcess )
 import Text.Read ( readMaybe )
 import qualified Data.ByteString as BS ( getContents, readFile )
-import qualified Data.ByteString.Lazy as BSL ( fromStrict )
+import qualified Data.ByteString.Lazy as BSL ( fromStrict, writeFile )
 import qualified Data.ByteString.Char8 as BSC8 ( lines )
 import Control.Monad ( when )
 import qualified Data.Map.Strict as Map ( toList )
@@ -244,6 +246,11 @@ runCommand = runCommandWith ioConsole
 runCommandWith :: Console -> Command -> IO ()
 runCommandWith con = \case
   CmdDoctor -> runDoctorWith con
+  CmdCompletions sh -> case parseShell (T.pack sh) of
+    Left err -> do
+      conErrLn con err
+      exitWith (ExitFailure 2)
+    Right shell -> conOut con (renderShellCompletion shell)
   CmdReplay opts -> runReplayWith con opts
   CmdBuild cliOpts -> do
     let cliConfig = BuildConfig
@@ -266,6 +273,8 @@ runCommandWith con = \case
               , boExplainHoles = resExplainHoles resolved
               , boJsonSink     = cboJsonSink cliOpts
               , boRecordFile   = cboRecordFile cliOpts
+              , boSarifFile    = cboSarifFile cliOpts
+              , boChromeTraceFile = cboChromeTraceFile cliOpts
               , boThemeName    = resThemeName resolved
               , boTargets      = cboTargets cliOpts
               , boCabalArgs    = cboCabalArgs cliOpts
@@ -437,7 +446,7 @@ runReplay = runReplayWith ioConsole
 
 -- | Replays a recorded Event Protocol v1 JSON log file using the provided 'Console' sink.
 runReplayWith :: Console -> ReplayOpts -> IO ()
-runReplayWith con (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly) = do
+runReplayWith con (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly sarifOut chromeOut) = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
       vr = validateEventLines rawLines
@@ -488,6 +497,14 @@ runReplayWith con (ReplayOpts filePath viewMode cliTheme speed startPaused final
             else do
               let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
               conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
+          mapM_ (\p -> do
+            createDirectoryIfMissing True (takeDirectory p)
+            BSL.writeFile p (renderSarif (T.pack buildrVersionString) finalModel)
+            ) sarifOut
+          mapM_ (\p -> do
+            createDirectoryIfMissing True (takeDirectory p)
+            BSL.writeFile p (renderChromeTrace events)
+            ) chromeOut
         else runTimedReplay caps theme viewMode speed startPaused events
       exitSuccess
 

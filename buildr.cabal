@@ -102,6 +102,7 @@ library buildr-core
     exposed-modules:
         Buildr.Editor
         Buildr.Estimate
+        Buildr.Export
         Buildr.Model
         Buildr.Replay
     hs-source-dirs:   src-core
@@ -311,6 +312,7 @@ test-suite buildr-test
     other-modules:
         Audit
         Audit.Core
+        Audit.Export
         Audit.GhcContract
         Audit.Hardening
         Audit.Runtime

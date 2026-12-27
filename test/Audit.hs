@@ -9,6 +9,7 @@ module Audit
   ) where
 
 import Audit.Core
+import Audit.Export
 import Audit.GhcContract
 import Audit.Hardening
 import Audit.Runtime
@@ -103,5 +104,6 @@ auditTestTree qcOverride =
            , qc "replayPausedHolds" 100 prop_replayPausedHolds
            ]
        , ghcContractTestTree
+       , exportTestTree
        , stressTestTree qcOverride
        ]

@@ -95,6 +95,8 @@ data BuildOpts = BuildOpts
   , boExplainHoles :: !Bool
   , boJsonSink     :: !(Maybe FilePath)
   , boRecordFile   :: !(Maybe FilePath)
+  , boSarifFile    :: !(Maybe FilePath)
+  , boChromeTraceFile :: !(Maybe FilePath)
   , boThemeName    :: !(Maybe String)
   , boTargets      :: ![String]
   , boCabalArgs    :: ![String]
@@ -109,6 +111,8 @@ data CliBuildOpts = CliBuildOpts
   , cboExplainHoles :: !(Maybe Bool)
   , cboJsonSink     :: !(Maybe FilePath)
   , cboRecordFile   :: !(Maybe FilePath)
+  , cboSarifFile    :: !(Maybe FilePath)
+  , cboChromeTraceFile :: !(Maybe FilePath)
   , cboThemeName    :: !(Maybe String)
   , cboTargets      :: ![String]
   , cboCabalArgs    :: ![String]
@@ -124,6 +128,8 @@ defaultCliBuildOpts = CliBuildOpts
   , cboExplainHoles = Nothing
   , cboJsonSink     = Nothing
   , cboRecordFile   = Nothing
+  , cboSarifFile    = Nothing
+  , cboChromeTraceFile = Nothing
   , cboThemeName    = Nothing
   , cboTargets      = []
   , cboCabalArgs    = []
@@ -141,6 +147,8 @@ data ReplayOpts = ReplayOpts
   , roSpeed  :: !Double   -- ^ trace seconds per wall second (default 1)
   , roPaused :: !Bool     -- ^ start paused, for stepping
   , roFinal  :: !Bool     -- ^ print only the final state (the pre-2026-11 behaviour)
+  , roSarifFile :: !(Maybe FilePath)
+  , roChromeTraceFile :: !(Maybe FilePath)
   } deriving stock (Eq, Show)
 
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving stock (Eq, Show)
@@ -155,6 +163,7 @@ data Command
   | CmdStats !StatsOpts
   | CmdTheme !ThemeOpts
   | CmdDoctor
+  | CmdCompletions !String
   deriving stock (Eq, Show)
 
 -- | Parsed outcome of interpreting command-line arguments.
@@ -220,6 +229,8 @@ buildOptsParser =
                   <|> flag' False (long "no-explain-holes" <> help "Disable typed-hole explanations"))
     <*> optional (strOption (long "json" <> metavar "FILE|-" <> help "Stream Event Protocol v1 JSON to a file or stdout"))
     <*> optional (strOption (long "record" <> metavar "FILE.jsonl" <> help "Record deterministic event trace for later replay"))
+    <*> optional (strOption (long "sarif" <> metavar "FILE.sarif" <> help "Write SARIF 2.1.0 diagnostics report"))
+    <*> optional (strOption (long "chrome-trace" <> metavar "FILE.json" <> help "Write Chrome Trace / Perfetto timeline JSON"))
     <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette (e.g. rasika)"))
     <*> many (strArgument (metavar "TARGETS..."))
     <*> many (strOption (long "cabal-arg" <> metavar "ARG" <> help "Forward an explicit argument to Cabal"))
@@ -236,6 +247,8 @@ replayOptsParser =
     <*> option auto (long "speed" <> metavar "N" <> value 1.0 <> help "Trace seconds per wall second (default: 1)")
     <*> switch (long "paused" <> help "Start paused for stepping")
     <*> switch (long "final" <> help "Print only the final state")
+    <*> optional (strOption (long "sarif" <> metavar "FILE.sarif" <> help "Write SARIF 2.1.0 diagnostics report"))
+    <*> optional (strOption (long "chrome-trace" <> metavar "FILE.json" <> help "Write Chrome Trace / Perfetto timeline JSON"))
 
 whyOptsParser :: Parser WhyOpts
 whyOptsParser =
@@ -260,6 +273,7 @@ commandParser = hsubparser subcmds
         , command "stats"  (info ((CmdStats <$> statsOptsParser) <**> helper)   (progDesc "Display estimate accuracy, slowest and heaviest module metrics"))
         , command "theme"  (info ((CmdTheme . ThemeOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Manage, preview, and verify WCAG 2.1 contrast for terminal themes"))
         , command "doctor" (info (pure CmdDoctor <**> helper)                 (progDesc "Verify environment, compiler, terminal features, and hinsight gate"))
+        , command "completions" (info ((CmdCompletions <$> strArgument (metavar "bash|zsh|fish")) <**> helper) (progDesc "Print shell completion script"))
         ]
 
 -- | Top-level 'ParserInfo' for generated @--help@, shell completions, and man pages.
@@ -281,8 +295,8 @@ splitBuildAndCabal raw =
       (buildrToks, cabalToks) = go beforeDD [] []
   in (reverse buildrToks, reverse cabalToks <> passthroughDD)
   where
-    buildrValueFlags = ["--view", "--errors", "--json", "--record", "--theme", "--cabal-arg"]
-    buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--theme=", "--cabal-arg="]
+    buildrValueFlags = ["--view", "--errors", "--json", "--record", "--sarif", "--chrome-trace", "--theme", "--cabal-arg"]
+    buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--sarif=", "--chrome-trace=", "--theme=", "--cabal-arg="]
     buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary"]
     go [] bAcc cAcc = (bAcc, cAcc)
     go (t : ts) bAcc cAcc
@@ -320,9 +334,10 @@ partitionCliArgs isPlugin args = case args of
     "watch"  -> InvokeCommand (CmdWatch (WatchOpts rest))
     "theme"  -> InvokeCommand (CmdTheme (ThemeOpts rest))
     "doctor" -> InvokeCommand CmdDoctor
-    "why"    -> runSubparser args
-    "replay" -> runSubparser args
-    "stats"  -> runSubparser args
+    "why"         -> runSubparser args
+    "replay"      -> runSubparser args
+    "stats"       -> runSubparser args
+    "completions" -> runSubparser args
     _        -> case findQueryArg args of
                   Just qtype -> InvokeCabalQuery qtype args
                   Nothing    -> parseAsBuild args
