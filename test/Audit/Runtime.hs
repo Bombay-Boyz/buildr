@@ -78,7 +78,7 @@ import System.Process ( StdStream (..), createProcess, getPid, waitForProcess )
 import qualified Data.ByteString.Lazy.Char8 as BSLC8
 #else
 import Buildr.Terminal ( enableVirtualTerminalProcessing )
-import System.Process ( createProcess, waitForProcess )
+import System.Process ( createProcess )
 #endif
 import System.Timeout ( timeout )
 import Test.QuickCheck
@@ -731,13 +731,45 @@ runWindowsRuntimeTests = do
                 && null (isrWorkerFailures rep)
                 && isrForcedCancels rep == 0)
 
-  -- 3. Platform-specific VT mode & Job Object smoke checks on Windows
+  -- 3. Platform-specific VT mode & Job Object descendant-kill check on Windows
 #if defined(mingw32_HOST_OS)
   vtOk <- either (const False) (const True) <$> trySync enableVirtualTerminalProcessing
   jobOk <- either (const False) id <$> trySync $ do
-    (_, _, _, ph) <- createProcess (proc "cmd.exe" ["/c", "exit 0"]) { use_process_jobs = True }
-    ec <- withKillOnCloseJob ph (waitForProcess ph)
-    pure (ec == ExitSuccess)
+    tmpDir <- getTemporaryDirectory
+    let pidFile = tmpDir </> "buildr-job-grandchild.pid"
+        psScript =
+          "$c = Start-Process -FilePath cmd.exe -ArgumentList '/c','ping -n 60 127.0.0.1 >nul' -PassThru -WindowStyle Hidden; "
+          <> "Set-Content -Path '" <> pidFile <> "' -Value $c.Id; "
+          <> "Start-Sleep -Seconds 60"
+    pidStr <- bracket (pure pidFile) (ignoreSync . removeFile) $ \_ -> do
+      (_, _, _, ph) <- createProcess
+        (proc "powershell.exe" ["-NoProfile", "-NonInteractive", "-Command", psScript])
+          { use_process_jobs = True }
+      -- Closing the job handle when withKillOnCloseJob returns must kill both parent and grandchild.
+      withKillOnCloseJob ph $ do
+        let awaitPidFile n
+              | n <= (0 :: Int) = pure ""
+              | otherwise = do
+                  ex <- doesFileExist pidFile
+                  if ex
+                    then do
+                      s <- readFile pidFile
+                      let trimmed = filter (`elem` ['0' .. '9']) s
+                      if null trimmed then threadDelay 100_000 >> awaitPidFile (n - 1) else pure trimmed
+                    else threadDelay 100_000 >> awaitPidFile (n - 1)
+        awaitPidFile 50
+    if null pidStr
+      then pure False
+      else do
+        -- Wait up to 3s for OS teardown of the grandchild process.
+        let awaitGone n
+              | n <= (0 :: Int) = pure False
+              | otherwise = do
+                  (_, out, _) <- readCreateProcessWithExitCode (proc "tasklist" ["/FI", "PID eq " <> pidStr, "/NH"]) ""
+                  if pidStr `notElem` words out
+                    then pure True
+                    else threadDelay 100_000 >> awaitGone (n - 1)
+        awaitGone 30
 #else
   let vtOk = True
       jobOk = True

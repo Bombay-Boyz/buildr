@@ -65,47 +65,13 @@ jobs:
         if: runner.os == 'Linux'
         run: scripts/typecheck-windows.sh src/Buildr/Core.hs wrapper/Main.hs app/Main.hs app/CabalMain.hs
 
-      # End-to-end: build a real two-module project through buildr, then a
-      # failing one, and replay the recorded trace non-interactively.
-      - name: End-to-end smoke test
-        if: runner.os != 'Windows'
+      - name: End-to-end smoke test (cross-platform, incl. Windows)
         shell: bash
         run: |
-          export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
-          work=$(mktemp -d)
-          mkdir -p "$work/src"
-          cat > "$work/demo.cabal" <<'CABAL'
-          cabal-version: 3.0
-          name: demo
-          version: 0.1.0.0
-          library
-            exposed-modules: A B
-            hs-source-dirs: src
-            build-depends: base
-            default-language: Haskell2010
-          CABAL
-          printf 'module A where\na :: Int\na = 1\n' > "$work/src/A.hs"
-          printf 'module B where\nimport A\nb :: Int\nb = a + 1\n' > "$work/src/B.hs"
-          cd "$work"
-          buildr build --view plain --record trace.jsonl | tee out.txt
-          grep -q "Modules: 2 done" out.txt
-          ! grep -q "alloc=" out.txt              # timing dump must never reach the user
-          tail -1 trace.jsonl | grep -q '"kind":"BuildDone"'
-          # vision B3: a no-op build prints exactly one line
-          buildr build > noop.txt 2>&1
-          [ "$(grep -c . noop.txt)" -eq 1 ] || { echo "no-op printed:"; cat -A noop.txt; exit 1; }
-          grep -q "up to date" noop.txt || exit 1
-          ! grep -q $'\e' noop.txt   # no escape sequences when output is not a terminal
-          buildr replay trace.jsonl --final > replay.txt
-          printf 'module B where\nimport A\nb :: Int\nb = "x"\n' > src/B.hs
-          if buildr build --view plain > fail.txt 2>&1; then echo "expected failure"; exit 1; fi
-          grep -q "1 failed" fail.txt
-          # ASCII-only locale (common on CI): must not crash on any glyph
-          for v in dashboard graph zen mosaic plain linear; do
-            LANG=C LC_ALL=C buildr replay trace.jsonl --view $v --final > /dev/null
-          done
-          LANG=C LC_ALL=C buildr build --view plain > c-locale.txt 2>&1 || true
-          ! grep -q "cannot encode" c-locale.txt
+          BIN_BUILDR="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)")"
+          BIN_GHC="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)")"
+          export PATH="${BIN_BUILDR}:${BIN_GHC}:$PATH"
+          python3 scripts/test-e2e-smoke.py
 
       - name: Differential testing against plain cabal (audit §10.5)
         if: runner.os != 'Windows'
