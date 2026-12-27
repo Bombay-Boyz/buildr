@@ -32,7 +32,7 @@ import Buildr.Event
   )
 import Buildr.Grammar ( asciiFor )
 import Buildr.Model
-  ( BuildModel(bmDiagnostics, bmStoreLogs, bmUnitDeps, bmUnits)
+  ( BuildModel(bmAnomalies, bmDiagnostics, bmStoreLogs, bmUnitDeps, bmUnits)
   , ModuleInfo(miDependencies, miName, miPhases, miStatus, miUnit)
   , ModuleStatus(..)
   , UnitInfo(uiId, uiModules, uiPackage, uiStatus)
@@ -328,6 +328,8 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs = asciiFor (tcGlyphSet ca
        , slowestInfo
        ]
        <> [ critPathLine | not (T.null critPathLine) ]
+       <> [ "Anomalies:       " <> T.pack (show (length (bmAnomalies model))) <> " (check --record trace / buildr doctor)"
+          | not (null (bmAnomalies model)) ]
        <> diagnosticDigest model
        <> [ nextStep ]
        <> storeLogSections

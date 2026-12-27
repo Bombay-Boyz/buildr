@@ -25,6 +25,9 @@ extra-source-files:
     fixtures/*.jsonl
     fixtures/dashboard/*.jsonl
     fixtures/dashboard/*.json
+    fixtures/ghc/**/*.txt
+    fixtures/ghc/**/*.jsonl
+    fixtures/ghc/**/*.json
     examples/demo/single/events/*.jsonl
     examples/demo/multi/events/*.jsonl
     examples/demo-project/events/*.jsonl
@@ -84,6 +87,7 @@ library buildr-protocol
         Buildr.Event.Protocol
         Buildr.Event.Validate
         Buildr.Exception
+        Buildr.Ghc.Output
     hs-source-dirs:   src-protocol
     build-depends:
         base >=4.20 && <4.23,
@@ -307,6 +311,7 @@ test-suite buildr-test
     other-modules:
         Audit
         Audit.Core
+        Audit.GhcContract
         Audit.Hardening
         Audit.Runtime
         Audit.Steps

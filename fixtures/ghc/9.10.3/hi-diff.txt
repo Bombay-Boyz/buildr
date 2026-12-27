@@ -1,0 +1,15 @@
+Considering whether compilation is required for A:
+Considering whether compilation is required for B:
+Module flags unchanged
+Optimisation flags unchanged
+HPC flags unchanged
+signatures to merge in unchanged
+[]
+implementing module unchanged
+Checking interface for module Prelude base
+Module fingerprint unchanged
+Checking interface for module A main
+  Module fingerprint has changed 1703f89599171697204141788d2f61bb -> e40b83005fd96429fa7469f29b49a656
+  Export list changed 2d48ad3b9f6124dec8c4ae3bd300092f -> b97d2687fcb504903bc4018631f7cc3d
+[1 of 2] Compiling A                ( /fixture/A.hs, /fixture/build/A.o ) [Source file changed]
+[2 of 2] Compiling B                ( /fixture/B.hs, /fixture/build/B.o ) [A changed]

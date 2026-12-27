@@ -869,7 +869,7 @@ runMultiPackageTests = do
 runArchitectureTest :: IO Bool
 runArchitectureTest = do
   let pureMods =
-        [ "Event", "Event/Protocol", "Event/GhcParse", "Event/Validate"
+        [ "Event", "Event/Protocol", "Event/GhcParse", "Event/Validate", "Ghc/Output"
         , "Error", "Grammar", "Theme", "Model", "Replay", "Estimate"
         , "View", "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen"
         , "Dashboard", "Dashboard/Layout", "Dashboard/Projection", "Dashboard/Render"
@@ -884,7 +884,7 @@ runArchitectureTest = do
         [ ("Buildr.Error", 0), ("Buildr.Exception", 0), ("Buildr.Grammar", 0)
         , ("Buildr.Theme", 0), ("Buildr.Width", 0), ("Buildr.Terminal.Sanitize", 0)
         , ("Buildr.Event.Protocol", 0)
-        , ("Buildr.Event.GhcParse", 1), ("Buildr.Event.Validate", 1), ("Buildr.Event", 1)
+        , ("Buildr.Event.GhcParse", 1), ("Buildr.Event.Validate", 1), ("Buildr.Event", 1), ("Buildr.Ghc.Output", 1)
         , ("Buildr.Model", 2), ("Buildr.Editor", 2), ("Buildr.Estimate", 2)
         , ("Buildr.Replay", 2), ("Buildr.Caps", 2), ("Buildr.Render.Diagnostic", 2)
         , ("Buildr.Dashboard", 3), ("Buildr.View", 3), ("Buildr.Core", 3)
@@ -904,7 +904,7 @@ runArchitectureTest = do
         ]
       allLayeredMods =
         [ "Error", "Exception", "Grammar", "Theme", "Width", "Terminal/Sanitize"
-        , "Event/Protocol", "Event/GhcParse", "Event/Validate", "Event"
+        , "Event/Protocol", "Event/GhcParse", "Event/Validate", "Event", "Ghc/Output"
         , "Model", "Editor", "Estimate", "Replay", "Caps", "Render/Diagnostic"
         , "Dashboard/Projection", "Dashboard/Layout", "Dashboard/Render", "Dashboard"
         , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"

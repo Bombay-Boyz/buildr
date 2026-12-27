@@ -9,6 +9,7 @@ module Audit
   ) where
 
 import Audit.Core
+import Audit.GhcContract
 import Audit.Hardening
 import Audit.Runtime
 import Audit.Steps
@@ -101,5 +102,6 @@ auditTestTree qcOverride =
            , qc "replayTimingMonotonic" 200 prop_replayTimingMonotonic
            , qc "replayPausedHolds" 100 prop_replayPausedHolds
            ]
+       , ghcContractTestTree
        , stressTestTree qcOverride
        ]

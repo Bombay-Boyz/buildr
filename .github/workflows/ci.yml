@@ -107,6 +107,13 @@ jobs:
           LANG=C LC_ALL=C buildr build --view plain > c-locale.txt 2>&1 || true
           ! grep -q "cannot encode" c-locale.txt
 
+      - name: Differential testing against plain cabal (audit §10.5)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
+          python3 scripts/test-differential.py
+
   sdist-check:
     name: cabal check & sdist test (${{ matrix.os }} / GHC ${{ matrix.ghc }})
     runs-on: ${{ matrix.os }}
@@ -233,3 +240,53 @@ jobs:
         run: |
           cabal --project-file=cabal.project.ci build all --enable-tests
           cabal --project-file=cabal.project.ci test --test-show-details=direct
+
+  ghc-lts-experimental:
+    name: experimental (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: GHC 9.14.1 (LTS)
+            ghc: "9.14.1"
+            cabal: "3.16.1.0"
+            extra_flags: ""
+          - label: GHC 9.14.2 (LTS)
+            ghc: "9.14.2"
+            cabal: "3.16.1.0"
+            extra_flags: ""
+          - label: prefer-oldest (GHC 9.10.1)
+            ghc: "9.10.1"
+            cabal: "3.12.1.0"
+            extra_flags: "--prefer-oldest"
+          - label: allow-newer (GHC 9.12.2)
+            ghc: "9.12.2"
+            cabal: "3.16.1.0"
+            extra_flags: "--allow-newer"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-version: ${{ matrix.cabal }}
+      - name: Build and test
+        run: |
+          cabal --project-file=cabal.project.ci build all --enable-tests ${{ matrix.extra_flags }}
+          cabal --project-file=cabal.project.ci test --test-show-details=direct ${{ matrix.extra_flags }}
+
+  hpc-coverage:
+    name: HPC pure-core coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.12.1.0"
+      - name: Test with HPC coverage enabled
+        run: |
+          cabal --project-file=cabal.project.ci test --enable-coverage --test-show-details=direct

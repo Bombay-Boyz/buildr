@@ -540,6 +540,11 @@ applyPayload model ev = case eventPayload ev of
          then model1
          else recordAnomaly ("BuildDone count mismatch for: " <> T.intercalate ", " mismatches) model1
 
+  PayloadOpaque _ stream _ cls
+    | "unrecognised-" `T.isPrefixOf` cls ->
+        recordAnomaly ("Unrecognised GHC " <> stream <> " output (" <> cls <> ")") model
+    | otherwise -> model
+
   _ -> model
   where
     applyUnitFailure uid code logPath m =

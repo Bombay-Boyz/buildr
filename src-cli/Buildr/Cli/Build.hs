@@ -71,8 +71,11 @@ import Buildr.Cli.Build.Stream
   , withOptionalTraceSink
   )
 import Buildr.Cli.Toolchain
-  ( HistoryCtx (hcCabalVersion, hcGhcVersion, hcJobs, hcOptLevel, hcProject)
+  ( CompilerSupport (..)
+  , GhcCapabilities (..)
+  , HistoryCtx (hcCabalVersion, hcGhcVersion, hcJobs, hcOptLevel, hcProject)
   , detectHistoryCtx
+  , probeGhcCapabilities
   , resolveCompanionBinary
   )
 import Buildr.Cli.Tui
@@ -139,7 +142,7 @@ import qualified Data.ByteString as BS (hPut)
 import Data.Int (Int64)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Maybe (fromMaybe, isJust)
-import qualified Data.Text as T (pack)
+import qualified Data.Text as T (pack, unpack)
 import qualified Data.Text.IO as TIO (hPutStr, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, exeExtension, findExecutable, removeDirectoryRecursive)
@@ -313,10 +316,22 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                    else pure Nothing)
                                 (\mIn -> case mIn of Just inTid -> killThread inTid; Nothing -> pure ()) $ \_ -> do
 
+                        ghcCaps <- probeGhcCapabilities
+                        let passthroughEnv = case gcSupport ghcCaps of
+                              SupportFull -> []
+                              SupportDegraded reason -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
+                              SupportUnknown reason  -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
+                        case gcSupport ghcCaps of
+                          SupportFull -> pure ()
+                          SupportDegraded reason ->
+                            TIO.hPutStrLn stderr ("buildr: " <> reason) >> hFlush stderr
+                          SupportUnknown reason ->
+                            TIO.hPutStrLn stderr ("buildr: " <> reason <> "; running compiler in passthrough mode") >> hFlush stderr
                         curEnv <- getEnvironment
                         let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
                             buildrEnv = ("BUILDR_SOCKET", sockPath) : ("BUILDR_ERROR_STYLE", styleName)
-                                        : filter ((/= "BUILDR_ERROR_STYLE") . fst) curEnv
+                                        : passthroughEnv
+                                        <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON"]) . fst) curEnv
                             cabalArgsAll = [ "build", "-w", ghcLink ]
                                         <> [ "--keep-going" | keepGoing ]
                                         <> targets

@@ -91,7 +91,12 @@ import Buildr.Cli.Args
       safeFirstLine )
 import Buildr.Cli.Build ( runBuild, runBuildResultToExitCode, runWatch )
 import Buildr.Cli.Replay ( runTimedReplay )
-import Buildr.Cli.Toolchain ( resolveCompanionBinary )
+import Buildr.Cli.Toolchain
+  ( CompilerSupport (..)
+  , GhcCapabilities (..)
+  , probeGhcCapabilities
+  , resolveCompanionBinary
+  )
 import Buildr.Cli.Tui
     ( KeyEvent(..), TuiState(..), defaultTuiState, handleTuiKey )
 import Buildr.Cli.Watch
@@ -348,13 +353,19 @@ runDoctorWith con = do
   let cabalCheck = case resCabal of
         Right (ExitSuccess, _, _) -> case checkCabalVersionRange cabalVer of
           Right _  -> (DocPass, "cabal-install", T.pack cabalVer <> " (supported range: 3.12-3.16)")
-          Left err -> (DocBlocker, "cabal-install", describeConfigError err)
+          Left err -> (DocWarning, "cabal-install", describeConfigError err <> " (outside tested range 3.12-3.16)")
         _ -> (DocBlocker, "cabal-install", "not found on PATH (required: 3.12-3.16)")
 
+  ghcCaps <- probeGhcCapabilities
+  let capsSummary =
+        "json-diagnostics=" <> (if gcSupportsJsonDiags ghcCaps then "yes" else "no")
+        <> ", timings=" <> (if gcSupportsTimings ghcCaps then "yes" else "no")
+        <> ", jobserver-v2=" <> (if gcSupportsJobserverV2 ghcCaps then "yes" else "no")
       ghcCheck = case resGhc of
-        Right (ExitSuccess, _, _) -> case checkGhcVersionRange ghcVer of
-          Right _  -> (DocPass, "GHC", T.pack ghcVer <> " (supported: >= 9.10)")
-          Left err -> (DocBlocker, "GHC", describeConfigError err)
+        Right (ExitSuccess, _, _) -> case gcSupport ghcCaps of
+          SupportFull -> (DocPass, "GHC", T.pack ghcVer <> " (" <> capsSummary <> ")")
+          SupportDegraded reason -> (DocWarning, "GHC", reason)
+          SupportUnknown reason  -> (DocWarning, "GHC", reason <> "; passthrough fallback active")
         _ -> (DocBlocker, "GHC", "not found on PATH (required: >= 9.10)")
 
   -- Check cabal-buildr discovery on PATH or companion directory (§18)

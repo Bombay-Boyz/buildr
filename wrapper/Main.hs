@@ -24,16 +24,19 @@ import Buildr.Event
   ( ErrorStyle (..)
   , EventPayload (..)
   , EventSource (..)
-  , GhcStdoutLine (..)
   , ModuleName (..)
   , UnitId (..)
   , ValueKind (..)
   , DumpJoin
   , flushDumpJoin
   , mkEvent
-  , parseGhcDiagnosticJson
-  , parseGhcStdoutLine
   , stepDumpJoin
+  )
+import Buildr.Ghc.Output
+  ( GhcOutput (..)
+  , GhcOutputStream (GhcStreamStderr, GhcStreamStdout)
+  , classifyGhcLine
+  , unrecognisedClassTag
   )
 import Buildr.Grammar
   ( GlyphSet
@@ -109,12 +112,15 @@ main = do
   if isQueryInvocation args
     then runGhc args
     else do
+      passthrough <- lookupEnv "BUILDR_GHC_PASSTHROUGH"
       socketEnv <- lookupEnv "BUILDR_SOCKET"
       whyMode <- lookupEnv "BUILDR_WHY"
-      case socketEnv of
+      case (passthrough, socketEnv) of
+        -- Capability-probe fallback: run real GHC unmodified (audit §10.4).
+        (Just "1", _) -> runGhc args
         -- No IPC socket configured: invoke real GHC completely unmodified (audit F-27).
-        Nothing -> runGhc args
-        Just sockPath -> do
+        (_, Nothing) -> runGhc args
+        (_, Just sockPath) -> do
           eClient <- openIpcClient sockPath
           case eClient of
             -- buildr is not listening: behave exactly like plain ghc.
@@ -208,14 +214,14 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
     handleOut :: MVar Progress -> Text -> IO ()
     handleOut progress line =
         let sanOut = unSafeText (sanitizeLine sanPol line)
-        in case parseGhcStdoutLine line of
-          GhcCompiling k n m src obj reason -> do
+        in case classifyGhcLine GhcStreamStdout line of
+          OutCompiling k n m src obj reason -> do
             TIO.putStrLn sanOut >> hFlush stdout
             modifyMVar progress (\p -> pure (p { pgStarted = m : pgStarted p
                                                , pgByStem = if null obj then pgByStem p
                                                             else Map.insert (dropExtension obj) m (pgByStem p) }, ()))
             emit ValueObserved (PayloadModuleStarted unitId m k n src obj reason)
-          GhcTiming (Just name) phase ms alloc -> do
+          OutTiming (Just name) phase ms alloc -> do
             unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
             p0 <- readMVar progress
             case resolveModule p0 name of
@@ -227,17 +233,16 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
                     then pure (p { pgFinished = Set.insert m (pgFinished p) }, True)
                     else pure (p, False)
                 if firstIface then emit ValueReported (PayloadModuleFinished unitId m) else pure ()
-          GhcTiming Nothing _ _ _ | ownDump -> pure ()   -- link/assembler timings: not attributable to a module
-          GhcDumpNoise | ownDump -> pure ()
+          OutTiming Nothing _ _ _ | ownDump -> pure ()   -- link/assembler timings: not attributable to a module
+          OutDumpNoise | ownDump -> pure ()
+          OutUnrecognised kind raw -> do
+            emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stdout" [raw] (unrecognisedClassTag kind))
+            unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
           _ -> TIO.putStrLn sanOut >> hFlush stdout   -- everything else, or a dump the user asked for
 
     -- The timing dump is ours to hide only if the user did not ask for it
     -- (their own -ddump-timings or -v2 and above).
     ownDump = not (any (`elem` ["-ddump-timings", "-v2", "-v3", "-v4", "-v5"]) userArgs)
-    isDumpNoise l = case parseGhcStdoutLine l of
-      GhcDumpNoise    -> True
-      GhcTiming {}    -> True
-      _               -> False
 
     readStderr :: Handle -> DumpJoin -> IO ()
     readStderr h pending = do
@@ -252,11 +257,14 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
 
     handleErr :: Text -> IO ()
     handleErr line = do
-        case parseGhcDiagnosticJson line of
-          Just diag -> do
+        case classifyGhcLine GhcStreamStderr line of
+          OutDiagnostic diag -> do
             emit ValueReported (PayloadDiagnostic (Just unitId) diag)
             TIO.hPutStr stderr (unSafeText (sanitize sanPol (asciiFor glyphs (formatDiagnosticWithStyle style diag))))
-          Nothing
-            | ownDump && isDumpNoise line -> pure ()
-            | otherwise -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
+          OutDumpNoise | ownDump -> pure ()
+          OutTiming {} | ownDump -> pure ()
+          OutUnrecognised kind raw -> do
+            emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stderr" [raw] (unrecognisedClassTag kind))
+            TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
+          _ -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
         hFlush stderr
