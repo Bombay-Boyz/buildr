@@ -23,12 +23,20 @@ module Buildr.Platform.Win32
   , c_AssignProcessToJobObject
   , c_OpenProcess
   , closeHandleSafe
-    -- * Named Pipes
+    -- * Named Pipes & Overlapped I/O (M-10)
   , c_ConnectNamedPipe
   , c_PeekNamedPipe
   , c_ReadFile
   , c_WriteFile
   , c_GetLastError
+  , c_CreateEventW
+  , c_SetEvent
+  , c_ResetEvent
+  , c_WaitForSingleObject
+  , c_WaitForMultipleObjects
+  , c_CancelIoEx
+  , c_GetOverlappedResult
+  , c_GetOverlappedResultNow
     -- * Process Identity & Owner-Only Security Attributes (M-09)
   , c_GetCurrentProcessId
   , withOwnerOnlySecurityAttributes
@@ -82,6 +90,30 @@ foreign import capi "windows.h WriteFile"
 
 foreign import capi unsafe "windows.h GetLastError"
   c_GetLastError :: IO Word32
+
+foreign import capi unsafe "windows.h CreateEventW"
+  c_CreateEventW :: Ptr () -> CInt -> CInt -> Ptr () -> IO HANDLE
+
+foreign import capi unsafe "windows.h SetEvent"
+  c_SetEvent :: HANDLE -> IO CInt
+
+foreign import capi unsafe "windows.h ResetEvent"
+  c_ResetEvent :: HANDLE -> IO CInt
+
+foreign import capi safe "windows.h WaitForSingleObject"
+  c_WaitForSingleObject :: HANDLE -> Word32 -> IO Word32
+
+foreign import capi safe "windows.h WaitForMultipleObjects"
+  c_WaitForMultipleObjects :: Word32 -> Ptr HANDLE -> CInt -> Word32 -> IO Word32
+
+foreign import capi unsafe "windows.h CancelIoEx"
+  c_CancelIoEx :: HANDLE -> Ptr () -> IO CInt
+
+foreign import capi safe "windows.h GetOverlappedResult"
+  c_GetOverlappedResult :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> IO CInt
+
+foreign import capi unsafe "windows.h GetOverlappedResult"
+  c_GetOverlappedResultNow :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> IO CInt
 
 foreign import capi "windows.h GetCurrentProcessId"
   c_GetCurrentProcessId :: IO Word32
