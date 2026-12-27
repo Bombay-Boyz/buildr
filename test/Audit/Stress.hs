@@ -12,6 +12,14 @@ module Audit.Stress
 import Buildr.Config (BuildConfig, parseTomlConfig)
 import Buildr.Core
 import Buildr.Exception (ignoreSync)
+import Buildr.History
+  ( HistoryCache (hcEntries)
+  , HistoryKey (..)
+  , emptyHistoryCache
+  , insertTiming
+  , maxHistoryEntries
+  , pruneHistory
+  )
 import Buildr.Ipc
   ( IpcReader (..)
   , IpcStats (..)
@@ -35,6 +43,7 @@ import qualified Data.ByteString.Char8 as BSC8
 import Data.Char (ord)
 import Data.Int (Int64)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import System.Directory (removeDirectoryRecursive)
 import System.IO.Unsafe (unsafePerformIO)
@@ -68,6 +77,8 @@ stressTestTree qcOverride =
        , timed "1 MB TOML line returns cleanly without hanging" testLargeTomlBounded
        , timed "slow consumer back-pressure (16 clients x 20 events)" testSlowConsumerBounded
        , timed "32 concurrent IPC workers (32 clients x 50 events)" testConcurrent32Workers
+       , timed "64-client storm with 32 abrupt disconnects & zero valid loss" testClientAbruptDisconnectStorm
+       , timed "55k-entry history cache strictly caps at maxHistoryEntries" testLargeHistoryPrunedBounded
        ]
 
 -- | Generates hostile byte sequences: BOM, CRLF, NUL, invalid UTF-8, deep
@@ -280,3 +291,68 @@ testConcurrent32Workers = do
                 && isOversized st == 0
                 && null (isrWorkerFailures rep)
                 && isrForcedCancels rep == 0)
+
+-- | 64 concurrent clients: 32 send 50 valid events each while 32 connect and
+-- disconnect immediately (simulating crashed/SIGKILLed wrappers). Server must
+-- deliver all 1,600 valid events without losing a single frame or hanging.
+testClientAbruptDisconnectStorm :: IO Bool
+testClientAbruptDisconnectStorm = do
+  eSess <- createPrivateSessionDir
+  case eSess of
+    Left _ -> pure False
+    Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
+      let endpoint = sessionEndpoint sessDir
+          nGood = 32 :: Int
+          nBad  = 32 :: Int
+          nEvents = 50 :: Int
+      eSrv <- startIpcServer endpoint (\_ -> pure ())
+      case eSrv of
+        Left _ -> pure False
+        Right srv -> do
+          goodDones <- forM [1 .. nGood] $ \cid -> do
+            v <- newEmptyMVar
+            _ <- forkIO $ do
+              ok <- bracket (openIpcClient endpoint) (either (const (pure ())) closeIpcClient) $ \case
+                Left _ -> pure False
+                Right cl -> do
+                  rs <- forM [1 .. nEvents] $ \k -> do
+                    let ev = mkEvent (fromIntegral k) 0 SrcGhc ValueObserved
+                               (PayloadModuleStarted "u1" (ModuleName ("G" <> T.pack (show cid) <> "." <> T.pack (show k))) k nEvents "src/G.hs" "G.o" Nothing)
+                    either (const False) (const True) <$> sendIpcClient cl ev
+                  pure (and rs)
+              putMVar v ok
+            pure v
+          badDones <- forM [1 .. nBad] $ \_ -> do
+            v <- newEmptyMVar
+            _ <- forkIO $ do
+              bracket (openIpcClient endpoint) (either (const (pure ())) closeIpcClient) (\_ -> pure ())
+              putMVar v True
+            pure v
+          goodOks <- mapM takeMVar goodDones
+          _ <- mapM takeMVar badDones
+          rep <- stopIpcServerReport srv
+          let st = isrStats rep
+          pure (and goodOks
+                && isAccepted st == nGood * nEvents
+                && isMalformed st == 0
+                && isOversized st == 0
+                && isrForcedCancels rep == 0)
+
+-- | History cache strictly exceeding maxHistoryEntries (55,000 entries) prunes
+-- deterministically down to maxHistoryEntries while keeping active-project keys.
+testLargeHistoryPrunedBounded :: IO Bool
+testLargeHistoryPrunedBounded = do
+  let total = maxHistoryEntries + 5000
+      mkKey proj i = HistoryKey proj "u1" ("Mod" <> T.pack (show i)) "9.10.3" "3.16.1.0" "-O1" (Just 4)
+      cache = foldl'
+        (\c i ->
+           let proj = if i <= 100 then "/active" else "/stale"
+           in insertTiming (mkKey proj i) (fromIntegral (i `mod` 500 + 1)) 1024 c)
+        emptyHistoryCache
+        [1 .. total]
+      pruned = pruneHistory (\k -> hkProjectPath k == "/active") (const True) cache
+      entries = hcEntries pruned
+      activeKept = all (\i -> Map.member (mkKey "/active" i) entries) [1 .. 100 :: Int]
+  pure (Map.size (hcEntries cache) == total
+        && Map.size entries == maxHistoryEntries
+        && activeKept)
