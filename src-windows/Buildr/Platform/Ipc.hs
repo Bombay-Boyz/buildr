@@ -27,6 +27,7 @@ import Control.Exception (SomeException, displayException, fromException, onExce
 import Control.Monad (replicateM, when)
 import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
+import Data.Char (toLower)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Word (Word32, Word64)
@@ -39,7 +40,7 @@ import Numeric (showHex)
 import System.Directory (createDirectory, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
 import System.IO (hClose, hFlush)
-import System.IO.Error (isAlreadyExistsError)
+import System.IO.Error (isAlreadyExistsError, isEOFError)
 import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
@@ -102,6 +103,16 @@ createPrivateSessionDir = do
 recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
 recvPipe handle_ readAvail = alloca $ \(availPtr :: Ptr CULong) -> go (0 :: Int) availPtr
   where
+    isPipeEof ex =
+      let msg = map toLower (displayException ex)
+      in maybe False isEOFError (fromException ex)
+         || "broken" `isInfixOf` msg
+         || "pipe has been ended" `isInfixOf` msg
+         || "pipe is being closed" `isInfixOf` msg
+         || "no process is on the other end" `isInfixOf` msg
+         || "error 109" `isInfixOf` msg
+         || "error 232" `isInfixOf` msg
+         || "error 233" `isInfixOf` msg
     go spins availPtr = do
       poke availPtr 0
       ok <- c_PeekNamedPipe handle_ nullPtr 0 nullPtr availPtr nullPtr
@@ -110,7 +121,13 @@ recvPipe handle_ readAvail = alloca $ \(availPtr :: Ptr CULong) -> go (0 :: Int)
         else do
           avail <- peek availPtr
           if avail > 0
-            then readAvail
+            then do
+              eBs <- trySync readAvail
+              case eBs of
+                Right bs -> pure bs
+                Left ex
+                  | isPipeEof ex -> pure BS.empty
+                  | otherwise    -> throwIO ex
             else if spins < 200
               then yield >> go (spins + 1) availPtr
               else threadDelay 1000 >> go spins availPtr
@@ -223,7 +240,7 @@ listenEndpoint name = do
   pure (waitReady, acceptOne, drainOne, closePending pendingRef, wakeL)
   where
     poolSize :: Int
-    poolSize = 8
+    poolSize = 16
     pIPE_NOWAIT :: Word32
     pIPE_NOWAIT = 0x00000001
     newInstance =
@@ -244,15 +261,21 @@ openConnOnce name = do
   hdl <- hANDLEToHandle h
   pure (\bs -> BS.hPut hdl bs >> hFlush hdl, hClose hdl)
 
--- | Connects to a Windows Named Pipe endpoint, retrying on ERROR_PIPE_BUSY.
+-- | Connects to a Windows Named Pipe endpoint, retrying on ERROR_PIPE_BUSY
+-- and brief ERROR_FILE_NOT_FOUND gaps while the server replenishes its pool.
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
-openConn name = retryBusy (500 :: Int)
+openConn name = retryBusy (500 :: Int) (50 :: Int)
   where
-    retryBusy n = do
+    retryBusy busyLeft notFoundLeft = do
       eConn <- trySync (openConnOnce name)
       case eConn of
         Right c -> pure c
-        Left (ex :: SomeException)
-          | n > 0 && (let msg = displayException ex in "busy" `isInfixOf` msg || "231" `isInfixOf` msg) ->
-              threadDelay 2000 >> retryBusy (n - 1)
-          | otherwise -> throwIO ex
+        Left (ex :: SomeException) ->
+          let msg = map toLower (displayException ex)
+              isBusy = "busy" `isInfixOf` msg || "231" `isInfixOf` msg
+              isNotFound = "cannot find" `isInfixOf` msg || "does not exist" `isInfixOf` msg
+          in if busyLeft > 0 && isBusy
+               then threadDelay 2000 >> retryBusy (busyLeft - 1) notFoundLeft
+               else if notFoundLeft > 0 && isNotFound
+                 then threadDelay 2000 >> retryBusy busyLeft (notFoundLeft - 1)
+                 else throwIO ex

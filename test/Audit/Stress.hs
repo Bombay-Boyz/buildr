@@ -37,7 +37,7 @@ import Buildr.Ipc
 import Buildr.Terminal (TerminalCaps (..), TerminalDimensions (..), formatDiagnosticWithCaps)
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
 import Control.Exception (SomeException, bracket, evaluate, try)
-import Control.Monad (forM)
+import Control.Monad (forM, unless)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BSC8
 import Data.Char (ord)
@@ -321,12 +321,18 @@ testConcurrent32Workers = do
           oks <- mapM takeMVar dones
           rep <- stopIpcServerWithTimeout 5_000_000 srv
           let st = isrStats rep
-          pure (and oks
+              ok = and oks
                 && isAccepted st == nClients * nEvents
                 && isMalformed st == 0
                 && isOversized st == 0
                 && null (isrWorkerFailures rep)
-                && isrForcedCancels rep == 0)
+                && isrForcedCancels rep == 0
+          unless ok $
+            putStrLn ("  32-worker failure: oks=" <> show (length (filter id oks)) <> "/" <> show nClients
+                      <> " stats=" <> show st
+                      <> " workerFailures=" <> show (isrWorkerFailures rep)
+                      <> " forcedCancels=" <> show (isrForcedCancels rep))
+          pure ok
 
 -- | 64 concurrent clients: 32 send 50 valid events each while 32 connect and
 -- disconnect immediately (simulating crashed/SIGKILLed wrappers). Server must

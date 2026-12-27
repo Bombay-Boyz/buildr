@@ -728,12 +728,18 @@ runWindowsRuntimeTests = do
           clientResults <- mapM takeMVar dones
           rep <- stopIpcServerReport srv
           let st = isrStats rep
-          pure (and clientResults
+              ok = and clientResults
                 && isAccepted st == nClients * nEvents
                 && isMalformed st == 0
                 && isOversized st == 0
                 && null (isrWorkerFailures rep)
-                && isrForcedCancels rep == 0)
+                && isrForcedCancels rep == 0
+          unless ok $
+            putStrLn ("  M-07 ipc64 failure: oks=" <> show (length (filter id clientResults)) <> "/" <> show nClients
+                      <> " stats=" <> show st
+                      <> " workerFailures=" <> show (isrWorkerFailures rep)
+                      <> " forcedCancels=" <> show (isrForcedCancels rep))
+          pure ok
 
   -- 3. Platform-specific VT mode & Job Object descendant-kill check on Windows
 #if defined(mingw32_HOST_OS)
