@@ -186,8 +186,9 @@ jobs:
         run: |
           curl -sSL https://github.com/fourmolu/fourmolu/releases/download/v0.21.0.0/fourmolu-0.21.0.0-linux-x86_64.zip -o fourmolu.zip
           unzip -q fourmolu.zip -d /tmp/fourmolu
-          chmod +x /tmp/fourmolu/fourmolu
-          /tmp/fourmolu/fourmolu --mode check src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper bench
+          FOURMOLU="$(find /tmp/fourmolu -type f | head -n 1)"
+          chmod +x "$FOURMOLU"
+          "$FOURMOLU" --mode check src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper bench
 
   weeder:
     name: weeder dead-code check

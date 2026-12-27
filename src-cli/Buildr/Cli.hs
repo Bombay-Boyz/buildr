@@ -179,7 +179,7 @@ import Data.ByteString.Lazy qualified as BSL (fromStrict, writeFile)
 import Data.Char (isDigit)
 import Data.List (intercalate)
 import Data.Map.Strict qualified as Map (lookup, toList)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T (breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines)
 import Data.Text.Encoding qualified as TE (encodeUtf8)
@@ -591,7 +591,7 @@ runWhyWith con modName maybeUnit = do
   conOutLn con "================================================================================"
   curEnv <- getEnvironment
   let whyEnv = ("BUILDR_WHY", "1") : curEnv
-      unitArgs = maybe [] (: []) maybeUnit
+      unitArgs = maybeToList maybeUnit
       cabalArgs = ["build", "--ghc-options=-ddump-hi-diffs"] <> unitArgs
       cabalProc = (proc "cabal" cabalArgs){env = Just whyEnv}
   (exitCode, stdoutStr, stderrStr) <- readCreateProcessWithExitCode cabalProc ""
