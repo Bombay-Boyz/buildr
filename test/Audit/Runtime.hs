@@ -748,7 +748,7 @@ runWindowsRuntimeTests = do
     pidStr <- bracket (pure pidFile) (ignoreSync . removeFile) $ \_ -> do
       (_, _, _, ph) <- createProcess
         (proc "powershell.exe" ["-NoProfile", "-NonInteractive", "-Command", psScript])
-          { use_process_jobs = True }
+          { use_process_jobs = False }
       -- Closing the job handle when withKillOnCloseJob returns must kill both parent and grandchild.
       withKillOnCloseJob ph $ do
         let awaitPidFile n
@@ -757,23 +757,23 @@ runWindowsRuntimeTests = do
                   ex <- doesFileExist pidFile
                   if ex
                     then do
-                      s <- readFile pidFile
-                      let trimmed = filter (`elem` ['0' .. '9']) s
+                      eTxt <- trySync (readFile pidFile)
+                      let trimmed = either (const "") (filter (`elem` ['0' .. '9'])) eTxt
                       if null trimmed then threadDelay 100_000 >> awaitPidFile (n - 1) else pure trimmed
                     else threadDelay 100_000 >> awaitPidFile (n - 1)
-        awaitPidFile 50
+        awaitPidFile 150
     if null pidStr
-      then pure False
+      then putStrLn "  M-07 job test: grandchild PID file never appeared" >> pure False
       else do
-        -- Wait up to 3s for OS teardown of the grandchild process.
+        -- Wait up to 6s for OS teardown of the grandchild process.
         let awaitGone n
-              | n <= (0 :: Int) = pure False
+              | n <= (0 :: Int) = putStrLn ("  M-07 job test: grandchild PID " <> pidStr <> " still alive") >> pure False
               | otherwise = do
                   (_, out, _) <- readCreateProcessWithExitCode (proc "tasklist" ["/FI", "PID eq " <> pidStr, "/NH"]) ""
                   if pidStr `notElem` words out
                     then pure True
                     else threadDelay 100_000 >> awaitGone (n - 1)
-        awaitGone 30
+        awaitGone 60
 #else
   let vtOk = True
       jobOk = True

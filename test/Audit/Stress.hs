@@ -32,7 +32,7 @@ import Buildr.Ipc
   , sendIpcClient
   , sessionEndpoint
   , startIpcServer
-  , stopIpcServerReport
+  , stopIpcServerWithTimeout
   )
 import Buildr.Terminal (TerminalCaps (..), TerminalDimensions (..), formatDiagnosticWithCaps)
 import Control.Concurrent (forkIO, newEmptyMVar, putMVar, takeMVar, threadDelay)
@@ -246,7 +246,7 @@ testSlowConsumerBounded = do
               putMVar v ok
             pure v
           oks <- mapM takeMVar dones
-          rep <- stopIpcServerReport srv
+          rep <- stopIpcServerWithTimeout 5_000_000 srv
           got <- readIORef countRef
           let st = isrStats rep
           pure (and oks
@@ -281,7 +281,7 @@ testSlowConsumerStall1s = do
                            (PayloadModuleStarted "u1" (ModuleName ("Stall." <> T.pack (show k))) k nEvents "src/S.hs" "S.o" Nothing)
                 either (const False) (const True) <$> sendIpcClient cl ev
               pure (and rs)
-          rep <- stopIpcServerReport srv
+          rep <- stopIpcServerWithTimeout 5_000_000 srv
           got <- readIORef countRef
           let st = isrStats rep
           pure (ok
@@ -319,7 +319,7 @@ testConcurrent32Workers = do
               putMVar v ok
             pure v
           oks <- mapM takeMVar dones
-          rep <- stopIpcServerReport srv
+          rep <- stopIpcServerWithTimeout 5_000_000 srv
           let st = isrStats rep
           pure (and oks
                 && isAccepted st == nClients * nEvents
@@ -366,7 +366,7 @@ testClientAbruptDisconnectStorm = do
             pure v
           goodOks <- mapM takeMVar goodDones
           _ <- mapM takeMVar badDones
-          rep <- stopIpcServerReport srv
+          rep <- stopIpcServerWithTimeout 5_000_000 srv
           let st = isrStats rep
           pure (and goodOks
                 && isAccepted st == nGood * nEvents

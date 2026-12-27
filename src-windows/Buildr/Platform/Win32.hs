@@ -36,7 +36,7 @@ import Control.Exception (bracket, bracket_)
 import Control.Monad (when)
 import Data.Word (Word32)
 import Foreign.C.String (withCWString)
-import Foreign.C.Types (CInt (..))
+import Foreign.C.Types (CInt (..), CULong (..))
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Utils (fillBytes)
 import Foreign.Ptr (Ptr, castPtr, nullPtr)
@@ -48,7 +48,7 @@ foreign import capi "windows.h GetStdHandle"
   c_GetStdHandle :: Word32 -> IO (Ptr ())
 
 foreign import capi "windows.h GetConsoleMode"
-  c_GetConsoleMode :: Ptr () -> Ptr Word32 -> IO CInt
+  c_GetConsoleMode :: Ptr () -> Ptr CULong -> IO CInt
 
 foreign import capi "windows.h SetConsoleMode"
   c_SetConsoleMode :: Ptr () -> Word32 -> IO CInt
@@ -69,14 +69,14 @@ foreign import capi interruptible "windows.h ConnectNamedPipe"
   c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
 
 foreign import capi "windows.h PeekNamedPipe"
-  c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr Word32 -> Ptr Word32 -> Ptr Word32 -> IO CInt
+  c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr CULong -> Ptr CULong -> IO CInt
 
 foreign import capi "windows.h GetCurrentProcessId"
   c_GetCurrentProcessId :: IO Word32
 
 foreign import capi "sddl.h ConvertStringSecurityDescriptorToSecurityDescriptorW"
   c_ConvertStringSecurityDescriptorToSecurityDescriptorW
-    :: Ptr () -> Word32 -> Ptr (Ptr ()) -> Ptr Word32 -> IO CInt
+    :: Ptr () -> Word32 -> Ptr (Ptr ()) -> Ptr CULong -> IO CInt
 
 foreign import capi "windows.h LocalFree"
   c_LocalFree :: Ptr () -> IO (Ptr ())

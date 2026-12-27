@@ -46,5 +46,5 @@ enableVirtualTerminalProcessing = do
             then pure False
             else do
               cur <- peek modePtr
-              set <- c_SetConsoleMode h (cur .|. eNABLE_VIRTUAL_TERMINAL_PROCESSING)
+              set <- c_SetConsoleMode h (fromIntegral cur .|. eNABLE_VIRTUAL_TERMINAL_PROCESSING)
               pure (set /= 0)

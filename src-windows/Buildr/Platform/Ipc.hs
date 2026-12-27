@@ -23,15 +23,16 @@ import Buildr.Platform.Win32
   , withOwnerOnlySecurityAttributes
   )
 import Control.Concurrent (threadDelay, yield)
-import Control.Exception (SomeException, bracketOnError, displayException, fromException, throwIO)
-import Control.Monad (when)
+import Control.Exception (SomeException, displayException, fromException, onException, throwIO)
+import Control.Monad (replicateM, when)
 import Data.Bits ((.|.))
 import qualified Data.ByteString as BS
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Word (Word32, Word64)
+import Foreign.C.Types (CULong)
 import Foreign.Marshal.Alloc (alloca)
-import Foreign.Ptr (nullPtr)
+import Foreign.Ptr (Ptr, nullPtr)
 import Foreign.Storable (peek, poke)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
@@ -99,7 +100,7 @@ createPrivateSessionDir = do
           | otherwise -> throwIO ex
 
 recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
-recvPipe handle_ readAvail = alloca $ \availPtr -> go (0 :: Int) availPtr
+recvPipe handle_ readAvail = alloca $ \(availPtr :: Ptr CULong) -> go (0 :: Int) availPtr
   where
     go spins availPtr = do
       poke availPtr 0
@@ -114,13 +115,14 @@ recvPipe handle_ readAvail = alloca $ \availPtr -> go (0 :: Int) availPtr
               then yield >> go (spins + 1) availPtr
               else threadDelay 1000 >> go spins availPtr
 
--- | Listener for a Named Pipe using @PIPE_NOWAIT@ polling and an owner-only
--- @SECURITY_ATTRIBUTES@ DACL.
+-- | Listener for a Named Pipe using @PIPE_NOWAIT@ polling, a pre-created
+-- pool of listening instances (preventing @ERROR_PIPE_BUSY@ under bursts), and
+-- an owner-only @SECURITY_ATTRIBUTES@ DACL.
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe PlatformConn), Int -> IO (Maybe PlatformConn), IO (), IO ())
 listenEndpoint name = do
   stoppingRef <- newIORef False
-  firstH <- newInstance
-  pendingRef <- newIORef (Just firstH)
+  initialPool <- replicateM poolSize newInstance
+  pendingRef <- newIORef initialPool
   let waitReady = pure ()
       pollOnce handle_ = do
         ok <- c_ConnectNamedPipe handle_ nullPtr
@@ -129,65 +131,99 @@ listenEndpoint name = do
           else do
             e <- getLastError
             case e of
-              535 -> pure (Right True)
-              232 -> pure (Right True)
-              536 -> pure (Right False)
+              535 -> pure (Right True)   -- ERROR_PIPE_CONNECTED
+              232 -> pure (Right True)   -- ERROR_NO_DATA (client sent & closed)
+              536 -> pure (Right False)  -- ERROR_PIPE_LISTENING
               _   -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
-      waitClient spins handle_ = do
-        res <- pollOnce handle_
-        case res of
-          Left err   -> ioError err
-          Right True -> pure True
-          Right False -> do
-            st <- readIORef stoppingRef
-            if st
-              then pure False
-              else if spins < 200
-                then yield >> waitClient (spins + 1) handle_
-                else threadDelay 1000 >> waitClient spins handle_
+      -- Round-robin poll across pooled pipe handles until one connects or stopping.
+      -- Each handle stays in 'pendingRef' except during its single poll call, and
+      -- 'onException' returns it so async cancellation never drops a connected client.
+      findConnected remainingInRound spins = do
+        st <- readIORef stoppingRef
+        if st
+          then pure Nothing
+          else do
+            mH <- atomicModifyIORef' pendingRef $ \case
+              []       -> ([], Nothing)
+              (h : hs) -> (hs, Just h)
+            case mH of
+              Nothing -> do
+                nextE <- trySync newInstance
+                case nextE of
+                  Right h -> do
+                    atomicModifyIORef' pendingRef (\q -> (q <> [h], ()))
+                    findConnected 1 spins
+                  Left _ -> pure Nothing
+              Just h -> do
+                res <- pollOnce h `onException`
+                  atomicModifyIORef' pendingRef (\q -> (q <> [h], ()))
+                case res of
+                  Right True -> do
+                    ensurePool
+                    pure (Just h)
+                  Right False -> do
+                    atomicModifyIORef' pendingRef (\q -> (q <> [h], ()))
+                    if remainingInRound > 1
+                      then findConnected (remainingInRound - 1) spins
+                      else do
+                        stAfter <- readIORef stoppingRef
+                        if stAfter
+                          then pure Nothing
+                          else do
+                            if spins < 200
+                              then yield >> findConnected poolSize (spins + 1)
+                              else threadDelay 1000 >> findConnected poolSize spins
+                  Left _ -> do
+                    ignoreSync (closeHandle h)
+                    findConnected (max 1 (remainingInRound - 1)) spins
+      ensurePool = do
+        st <- readIORef stoppingRef
+        when (not st) $ do
+          cur <- length <$> readIORef pendingRef
+          when (cur < poolSize) $ do
+            nextE <- trySync newInstance
+            case nextE of
+              Right nextH -> do
+                stNow <- readIORef stoppingRef
+                if stNow
+                  then ignoreSync (closeHandle nextH)
+                  else atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
+              Left _ -> pure ()
       wrapAccepted handle_ = do
         hdl <- hANDLEToHandle handle_
         pure (PlatformConn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl))
       acceptOne = do
         stopping0 <- readIORef stoppingRef
-        mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
-        mH <- case mPending of
-          Just h  -> pure (Just h)
-          Nothing -> if stopping0 then pure Nothing else Just <$> newInstance
-        case mH of
-          Nothing -> pure Nothing
-          Just h  -> do
-            unless_stop <- not <$> readIORef stoppingRef
-            when unless_stop $ do
-              nextE <- trySync newInstance
-              case nextE of
-                Right nextH -> do
-                  stNow <- readIORef stoppingRef
-                  if stNow
-                    then ignoreSync (closeHandle nextH)
-                    else atomicModifyIORef' pendingRef (\_ -> (Just nextH, ()))
-                Left _ -> pure ()
-            bracketOnError (pure h) closeHandle $ \handle_ -> do
-              connected <- waitClient (0 :: Int) handle_
-              if not connected
-                then ignoreSync (closeHandle handle_) >> pure Nothing
-                else Just <$> wrapAccepted handle_
+        if stopping0
+          then pure Nothing
+          else do
+            mH <- findConnected poolSize (0 :: Int)
+            case mH of
+              Nothing -> pure Nothing
+              Just h  -> Just <$> wrapAccepted h
       drainOne _ = do
-        mPending <- atomicModifyIORef' pendingRef (\p -> (Nothing, p))
-        case mPending of
-          Nothing -> pure Nothing
-          Just h  -> do
+        hs <- atomicModifyIORef' pendingRef (\q -> ([], q))
+        drainScan hs
+        where
+          drainScan [] = pure Nothing
+          drainScan (h : rest) = do
             res <- pollOnce h
             case res of
               Right True -> do
                 eConn <- trySync (wrapAccepted h)
                 case eConn of
-                  Right c -> pure (Just c)
-                  Left _  -> ignoreSync (closeHandle h) >> pure Nothing
-              _ -> ignoreSync (closeHandle h) >> pure Nothing
+                  Right c -> do
+                    atomicModifyIORef' pendingRef (\q -> (rest <> q, ()))
+                    pure (Just c)
+                  Left _ -> ignoreSync (closeHandle h) >> drainScan rest
+              _ -> do
+                ignoreSync (closeHandle h)
+                drainScan rest
       wakeL = writeIORef stoppingRef True
   pure (waitReady, acceptOne, drainOne, closePending pendingRef, wakeL)
   where
+    poolSize :: Int
+    poolSize = 8
     pIPE_NOWAIT :: Word32
     pIPE_NOWAIT = 0x00000001
     newInstance =
@@ -199,10 +235,8 @@ listenEndpoint name = do
             (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_NOWAIT .|. pIPE_REJECT_REMOTE_CLIENTS)
             pIPE_UNLIMITED_INSTANCES 65536 65536 0 mSa
     closePending ref = do
-      mH <- atomicModifyIORef' ref (\p -> (Nothing, p))
-      case mH of
-        Just h  -> ignoreSync (closeHandle h)
-        Nothing -> pure ()
+      hs <- atomicModifyIORef' ref (\q -> ([], q))
+      mapM_ (ignoreSync . closeHandle) hs
 
 openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConnOnce name = do
@@ -212,7 +246,7 @@ openConnOnce name = do
 
 -- | Connects to a Windows Named Pipe endpoint, retrying on ERROR_PIPE_BUSY.
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
-openConn name = retryBusy (100 :: Int)
+openConn name = retryBusy (500 :: Int)
   where
     retryBusy n = do
       eConn <- trySync (openConnOnce name)
