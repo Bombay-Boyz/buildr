@@ -51,9 +51,17 @@ jobs:
         timeout-minutes: 3
         run: cabal --project-file=cabal.project.ci test --test-show-details=direct
 
+      - name: End-to-end smoke test (cross-platform, incl. Windows)
+        shell: bash
+        run: |
+          BIN_BUILDR="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)")"
+          BIN_GHC="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)")"
+          export PATH="${BIN_BUILDR}:${BIN_GHC}:$PATH"
+          python3 scripts/test-e2e-smoke.py
+
       - name: Benchmarks (tasty-bench B1, B2, B8)
         timeout-minutes: 5
-        run: cabal --project-file=cabal.project.ci bench --benchmark-options="--csv bench-results.csv --timeout 30"
+        run: cabal --project-file=cabal.project.ci bench --benchmark-options="--csv bench-results.csv --timeout 15"
 
       - name: Upload benchmark results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -64,14 +72,6 @@ jobs:
       - name: Type-check Windows branches against Win32 stubs
         if: runner.os == 'Linux'
         run: scripts/typecheck-windows.sh src/Buildr/Core.hs wrapper/Main.hs app/Main.hs app/CabalMain.hs
-
-      - name: End-to-end smoke test (cross-platform, incl. Windows)
-        shell: bash
-        run: |
-          BIN_BUILDR="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)")"
-          BIN_GHC="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)")"
-          export PATH="${BIN_BUILDR}:${BIN_GHC}:$PATH"
-          python3 scripts/test-e2e-smoke.py
 
       - name: Differential testing against plain cabal (audit §10.5)
         if: runner.os != 'Windows'
