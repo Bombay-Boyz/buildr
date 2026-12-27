@@ -70,9 +70,9 @@ import Buildr.View (renderNoOpLine)
 import Control.Concurrent.MVar (MVar, modifyMVar)
 import Control.Monad (foldM, forM_, when)
 import Data.Int (Int64)
-import qualified Data.Map.Strict as Map (elems, findWithDefault, fromList, lookup, member, toList)
-import qualified Data.Text as T (isInfixOf, lines, toLower, unpack)
-import qualified Data.Text.IO as TIO (hPutStr, hPutStrLn)
+import Data.Map.Strict qualified as Map (elems, findWithDefault, fromList, lookup, member, toList)
+import Data.Text qualified as T (isInfixOf, lines, toLower, unpack)
+import Data.Text.IO qualified as TIO (hPutStr, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (doesFileExist)
 import System.Exit (ExitCode (ExitFailure, ExitSuccess))
@@ -107,15 +107,20 @@ finishBuild logEvent modelVar wasCancelled code wallNs m0 = do
       outcome
         | wasCancelled = BuildCancelled
         | otherwise = case code of
-            ExitSuccess   -> BuildSuccess
+            ExitSuccess -> BuildSuccess
             ExitFailure _ -> BuildFailed
-      done = mkEvent 0 (fromIntegral nowNs) SrcBuildr ValueDerived
-               (PayloadBuildDone outcome (BuildCounts (c "done") (c "failed") (c "blocked") (c "not_reached") (c "skipped")) wallNs)
+      done =
+        mkEvent
+          0
+          (fromIntegral nowNs)
+          SrcBuildr
+          ValueDerived
+          (PayloadBuildDone outcome (BuildCounts (c "done") (c "failed") (c "blocked") (c "not_reached") (c "skipped")) wallNs)
   logEvent done
   modifyMVar modelVar $ \cur ->
     let settled = if wasCancelled then markModelCancelled cur else cur
-        next    = applyEvent settled done
-    in pure (next, next)
+        next = applyEvent settled done
+     in pure (next, next)
 
 -- | No-op build (B3): one line instead of the summary; the build is still
 -- stored as the comparison baseline.
@@ -136,7 +141,7 @@ reportComparison humanH glyphs hctx wallNs m = do
   let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) wallNs m
   prev <- loadPreviousSummary path (hcProject hctx)
   case prev of
-    Just p  -> TIO.hPutStr humanH (asciiFor glyphs (renderComparison (compareBuilds p cur)))
+    Just p -> TIO.hPutStr humanH (asciiFor glyphs (renderComparison (compareBuilds p cur)))
     Nothing -> TIO.hPutStrLn humanH "vs previous build: none recorded for this project yet"
   hFlush humanH
   savePreviousSummary path cur
@@ -146,13 +151,16 @@ reportComparison humanH glyphs hctx wallNs m = do
 -- knows about. Units absent from the model are left alone.
 pruneFor :: HistoryCtx -> BuildModel -> HistoryCache -> HistoryCache
 pruneFor hctx m = pruneHistory same exists
-  where
-    same k = hkProjectPath k == hcProject hctx && hkGhcVersion k == hcGhcVersion hctx
-          && hkCabalVersion k == hcCabalVersion hctx && hkOptLevel k == hcOptLevel hctx
-          && hkJobs k == hcJobs hctx
-    exists k = case Map.lookup (UnitId (hkUnitId k)) (bmUnits m) of
-      Nothing -> True
-      Just u  -> Map.member (ModuleName (hkModule k)) (uiModules u)
+ where
+  same k =
+    hkProjectPath k == hcProject hctx
+      && hkGhcVersion k == hcGhcVersion hctx
+      && hkCabalVersion k == hcCabalVersion hctx
+      && hkOptLevel k == hcOptLevel hctx
+      && hkJobs k == hcJobs hctx
+  exists k = case Map.lookup (UnitId (hkUnitId k)) (bmUnits m) of
+    Nothing -> True
+    Just u -> Map.member (ModuleName (hkModule k)) (uiModules u)
 
 -- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()
@@ -161,10 +169,18 @@ reportIpcStats h = ipcServerStats h >>= reportStats
 reportStats :: IpcStats -> IO ()
 reportStats st =
   when (isMalformed st > 0 || isOversized st > 0 || isOutOfOrder st > 0) $
-    hPutStrLn stderr ("buildr: IPC dropped " <> show (isMalformed st) <> " malformed, "
-                      <> show (isOversized st) <> " oversized, and "
-                      <> show (isOutOfOrder st) <> " out-of-order frame(s); "
-                      <> show (isAccepted st) <> " accepted")
+    hPutStrLn
+      stderr
+      ( "buildr: IPC dropped "
+          <> show (isMalformed st)
+          <> " malformed, "
+          <> show (isOversized st)
+          <> " oversized, and "
+          <> show (isOutOfOrder st)
+          <> " out-of-order frame(s); "
+          <> show (isAccepted st)
+          <> " accepted"
+      )
 
 -- | Surfaces IPC shutdown statistics, forced worker cancellations, and worker
 -- transport/callback errors to @stderr@ (audit F-03 / F-04).
@@ -177,8 +193,12 @@ reportIpcStopReportWith :: Bool -> IpcStopReport -> IO ()
 reportIpcStopReportWith wasCancelled rep = do
   reportStats (isrStats rep)
   when (isrForcedCancels rep > 0) $
-    hPutStrLn stderr ("buildr: IPC forcefully cancelled " <> show (isrForcedCancels rep)
-                      <> " hung client worker(s) on shutdown")
+    hPutStrLn
+      stderr
+      ( "buildr: IPC forcefully cancelled "
+          <> show (isrForcedCancels rep)
+          <> " hung client worker(s) on shutdown"
+      )
   forM_ (isrWorkerFailures rep) $ \case
     WorkerTransportFailed msg
       | wasCancelled && isBenignDisconnect msg -> pure ()
@@ -188,35 +208,39 @@ reportIpcStopReportWith wasCancelled rep = do
       hPutStrLn stderr ("buildr: IPC callback failure (trace health degraded): " <> T.unpack msg)
     WorkerNormalEof -> pure ()
     WorkerCancelled -> pure ()
-  where
-    isBenignDisconnect msg =
-      let low = T.toLower msg
-      in "resource vanished" `T.isInfixOf` low
-         || "connection reset" `T.isInfixOf` low
-         || "broken pipe" `T.isInfixOf` low
+ where
+  isBenignDisconnect msg =
+    let low = T.toLower msg
+     in "resource vanished" `T.isInfixOf` low
+          || "connection reset" `T.isInfixOf` low
+          || "broken pipe" `T.isInfixOf` low
 
 -- | Automatically inspects failed store units and attaches the last 20 lines of their log files (§16).
 attachFailedStoreLogs :: BuildModel -> IO BuildModel
 attachFailedStoreLogs model = do
   let candidates =
-        [ (uiId u, path)   -- unit id, the same key PayloadUnitFailed uses (was package name)
+        [ (uiId u, path) -- unit id, the same key PayloadUnitFailed uses (was package name)
         | u <- Map.elems (bmUnits model)
         , case uiStatus u of
             UnitFailed _ (Just _) -> True
-            _                     -> False
+            _ -> False
         , Just path <- [case uiStatus u of UnitFailed _ mp -> mp; _ -> Nothing]
-        ] <> [ (pkg, p) | (pkg, (p, [])) <- Map.toList (bmStoreLogs model) ]
+        ]
+          <> [(pkg, p) | (pkg, (p, [])) <- Map.toList (bmStoreLogs model)]
       uniqueCandidates = Map.toList (Map.fromList candidates)
-  foldM (\m (pkg, path) -> do
-    exists <- doesFileExist path
-    if exists
-      then do
-        eTxt <- trySync (readUtf8File path)
-        case eTxt of
-          Right txt ->
-            let allLines = map (unSafeText . sanitize StripAll) (T.lines txt)
-                tail20 = reverse (take 20 (reverse allLines))
-            in pure (attachStoreLog pkg path tail20 m)
-          Left _ -> pure m
-      else pure m
-    ) model uniqueCandidates
+  foldM
+    ( \m (pkg, path) -> do
+        exists <- doesFileExist path
+        if exists
+          then do
+            eTxt <- trySync (readUtf8File path)
+            case eTxt of
+              Right txt ->
+                let allLines = map (unSafeText . sanitize StripAll) (T.lines txt)
+                    tail20 = reverse (take 20 (reverse allLines))
+                 in pure (attachStoreLog pkg path tail20 m)
+              Left _ -> pure m
+          else pure m
+    )
+    model
+    uniqueCandidates

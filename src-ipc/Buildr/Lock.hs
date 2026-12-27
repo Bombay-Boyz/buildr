@@ -1,4 +1,5 @@
 {-# LANGUAGE DerivingStrategies #-}
+
 -- |
 -- Module      : Buildr.Lock
 -- Description : Cross-process OS advisory file locking with bounded backoff.
@@ -26,7 +27,7 @@ import Buildr.Error (PersistError (..))
 import Buildr.Exception (renderException, trySync)
 import Control.Concurrent (threadDelay)
 import System.Directory (createDirectoryIfMissing)
-import qualified System.FileLock as FL
+import System.FileLock qualified as FL
 import System.FilePath (takeDirectory)
 
 -- | Outcome of attempting to acquire an exclusive OS advisory file lock.
@@ -46,18 +47,18 @@ withFileLockTimeout :: Int -> FilePath -> IO a -> IO (LockResult a)
 withFileLockTimeout budgetUs targetPath action = do
   createDirectoryIfMissing True (takeDirectory targetPath)
   go budgetUs 1_000
-  where
-    lockPath = targetPath <> ".lock"
-    go left backoff = do
-      r <- FL.withTryFileLock lockPath FL.Exclusive (const action)
-      case r of
-        Just a -> pure (Acquired a)
-        Nothing
-          | left <= 0 -> pure (LockTimeout lockPath)
-          | otherwise -> do
-              let waitUs = min left backoff
-              threadDelay waitUs
-              go (left - waitUs) (min 50_000 (backoff * 2))
+ where
+  lockPath = targetPath <> ".lock"
+  go left backoff = do
+    r <- FL.withTryFileLock lockPath FL.Exclusive (const action)
+    case r of
+      Just a -> pure (Acquired a)
+      Nothing
+        | left <= 0 -> pure (LockTimeout lockPath)
+        | otherwise -> do
+            let waitUs = min left backoff
+            threadDelay waitUs
+            go (left - waitUs) (min 50_000 (backoff * 2))
 
 -- | Runs @action@ under an exclusive OS advisory lock, mapping timeouts and
 -- synchronous exceptions into structured 'PersistError' values while always
@@ -66,6 +67,6 @@ withFileLockOrError :: Int -> FilePath -> IO a -> IO (Either PersistError a)
 withFileLockOrError budgetUs targetPath action = do
   res <- trySync (withFileLockTimeout budgetUs targetPath action)
   pure $ case res of
-    Left ex                -> Left (PersistIoFailure targetPath (renderException ex))
+    Left ex -> Left (PersistIoFailure targetPath (renderException ex))
     Right (LockTimeout lp) -> Left (PersistLockTimeout lp budgetUs)
-    Right (Acquired a)     -> Right a
+    Right (Acquired a) -> Right a

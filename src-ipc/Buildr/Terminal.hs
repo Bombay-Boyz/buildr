@@ -22,6 +22,7 @@ module Buildr.Terminal
   , paintFrame
   , configureLocaleSafeIO
   , tolerantInput
+
     -- * Terminal Capabilities
   , TerminalCaps (..)
   , defaultCaps
@@ -30,6 +31,7 @@ module Buildr.Terminal
   , pureDetectColorDepth
   , isWindowsHost
   , enableVirtualTerminalProcessing
+
     -- * Advanced VT Sequences
   , TaskbarState (..)
   , formatOsc8Link
@@ -37,6 +39,7 @@ module Buildr.Terminal
   , formatDocHyperlink
   , formatUndercurl
   , formatOsc9Progress
+
     -- * Enhanced Diagnostic Rendering
   , formatDiagnosticWithCaps
   ) where
@@ -67,7 +70,7 @@ import Buildr.Platform.Terminal (enableVirtualTerminalProcessing, isWindowsHost)
 import Buildr.Width (charCellWidth, paintFrame, truncateToCols, visibleWidth)
 import Data.Char (toUpper)
 import System.Console.Terminal.Size (Window (..))
-import qualified System.Console.Terminal.Size as TS (size)
+import System.Console.Terminal.Size qualified as TS (size)
 import System.Environment (getEnvironment)
 import System.IO
   ( Handle
@@ -84,7 +87,7 @@ getTerminalDimensions = do
   mWin <- (TS.size :: IO (Maybe (Window Int)))
   case mWin of
     Just (Window h w) | h > 0 && w > 0 -> pure (TerminalDimensions h w)
-    _                                  -> pure defaultDimensions
+    _ -> pure defaultDimensions
 
 -- | Never crash on a character the locale cannot encode.
 configureLocaleSafeIO :: IO ()
@@ -96,7 +99,7 @@ configureLocaleSafeIO = do
       r <- tryIO (mkTextEncoding (name <> "//TRANSLIT"))
       case r of
         Right enc -> mapM_ (`hSetEncoding` enc) [stdout, stderr]
-        Left _    -> pure ()
+        Left _ -> pure ()
 
 -- | For handles buildr reads from other programs (GHC, cabal): bytes the
 -- locale cannot decode are carried through instead of aborting the read.

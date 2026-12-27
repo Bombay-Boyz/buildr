@@ -34,9 +34,9 @@ import Buildr.Platform.Win32
   )
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, allowInterrupt, bracket, displayException, fromException, onException, throwIO, uninterruptibleMask_)
-import Control.Monad (replicateM, when)
+import Control.Monad (replicateM, unless, when)
 import Data.Bits ((.|.))
-import qualified Data.ByteString as BS
+import Data.ByteString qualified as BS
 import Data.Char (toLower)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
@@ -62,12 +62,12 @@ import System.Win32.NamedPipes
   , pIPE_TYPE_BYTE
   , pIPE_UNLIMITED_INSTANCES
   )
-import qualified System.Win32.NamedPipes as NP
+import System.Win32.NamedPipes qualified as NP
 import System.Win32.Types (HANDLE)
 
 -- | One accepted IPC connection: read up to n bytes (empty = EOF), close.
 data PlatformConn = PlatformConn
-  { pcRecv  :: IO BS.ByteString
+  { pcRecv :: IO BS.ByteString
   , pcClose :: IO ()
   }
 
@@ -92,31 +92,31 @@ createPrivateSessionDir = do
   case res of
     Left ex -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (renderException ex)))
     Right v -> pure v
-  where
-    attemptCreate _ _ 0 =
-      pure (Left (IpcSocketCreationFailed "<session dir>" "exhausted retries creating unique session directory"))
-    attemptCreate base pid attempts = do
-      t <- getMonotonicTimeNSec
-      g0 <- initStdGen
-      let (r1, g1) = uniform g0 :: (Word64, StdGen)
-          (r2, _)  = uniform g1 :: (Word64, StdGen)
-          hex64 x  = let s = showHex x "" in replicate (16 - length s) '0' <> s
-          name     = "buildr-session-" <> show pid <> "-" <> show t <> "-" <> hex64 r1 <> hex64 r2
-          dir      = base </> name
-      eMk <- trySync (createDirectory dir)
-      case eMk of
-        Right () -> pure (Right dir)
-        Left ex
-          | maybe False isAlreadyExistsError (fromException ex) ->
-              attemptCreate base pid (attempts - 1)
-          | otherwise -> throwIO ex
+ where
+  attemptCreate _ _ 0 =
+    pure (Left (IpcSocketCreationFailed "<session dir>" "exhausted retries creating unique session directory"))
+  attemptCreate base pid attempts = do
+    t <- getMonotonicTimeNSec
+    g0 <- initStdGen
+    let (r1, g1) = uniform g0 :: (Word64, StdGen)
+        (r2, _) = uniform g1 :: (Word64, StdGen)
+        hex64 x = let s = showHex x "" in replicate (16 - length s) '0' <> s
+        name = "buildr-session-" <> show pid <> "-" <> show t <> "-" <> hex64 r1 <> hex64 r2
+        dir = base </> name
+    eMk <- trySync (createDirectory dir)
+    case eMk of
+      Right () -> pure (Right dir)
+      Left ex
+        | maybe False isAlreadyExistsError (fromException ex) ->
+            attemptCreate base pid (attempts - 1)
+        | otherwise -> throwIO ex
 
 -- | Allocates and zeroes a Win32 @OVERLAPPED@ structure bound to @ev@.
 withOverlapped :: HANDLE -> (Ptr () -> IO a) -> IO a
 withOverlapped ev action = do
   let ptrSize = sizeOf (nullPtr :: Ptr ())
-      ovSize  = 3 * ptrSize + 8
-      evOff   = 2 * ptrSize + 8
+      ovSize = 3 * ptrSize + 8
+      evOff = 2 * ptrSize + 8
   allocaBytes ovSize $ \ov -> do
     fillBytes ov 0 ovSize
     pokeByteOff ov evOff ev
@@ -147,40 +147,40 @@ recvPipe handle_ =
             else do
               e <- c_GetLastError
               case e of
-                234 -> readChunk buf nReadPtr          -- ERROR_MORE_DATA
-                109 -> pure BS.empty                   -- ERROR_BROKEN_PIPE (true EOF)
-                233 -> pure BS.empty                   -- ERROR_PIPE_NOT_CONNECTED (EOF)
-                997 -> waitRead ev buf nReadPtr ov     -- ERROR_IO_PENDING
-                _   -> ioError (userError ("ReadFile failed: " <> show e))
-  where
-    readChunk buf nReadPtr = do
-      n <- fromIntegral <$> peek nReadPtr
-      if n > 0
-        then BS.packCStringLen (castPtr buf, n)
-        else pure BS.empty
-    cancelPending ov nReadPtr = uninterruptibleMask_ $ do
-      _ <- c_CancelIoEx handle_ ov
-      poke nReadPtr 0
-      _ <- c_GetOverlappedResult handle_ ov nReadPtr 1
-      pure ()
-    waitRead ev buf nReadPtr ov =
-      let loop = do
-            w <- c_WaitForSingleObject ev 25
-            if w == 258 -- WAIT_TIMEOUT: check for AsyncCancelled promptly (<= 25 ms)
-              then allowInterrupt >> loop
-              else do
-                poke nReadPtr 0
-                ok <- c_GetOverlappedResultNow handle_ ov nReadPtr 0
-                if ok /= 0
-                  then readChunk buf nReadPtr
-                  else do
-                    e <- c_GetLastError
-                    case e of
-                      234 -> readChunk buf nReadPtr  -- ERROR_MORE_DATA
-                      109 -> pure BS.empty           -- ERROR_BROKEN_PIPE
-                      233 -> pure BS.empty           -- ERROR_PIPE_NOT_CONNECTED
-                      _   -> ioError (userError ("GetOverlappedResult(read) failed: " <> show e))
-      in loop `onException` cancelPending ov nReadPtr
+                234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
+                109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
+                233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
+                997 -> waitRead ev buf nReadPtr ov -- ERROR_IO_PENDING
+                _ -> ioError (userError ("ReadFile failed: " <> show e))
+ where
+  readChunk buf nReadPtr = do
+    n <- fromIntegral <$> peek nReadPtr
+    if n > 0
+      then BS.packCStringLen (castPtr buf, n)
+      else pure BS.empty
+  cancelPending ov nReadPtr = uninterruptibleMask_ $ do
+    _ <- c_CancelIoEx handle_ ov
+    poke nReadPtr 0
+    _ <- c_GetOverlappedResult handle_ ov nReadPtr 1
+    pure ()
+  waitRead ev buf nReadPtr ov =
+    let loop = do
+          w <- c_WaitForSingleObject ev 25
+          if w == 258 -- WAIT_TIMEOUT: check for AsyncCancelled promptly (<= 25 ms)
+            then allowInterrupt >> loop
+            else do
+              poke nReadPtr 0
+              ok <- c_GetOverlappedResultNow handle_ ov nReadPtr 0
+              if ok /= 0
+                then readChunk buf nReadPtr
+                else do
+                  e <- c_GetLastError
+                  case e of
+                    234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
+                    109 -> pure BS.empty -- ERROR_BROKEN_PIPE
+                    233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED
+                    _ -> ioError (userError ("GetOverlappedResult(read) failed: " <> show e))
+     in loop `onException` cancelPending ov nReadPtr
 
 -- | Listener for a Named Pipe using @FILE_FLAG_OVERLAPPED@ + @WaitForMultipleObjects@
 -- (0% idle CPU, instant wakeup via manual-reset stop event), a pre-created pool
@@ -212,13 +212,13 @@ listenEndpoint name = do
             else do
               e <- c_GetLastError
               case e of
-                535 -> pure (Right True)   -- ERROR_PIPE_CONNECTED
-                232 -> pure (Right True)   -- ERROR_NO_DATA (client wrote & closed)
-                109 -> pure (Right True)   -- ERROR_BROKEN_PIPE (client wrote & closed)
-                997 -> do                  -- ERROR_IO_PENDING: cancel and check if client sneaked in
+                535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
+                232 -> pure (Right True) -- ERROR_NO_DATA (client wrote & closed)
+                109 -> pure (Right True) -- ERROR_BROKEN_PIPE (client wrote & closed)
+                997 -> do -- ERROR_IO_PENDING: cancel and check if client sneaked in
                   snuck <- cancelConnect handle_ ov
                   pure (Right snuck)
-                _   -> pure (Left (userError ("ConnectNamedPipe(drain) failed: " <> show e)))
+                _ -> pure (Left (userError ("ConnectNamedPipe(drain) failed: " <> show e)))
       -- Blocks on a single handle until either a client connects or stopEvent fires.
       awaitConnect handle_ =
         withOverlapped acceptEvent $ \ov -> do
@@ -229,10 +229,10 @@ listenEndpoint name = do
             else do
               e <- c_GetLastError
               case e of
-                535 -> pure (Right True)  -- ERROR_PIPE_CONNECTED
-                232 -> pure (Right True)  -- ERROR_NO_DATA
-                109 -> pure (Right True)  -- ERROR_BROKEN_PIPE
-                997 -> do                 -- ERROR_IO_PENDING
+                535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
+                232 -> pure (Right True) -- ERROR_NO_DATA
+                109 -> pure (Right True) -- ERROR_BROKEN_PIPE
+                997 -> do -- ERROR_IO_PENDING
                   let waitLoop = do
                         w <- withArray [stopEvent, acceptEvent] $ \arr ->
                           c_WaitForMultipleObjects 2 arr 0 0xFFFFFFFF
@@ -253,7 +253,7 @@ listenEndpoint name = do
                                     232 -> pure (Right True)
                                     109 -> pure (Right True)
                                     995 -> pure (Right False) -- ERROR_OPERATION_ABORTED
-                                    _   -> pure (Left (userError ("GetOverlappedResult(accept) failed: " <> show e2)))
+                                    _ -> pure (Left (userError ("GetOverlappedResult(accept) failed: " <> show e2)))
                           _ -> pure (Left (userError ("WaitForMultipleObjects failed: " <> show w)))
                   waitLoop `onException` cancelConnect handle_ ov
                 _ -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
@@ -262,13 +262,13 @@ listenEndpoint name = do
       -- during shutdown (fixes 630/640 and 1550/1600 lost-client race on Windows).
       ensurePool = do
         st <- readIORef stoppingRef
-        when (not st) $ do
+        unless st $ do
           cur <- length <$> readIORef pendingRef
           when (cur < poolSize) $ do
             nextE <- trySync newInstance
             case nextE of
               Right nextH -> atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
-              Left _      -> pure ()
+              Left _ -> pure ()
       wrapAccepted handle_ =
         pure (PlatformConn (recvPipe handle_) (ignoreSync (closeHandle handle_)))
       acceptOne = do
@@ -277,13 +277,12 @@ listenEndpoint name = do
           then pure Nothing
           else do
             mH <- atomicModifyIORef' pendingRef $ \case
-              []       -> ([], Nothing)
+              [] -> ([], Nothing)
               (h : hs) -> (hs, Just h)
-            h <- case mH of
-              Just existing -> pure existing
-              Nothing       -> newInstance
-            res <- awaitConnect h `onException`
-              atomicModifyIORef' pendingRef (\q -> (h : q, ()))
+            h <- maybe newInstance pure mH
+            res <-
+              awaitConnect h
+                `onException` atomicModifyIORef' pendingRef (\q -> (h : q, ()))
             case res of
               Right True -> do
                 ensurePool
@@ -298,25 +297,25 @@ listenEndpoint name = do
       drainOne _ = do
         hs <- atomicModifyIORef' pendingRef (\q -> ([], q))
         drainScan hs
-        where
-          drainScan [] = pure Nothing
-          drainScan (h : rest) = do
-            res <- tryConnectNow h
-            case res of
-              Right True -> do
-                eConn <- trySync (wrapAccepted h)
-                case eConn of
-                  Right c -> do
-                    atomicModifyIORef' pendingRef (\q -> (rest <> q, ()))
-                    pure (Just c)
-                  Left _ -> ignoreSync (closeHandle h) >> drainScan rest
-              Right False -> do
-                ignoreSync (closeHandle h)
-                drainScan rest
-              Left err -> do
-                putStrLn ("buildr-ipc: drain " <> displayException err)
-                ignoreSync (closeHandle h)
-                drainScan rest
+       where
+        drainScan [] = pure Nothing
+        drainScan (h : rest) = do
+          res <- tryConnectNow h
+          case res of
+            Right True -> do
+              eConn <- trySync (wrapAccepted h)
+              case eConn of
+                Right c -> do
+                  atomicModifyIORef' pendingRef (\q -> (rest <> q, ()))
+                  pure (Just c)
+                Left _ -> ignoreSync (closeHandle h) >> drainScan rest
+            Right False -> do
+              ignoreSync (closeHandle h)
+              drainScan rest
+            Left err -> do
+              putStrLn ("buildr-ipc: drain " <> displayException err)
+              ignoreSync (closeHandle h)
+              drainScan rest
       wakeL = do
         writeIORef stoppingRef True
         _ <- c_SetEvent stopEvent
@@ -327,19 +326,25 @@ listenEndpoint name = do
         ignoreSync (closeHandle acceptEvent)
         ignoreSync (closeHandle stopEvent)
   pure (waitReady, acceptOne, drainOne, closeL, wakeL)
-  where
-    poolSize :: Int
-    poolSize = 16
-    fILE_FLAG_OVERLAPPED :: Word32
-    fILE_FLAG_OVERLAPPED = 0x40000000
-    newInstance =
-      withOwnerOnlySecurityAttributes $ \case
-        Nothing ->
-          ioError (userError "failed to construct owner-only SECURITY_ATTRIBUTES DACL for Named Pipe")
-        mSa@(Just _) ->
-          createNamedPipe name (pIPE_ACCESS_INBOUND .|. fILE_FLAG_OVERLAPPED)
-            (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_REJECT_REMOTE_CLIENTS)
-            pIPE_UNLIMITED_INSTANCES 65536 65536 0 mSa
+ where
+  poolSize :: Int
+  poolSize = 16
+  fILE_FLAG_OVERLAPPED :: Word32
+  fILE_FLAG_OVERLAPPED = 0x40000000
+  newInstance =
+    withOwnerOnlySecurityAttributes $ \case
+      Nothing ->
+        ioError (userError "failed to construct owner-only SECURITY_ATTRIBUTES DACL for Named Pipe")
+      mSa@(Just _) ->
+        createNamedPipe
+          name
+          (pIPE_ACCESS_INBOUND .|. fILE_FLAG_OVERLAPPED)
+          (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_REJECT_REMOTE_CLIENTS)
+          pIPE_UNLIMITED_INSTANCES
+          65536
+          65536
+          0
+          mSa
 
 openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConnOnce name = do
@@ -365,17 +370,18 @@ openConnOnce name = do
 -- and brief ERROR_FILE_NOT_FOUND gaps while the server replenishes its pool.
 openConn :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConn name = retryBusy (500 :: Int) (50 :: Int)
-  where
-    retryBusy busyLeft notFoundLeft = do
-      eConn <- trySync (openConnOnce name)
-      case eConn of
-        Right c -> pure c
-        Left (ex :: SomeException) ->
-          let msg = map toLower (displayException ex)
-              isBusy = "busy" `isInfixOf` msg || "231" `isInfixOf` msg
-              isNotFound = "cannot find" `isInfixOf` msg || "does not exist" `isInfixOf` msg
-          in if busyLeft > 0 && isBusy
-               then threadDelay 2000 >> retryBusy (busyLeft - 1) notFoundLeft
-               else if notFoundLeft > 0 && isNotFound
-                 then threadDelay 2000 >> retryBusy busyLeft (notFoundLeft - 1)
-                 else throwIO ex
+ where
+  retryBusy busyLeft notFoundLeft = do
+    eConn <- trySync (openConnOnce name)
+    case eConn of
+      Right c -> pure c
+      Left (ex :: SomeException) ->
+        let msg = map toLower (displayException ex)
+            isBusy = "busy" `isInfixOf` msg || "231" `isInfixOf` msg
+            isNotFound = "cannot find" `isInfixOf` msg || "does not exist" `isInfixOf` msg
+         in if busyLeft > 0 && isBusy
+              then threadDelay 2000 >> retryBusy (busyLeft - 1) notFoundLeft
+              else
+                if notFoundLeft > 0 && isNotFound
+                  then threadDelay 2000 >> retryBusy busyLeft (notFoundLeft - 1)
+                  else throwIO ex

@@ -12,6 +12,7 @@ module Buildr.Dashboard
     DashboardOptions (..)
   , defaultDashboardOptions
   , dashboardOptionsFromEvents
+
     -- * Projection Types
   , PhaseShare (..)
   , CriticalPathInfo (..)
@@ -19,11 +20,13 @@ module Buildr.Dashboard
   , Topo (..)
   , mkTopo
   , DashboardProjection (..)
+
     -- * Pure Analytics Helpers
   , deduplicateDiagnostics
   , phaseDistributionLargestRemainder
   , computeDashboardCriticalPath
   , projectDashboard
+
     -- * Responsive Renderer
   , renderDashboard
   , finalityLabel

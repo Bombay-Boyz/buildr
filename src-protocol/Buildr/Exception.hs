@@ -30,7 +30,7 @@ import Control.Exception
   , try
   )
 import Data.Text (Text)
-import qualified Data.Text as T
+import Data.Text qualified as T
 
 -- | Catches synchronous exceptions only; asynchronous exceptions
 -- ('SomeAsyncException') are re-thrown immediately.
@@ -38,7 +38,7 @@ trySync :: IO a -> IO (Either SomeException a)
 trySync act =
   (Right <$> act) `catch` \(ex :: SomeException) ->
     case fromException ex :: Maybe SomeAsyncException of
-      Just _  -> throwIO ex
+      Just _ -> throwIO ex
       Nothing -> pure (Left ex)
 
 -- | Catches only 'IOException' values.
@@ -59,7 +59,7 @@ ignoreSync :: IO () -> IO ()
 ignoreSync act =
   act `catch` \(ex :: SomeException) ->
     case fromException ex :: Maybe SomeAsyncException of
-      Just _  -> throwIO ex
+      Just _ -> throwIO ex
       Nothing -> pure ()
 
 -- | Human-readable rendering for user-facing error messages (never raw 'show').

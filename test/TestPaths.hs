@@ -25,7 +25,7 @@ fixture relPath = do
   mRoot <- lookupEnv "BUILDR_TEST_ROOT"
   let root = case mRoot of
         Just r | not (null r) -> r
-        _                     -> "."
+        _ -> "."
   pure (root </> relPath)
 
 -- | Like 'fixture', but fails with an explicit 'IOException' if the file does

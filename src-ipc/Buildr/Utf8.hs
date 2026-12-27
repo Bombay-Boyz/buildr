@@ -26,12 +26,12 @@ module Buildr.Utf8
 import Buildr.Exception (ignoreIO)
 import Buildr.Platform.Fs (applyFileMode, captureFileMode, syncDir, syncFile)
 import Control.Exception (displayException, onException)
-import qualified Data.ByteString as BS
-import qualified Data.ByteString.Lazy as BSL
+import Data.ByteString qualified as BS
+import Data.ByteString.Lazy qualified as BSL
 import Data.Text (Text)
-import qualified Data.Text as T
-import qualified Data.Text.Encoding as TE
-import qualified Data.Text.Encoding.Error as TEE
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Data.Text.Encoding.Error qualified as TEE
 import System.Directory
   ( createDirectoryIfMissing
   , removeFile
@@ -52,7 +52,7 @@ readUtf8Strict p = do
   raw <- BS.readFile p
   pure $ case TE.decodeUtf8' raw of
     Left err -> Left (T.pack (displayException err))
-    Right t  -> Right t
+    Right t -> Right t
 
 -- | Writes UTF-8 encoded text to a file.
 writeUtf8File :: FilePath -> Text -> IO ()

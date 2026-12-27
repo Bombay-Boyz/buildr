@@ -170,34 +170,29 @@ jobs:
     name: hlint
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: haskell-actions/hlint-setup@fe9cd1cd1af94a23900c06738e73f6ddb092966a # v2
-      - name: Run hlint
-        run: hlint --hint=.hlint.yaml src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper test bench
+      - name: Run hlint (strict on production code)
+        run: hlint --hint=.hlint.yaml src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper bench
 
   format:
     name: fourmolu format check
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    continue-on-error: true
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
-        with:
-          ghc-version: "9.10.3"
-          cabal-version: "3.12.1.0"
-      - name: Install and run fourmolu
+      - name: Install prebuilt fourmolu and check formatting
         run: |
-          cabal install fourmolu --overwrite-policy=always
-          fourmolu --mode check src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper test bench
+          curl -sSL https://github.com/fourmolu/fourmolu/releases/download/v0.21.0.0/fourmolu-0.21.0.0-linux-x86_64.zip -o fourmolu.zip
+          unzip -q fourmolu.zip -d /tmp/fourmolu
+          chmod +x /tmp/fourmolu/fourmolu
+          /tmp/fourmolu/fourmolu --mode check src src-protocol src-core src-render src-ipc src-posix src-windows src-cli app wrapper bench
 
   weeder:
     name: weeder dead-code check
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2

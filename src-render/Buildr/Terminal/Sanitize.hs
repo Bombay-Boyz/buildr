@@ -1,5 +1,6 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+
 -- |
 -- Module      : Buildr.Terminal.Sanitize
 -- Description : Opaque terminal-safe text and allow-list escape-sequence sanitizer.
@@ -29,19 +30,21 @@ module Buildr.Terminal.Sanitize
 
 import Data.Char (isControl, isDigit)
 import Data.Text (Text)
-import qualified Data.Text as T
+import Data.Text qualified as T
 
 -- | Terminal-safe text whose constructor is intentionally hidden.
 -- Only printable characters, @\\t@, @\\n@, and (under 'SgrOnly') validated
 -- SGR sequences (@ESC [ <digits;:> m@, max 64 parameter bytes) may appear.
-newtype SafeText = SafeText { unSafeText :: Text }
+newtype SafeText = SafeText {unSafeText :: Text}
   deriving stock (Eq, Show)
   deriving newtype (Semigroup, Monoid)
 
 -- | Filtering policy for control and escape sequences.
 data SanitizePolicy
-  = SgrOnly   -- ^ Preserve validated SGR colour/style sequences; neutralise everything else.
-  | StripAll  -- ^ Strip even SGR sequences (for @NO_COLOR@ or non-TTY logs).
+  = -- | Preserve validated SGR colour/style sequences; neutralise everything else.
+    SgrOnly
+  | -- | Strip even SGR sequences (for @NO_COLOR@ or non-TTY logs).
+    StripAll
   deriving stock (Eq, Show)
 
 -- | Maximum length accepted for the parameter bytes of an SGR sequence.
@@ -59,23 +62,23 @@ maxSgrParamsLen = 64
 --     replaced with @U+FFFD@.
 sanitize :: SanitizePolicy -> Text -> SafeText
 sanitize pol = SafeText . T.concat . go
-  where
-    go t
-      | T.null t = []
-      | otherwise =
-          let (plain, rest) = T.span isPlain t
-          in plain : case T.uncons rest of
-               Nothing          -> []
-               Just ('\ESC', r) -> case takeSgr r of
-                 Just (ps, r') ->
-                   case pol of
-                     SgrOnly  -> ("\ESC[" <> ps <> "m") : go r'
-                     StripAll -> go r'
-                 Nothing -> "^[" : go r
-               Just ('\r', r) -> go r
-               Just (_, r)    -> "\xFFFD" : go r
+ where
+  go t
+    | T.null t = []
+    | otherwise =
+        let (plain, rest) = T.span isPlain t
+         in plain : case T.uncons rest of
+              Nothing -> []
+              Just ('\ESC', r) -> case takeSgr r of
+                Just (ps, r') ->
+                  case pol of
+                    SgrOnly -> ("\ESC[" <> ps <> "m") : go r'
+                    StripAll -> go r'
+                Nothing -> "^[" : go r
+              Just ('\r', r) -> go r
+              Just (_, r) -> "\xFFFD" : go r
 
-    isPlain c = c == '\n' || c == '\t' || not (isControl c)
+  isPlain c = c == '\n' || c == '\t' || not (isControl c)
 
 -- | Convenience alias for single-line sanitization.
 sanitizeLine :: SanitizePolicy -> Text -> SafeText
@@ -99,12 +102,12 @@ isSgrParam c = isDigit c || c == ';' || c == ':'
 -- and contains no unescaped trailing control bytes before @m@.
 isSgrSequence :: Text -> Bool
 isSgrSequence t = case takeSgr t of
-  Just _  -> True
+  Just _ -> True
   Nothing -> False
 
 -- | Streaming state for chunked console forwarding so a valid SGR sequence
 -- split across two read buffers is preserved rather than mangled into @^[*.
-newtype SanState = SanState { ssPending :: Text }
+newtype SanState = SanState {ssPending :: Text}
   deriving stock (Eq, Show)
 
 -- | Initial empty streaming sanitizer state.
@@ -117,7 +120,7 @@ sanitizeChunk :: SanitizePolicy -> SanState -> Text -> (SafeText, SanState)
 sanitizeChunk pol (SanState prev) chunk =
   let combined = prev <> chunk
       (ready, pending) = splitIncompleteSgr combined
-  in (sanitize pol ready, SanState pending)
+   in (sanitize pol ready, SanState pending)
 
 -- | Flushes any buffered trailing prefix at end-of-stream.
 flushSan :: SanitizePolicy -> SanState -> SafeText

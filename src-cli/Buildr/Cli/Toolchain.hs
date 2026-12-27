@@ -16,6 +16,7 @@ module Buildr.Cli.Toolchain
   , detectHistoryCtx
   , toolVersion
   , optLevelFromArgs
+
     -- * Capability Detection (audit §10.4)
   , CompilerSupport (..)
   , GhcCapabilities (..)
@@ -23,25 +24,26 @@ module Buildr.Cli.Toolchain
   , probeGhcCapabilities
   ) where
 
-import Buildr.Cli.Args ( parseJobSlots )
-import Control.Concurrent.Async ( concurrently )
-import Buildr.Exception ( tryIO )
-import Data.Char ( isDigit )
-import Data.Maybe ( fromMaybe )
-import Data.Text ( Text )
+import Buildr.Cli.Args (parseJobSlots)
+import Buildr.Exception (tryIO)
+import Control.Concurrent.Async (concurrently)
+import Data.ByteString.Char8 qualified as BSC8 ()
+import Data.Char (isDigit)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T (pack, strip, unpack)
 import System.Directory
-    ( canonicalizePath,
-      doesFileExist,
-      exeExtension,
-      findExecutable,
-      getCurrentDirectory )
-import System.Environment ( getExecutablePath )
-import System.Exit ( ExitCode(ExitSuccess) )
-import System.FilePath ( (</>), takeDirectory )
-import System.Process ( readProcessWithExitCode )
-import Text.Read ( readMaybe )
-import qualified Data.ByteString.Char8 as BSC8 ()
-import qualified Data.Text as T ( pack, strip, unpack )
+  ( canonicalizePath
+  , doesFileExist
+  , exeExtension
+  , findExecutable
+  , getCurrentDirectory
+  )
+import System.Environment (getExecutablePath)
+import System.Exit (ExitCode (ExitSuccess))
+import System.FilePath (takeDirectory, (</>))
+import System.Process (readProcessWithExitCode)
+import Text.Read (readMaybe)
 
 -- | Safely resolves the absolute canonical path to companion binaries (e.g. buildr-ghc, cabal-buildr).
 -- 1. Searches the directory containing the currently executing buildr binary.
@@ -59,41 +61,43 @@ resolveCompanionBinary binaryName = do
     else do
       mPath <- findExecutable binaryName
       case mPath of
-        Just p  -> canonicalizePath p
+        Just p -> canonicalizePath p
         Nothing -> do
           distCandidate <- findInDistNewstyle exeDir binaryName exeName
           case distCandidate of
-            Just p  -> canonicalizePath p
+            Just p -> canonicalizePath p
             Nothing -> pure exeName
-  where
-    findInDistNewstyle dir name exeName = do
-      let parent = takeDirectory dir
-      if parent == dir
-        then pure Nothing
-        else do
-          let c1 = parent </> name </> exeName
-              c2 = parent </> name </> "build" </> name </> exeName
-              c3 = parent </> "x" </> name </> "build" </> name </> exeName
-          e1 <- doesFileExist c1
-          if e1
-            then pure (Just c1)
-            else do
-              e2 <- doesFileExist c2
-              if e2
-                then pure (Just c2)
-                else do
-                  e3 <- doesFileExist c3
-                  if e3
-                    then pure (Just c3)
-                    else findInDistNewstyle parent name exeName
+ where
+  findInDistNewstyle dir name exeName = do
+    let parent = takeDirectory dir
+    if parent == dir
+      then pure Nothing
+      else do
+        let c1 = parent </> name </> exeName
+            c2 = parent </> name </> "build" </> name </> exeName
+            c3 = parent </> "x" </> name </> "build" </> name </> exeName
+        e1 <- doesFileExist c1
+        if e1
+          then pure (Just c1)
+          else do
+            e2 <- doesFileExist c2
+            if e2
+              then pure (Just c2)
+              else do
+                e3 <- doesFileExist c3
+                if e3
+                  then pure (Just c3)
+                  else findInDistNewstyle parent name exeName
 
 -- | Real toolchain identity used to key timing history.
 data HistoryCtx = HistoryCtx
-  { hcProject      :: !FilePath
-  , hcGhcVersion   :: !Text
+  { hcProject :: !FilePath
+  , hcGhcVersion :: !Text
   , hcCabalVersion :: !Text
-  , hcOptLevel     :: !Text   -- ^ from the user's own flags, else "cabal-default"
-  , hcJobs         :: !(Maybe Int) -- ^ explicit -j slots, Nothing if implicit/unknown
+  , hcOptLevel :: !Text
+  -- ^ from the user's own flags, else "cabal-default"
+  , hcJobs :: !(Maybe Int)
+  -- ^ explicit -j slots, Nothing if implicit/unknown
   }
 
 -- | Asks the tools themselves; "unknown" if a tool cannot be queried.
@@ -115,12 +119,12 @@ toolVersion tool = do
 -- | The optimisation level the user asked for, if any; last flag wins.
 optLevelFromArgs :: [String] -> Text
 optLevelFromArgs = foldl' pick "cabal-default"
-  where
-    pick acc a
-      | a `elem` ["-O0", "--disable-optimization", "--disable-optimisation"] = "-O0"
-      | a `elem` ["-O", "-O1", "--enable-optimization", "--enable-optimisation"] = "-O1"
-      | a `elem` ["-O2", "--enable-optimization=2", "--enable-optimisation=2"] = "-O2"
-      | otherwise = acc
+ where
+  pick acc a
+    | a `elem` ["-O0", "--disable-optimization", "--disable-optimisation"] = "-O0"
+    | a `elem` ["-O", "-O1", "--enable-optimization", "--enable-optimisation"] = "-O1"
+    | a `elem` ["-O2", "--enable-optimization=2", "--enable-optimisation=2"] = "-O2"
+    | otherwise = acc
 
 -- | Probed compatibility tier for the host GHC compiler (audit §10.4).
 -- Unrecognised or older compilers fall back to transparent passthrough rather
@@ -133,12 +137,13 @@ data CompilerSupport
 
 -- | Capabilities discovered from @ghc --info@ (no version-sniffing assumptions).
 data GhcCapabilities = GhcCapabilities
-  { gcVersion             :: !Text
-  , gcSupportsJsonDiags   :: !Bool
-  , gcSupportsTimings     :: !Bool
+  { gcVersion :: !Text
+  , gcSupportsJsonDiags :: !Bool
+  , gcSupportsTimings :: !Bool
   , gcSupportsJobserverV2 :: !Bool
-  , gcSupport             :: !CompilerSupport
-  } deriving stock (Eq, Show)
+  , gcSupport :: !CompilerSupport
+  }
+  deriving stock (Eq, Show)
 
 parseVerTriplet :: String -> Maybe (Int, Int, Int)
 parseVerTriplet str = case span isDigit str of
@@ -162,26 +167,34 @@ parseGhcInfo infoText =
   let rawPairs :: [(String, String)]
       rawPairs = fromMaybe [] (readMaybe (T.unpack (T.strip infoText)))
       mVer = lookup "Project version" rawPairs
-  in case mVer of
-       Nothing -> GhcCapabilities "unknown" False False False (SupportUnknown "could not read Project version from ghc --info")
-       Just v -> capabilitiesFromVersion v
-  where
-    capabilitiesFromVersion v = case parseVerTriplet v of
-      Nothing ->
-        GhcCapabilities (T.pack v) False False False
-          (SupportUnknown ("unrecognised GHC version format: " <> T.pack v))
-      Just (maj, mn, pat)
-        | (maj, mn) < (9, 10) ->
-            GhcCapabilities (T.pack v) False True False
-              (SupportDegraded ("GHC " <> T.pack v <> " lacks -fdiagnostics-as-json (requires >= 9.10); falling back to passthrough"))
-        | otherwise ->
-            GhcCapabilities
-              { gcVersion             = T.pack v
-              , gcSupportsJsonDiags   = True
-              , gcSupportsTimings     = True
-              , gcSupportsJobserverV2 = (maj, mn, pat) >= (9, 14, 2)
-              , gcSupport             = SupportFull
-              }
+   in case mVer of
+        Nothing -> GhcCapabilities "unknown" False False False (SupportUnknown "could not read Project version from ghc --info")
+        Just v -> capabilitiesFromVersion v
+ where
+  capabilitiesFromVersion v = case parseVerTriplet v of
+    Nothing ->
+      GhcCapabilities
+        (T.pack v)
+        False
+        False
+        False
+        (SupportUnknown ("unrecognised GHC version format: " <> T.pack v))
+    Just (maj, mn, pat)
+      | (maj, mn) < (9, 10) ->
+          GhcCapabilities
+            (T.pack v)
+            False
+            True
+            False
+            (SupportDegraded ("GHC " <> T.pack v <> " lacks -fdiagnostics-as-json (requires >= 9.10); falling back to passthrough"))
+      | otherwise ->
+          GhcCapabilities
+            { gcVersion = T.pack v
+            , gcSupportsJsonDiags = True
+            , gcSupportsTimings = True
+            , gcSupportsJobserverV2 = (maj, mn, pat) >= (9, 14, 2)
+            , gcSupport = SupportFull
+            }
 
 -- | Probes the host @ghc@ via @ghc --info@. Total; never throws.
 probeGhcCapabilities :: IO GhcCapabilities
@@ -190,4 +203,4 @@ probeGhcCapabilities = do
   pure $ case r of
     Right (ExitSuccess, out, _) -> parseGhcInfo (T.pack out)
     Right _ -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc --info exited non-zero")
-    Left _  -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc not found on PATH")
+    Left _ -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc not found on PATH")

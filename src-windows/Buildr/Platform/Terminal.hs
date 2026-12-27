@@ -27,24 +27,24 @@ enableVirtualTerminalProcessing = do
   outOk <- enableOnHandle sTD_OUTPUT_HANDLE
   _ <- enableOnHandle sTD_ERROR_HANDLE
   pure outOk
-  where
-    sTD_OUTPUT_HANDLE :: Word32
-    sTD_OUTPUT_HANDLE = 0xFFFFFFF5 -- (DWORD)-11
-    sTD_ERROR_HANDLE :: Word32
-    sTD_ERROR_HANDLE = 0xFFFFFFF4 -- (DWORD)-12
-    eNABLE_VIRTUAL_TERMINAL_PROCESSING :: Word32
-    eNABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
-    invalidHandle :: Ptr ()
-    invalidHandle = intPtrToPtr (-1)
-    enableOnHandle stdId = do
-      h <- c_GetStdHandle stdId
-      if h == nullPtr || h == invalidHandle
-        then pure False
-        else alloca $ \modePtr -> do
-          got <- c_GetConsoleMode h modePtr
-          if got == 0
-            then pure False
-            else do
-              cur <- peek modePtr
-              set <- c_SetConsoleMode h (fromIntegral cur .|. eNABLE_VIRTUAL_TERMINAL_PROCESSING)
-              pure (set /= 0)
+ where
+  sTD_OUTPUT_HANDLE :: Word32
+  sTD_OUTPUT_HANDLE = 0xFFFFFFF5 -- (DWORD)-11
+  sTD_ERROR_HANDLE :: Word32
+  sTD_ERROR_HANDLE = 0xFFFFFFF4 -- (DWORD)-12
+  eNABLE_VIRTUAL_TERMINAL_PROCESSING :: Word32
+  eNABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+  invalidHandle :: Ptr ()
+  invalidHandle = intPtrToPtr (-1)
+  enableOnHandle stdId = do
+    h <- c_GetStdHandle stdId
+    if h == nullPtr || h == invalidHandle
+      then pure False
+      else alloca $ \modePtr -> do
+        got <- c_GetConsoleMode h modePtr
+        if got == 0
+          then pure False
+          else do
+            cur <- peek modePtr
+            set <- c_SetConsoleMode h (fromIntegral cur .|. eNABLE_VIRTUAL_TERMINAL_PROCESSING)
+            pure (set /= 0)

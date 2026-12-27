@@ -21,19 +21,23 @@ module Buildr.Cli
   , StatsOpts (..)
   , ThemeOpts (..)
   , CliInvocation (..)
+
     -- * Interactive TUI State & Keyboard Controls (§12.6)
   , TuiState (..)
   , KeyEvent (..)
   , defaultTuiState
   , handleTuiKey
+
     -- * Pure Argument Partitioning (§18)
   , partitionCliArgs
   , isCabalQueryArg
   , parseJobSlots
   , validateTraceTargets
+
     -- * Console Effect (audit M-03)
   , Console (..)
   , ioConsole
+
     -- * Execution & Routing
   , runBuildrCli
   , runCabalBuildrCli
@@ -55,11 +59,13 @@ module Buildr.Cli
   , runDoctor
   , runDoctorWith
   , resolveCompanionBinary
+
     -- * Watch Mode Helpers (§18)
   , isSourceFile
   , shouldIgnoreDirectory
   , scanSourceModTimes
   , hasFileChanges
+
     -- * Informational Formatting
   , DoctorStatus (..)
   , checkCabalVersionRange
@@ -69,30 +75,30 @@ module Buildr.Cli
   , formatCliVersion
   ) where
 
-import Buildr.Utf8 (readUtf8File, readUtf8Strict, writeFileAtomic)
 import Buildr.Cli.Args
-    ( CliInvocation(..),
-      Command(..),
-      ThemeOpts(..),
-      StatsOpts(..),
-      ReplayOpts(..),
-      TimelineOpts(..),
-      WhyOpts(..),
-      WatchOpts(..),
-      CliBuildOpts(..),
-      BuildOpts(..),
-      CabalQueryType(..),
-      buildrVersionString,
-      defaultCliBuildOpts,
-      isCabalQueryArg,
-      parseJobSlots,
-      partitionCliArgs,
-      validateTraceTargets,
-      formatCliHelp,
-      formatCliVersion,
-      safeFirstLine )
-import Buildr.Cli.Build ( runBuild, runBuildResultToExitCode, runWatch )
-import Buildr.Cli.Replay ( runTimedReplay )
+  ( BuildOpts (..)
+  , CabalQueryType (..)
+  , CliBuildOpts (..)
+  , CliInvocation (..)
+  , Command (..)
+  , ReplayOpts (..)
+  , StatsOpts (..)
+  , ThemeOpts (..)
+  , TimelineOpts (..)
+  , WatchOpts (..)
+  , WhyOpts (..)
+  , buildrVersionString
+  , defaultCliBuildOpts
+  , formatCliHelp
+  , formatCliVersion
+  , isCabalQueryArg
+  , parseJobSlots
+  , partitionCliArgs
+  , safeFirstLine
+  , validateTraceTargets
+  )
+import Buildr.Cli.Build (runBuild, runBuildResultToExitCode, runWatch)
+import Buildr.Cli.Replay (runTimedReplay)
 import Buildr.Cli.Toolchain
   ( CompilerSupport (..)
   , GhcCapabilities (..)
@@ -100,99 +106,124 @@ import Buildr.Cli.Toolchain
   , resolveCompanionBinary
   )
 import Buildr.Cli.Tui
-    ( KeyEvent(..), TuiState(..), defaultTuiState, handleTuiKey )
+  ( KeyEvent (..)
+  , TuiState (..)
+  , defaultTuiState
+  , handleTuiKey
+  )
 import Buildr.Cli.Watch
-    ( isSourceFile,
-      shouldIgnoreDirectory,
-      scanSourceModTimes,
-      hasFileChanges )
+  ( hasFileChanges
+  , isSourceFile
+  , scanSourceModTimes
+  , shouldIgnoreDirectory
+  )
 import Buildr.Config
-    ( BuildConfig(..),
-      ResolvedBuildConfig(..),
-      resolveEffectiveConfig )
-import Buildr.Dashboard ( dashboardOptionsFromEvents, renderDashboard )
+  ( BuildConfig (..)
+  , ResolvedBuildConfig (..)
+  , resolveEffectiveConfig
+  )
+import Buildr.Dashboard (dashboardOptionsFromEvents, renderDashboard)
 import Buildr.Error (ConfigError (..), describeConfigError)
+import Buildr.Event (StreamFinality (..), StreamValidationResult (..), validateEventLines)
 import Buildr.Exception (trySync)
-import Buildr.Export ( parseShell, renderChromeTrace, renderSarif, renderShellCompletion )
-import Buildr.Event ( StreamFinality (..), StreamValidationResult (..), validateEventLines )
-import Buildr.Hinsight ( checkHinsightGate, formatGateNote )
+import Buildr.Export (parseShell, renderChromeTrace, renderSarif, renderShellCompletion)
+import Buildr.Hinsight (checkHinsightGate, formatGateNote)
 import Buildr.History
-    ( computeMedianAbsoluteError,
-      computeMedianAbsolutePercentageError,
-      countHistoricalOverruns,
-      defaultHistoryPath,
-      getHeaviestModules,
-      getSlowestModules,
-      loadHistoryCache,
-      HistoryCache(hcEntries),
-      HistoryKey(hkModule),
-      ModuleTimingHistory(mthDurationsMs) )
+  ( HistoryCache (hcEntries)
+  , HistoryKey (hkModule)
+  , ModuleTimingHistory (mthDurationsMs)
+  , computeMedianAbsoluteError
+  , computeMedianAbsolutePercentageError
+  , countHistoricalOverruns
+  , defaultHistoryPath
+  , getHeaviestModules
+  , getSlowestModules
+  , loadHistoryCache
+  )
 import Buildr.Ipc
-    ( detectIpcTransport,
-      resolveIpcPath,
-      IpcTransportKind(TransportUnixSocket, TransportWindowsNamedPipe) )
-import Buildr.Model ( BuildFinality (FinalInterrupted), bmFinality, foldEvents, initialModel )
-import Buildr.Plan ( formatRebuildDiff, parseHiDiffs )
+  ( IpcTransportKind (TransportUnixSocket, TransportWindowsNamedPipe)
+  , detectIpcTransport
+  , resolveIpcPath
+  )
+import Buildr.Model (BuildFinality (FinalInterrupted), bmFinality, foldEvents, initialModel)
+import Buildr.Plan (formatRebuildDiff, parseHiDiffs)
 import Buildr.Terminal
-    ( detectTerminalCaps,
-      effectiveViewMode,
-      getTerminalDimensions,
-      TerminalCaps(tcGlyphSet, tcUndercurl, tcColorDepth, tcOsc8Hyperlinks,
-                   tcOsc9Progress),
-      TerminalDimensions(tdRows, tdCols) )
+  ( TerminalCaps
+      ( tcColorDepth
+      , tcGlyphSet
+      , tcOsc8Hyperlinks
+      , tcOsc9Progress
+      , tcUndercurl
+      )
+  , TerminalDimensions (tdCols, tdRows)
+  , detectTerminalCaps
+  , effectiveViewMode
+  , getTerminalDimensions
+  )
 import Buildr.Theme
-    ( ColorDepth(..),
-      Theme(..),
-      builtinThemes,
-      checkThemeContrast,
-      getThemeByName,
-      parseThemeToml,
-      previewTheme,
-      rasikaTheme )
-import Buildr.View ( ViewMode (ViewDashboard), renderSparkline, renderTimeline, renderViewWithDimsAndCaps )
-import Data.Char ( isDigit )
-import Data.List ( intercalate )
-import Data.Maybe ( fromMaybe )
-import System.Directory ( createDirectoryIfMissing, doesFileExist )
-import System.Environment ( getEnvironment )
+  ( ColorDepth (..)
+  , Theme (..)
+  , builtinThemes
+  , checkThemeContrast
+  , getThemeByName
+  , parseThemeToml
+  , previewTheme
+  , rasikaTheme
+  )
+import Buildr.Utf8 (readUtf8File, readUtf8Strict, writeFileAtomic)
+import Buildr.View (ViewMode (ViewDashboard), renderSparkline, renderTimeline, renderViewWithDimsAndCaps)
+import Control.Monad (when)
+import Data.ByteString qualified as BS (getContents, readFile)
+import Data.ByteString.Char8 qualified as BSC8 (lines)
+import Data.ByteString.Lazy qualified as BSL (fromStrict, writeFile)
+import Data.Char (isDigit)
+import Data.List (intercalate)
+import Data.Map.Strict qualified as Map (lookup, toList)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T (breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines)
+import Data.Text.Encoding qualified as TE (encodeUtf8)
+import Data.Text.IO qualified as TIO
+  ( hPutStrLn
+  , putStr
+  , putStrLn
+  )
+import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Environment (getEnvironment)
 import System.Exit
-    ( ExitCode(..), exitFailure, exitSuccess, exitWith )
-import System.FilePath ( (</>), takeDirectory )
-import System.IO ( hIsTerminalDevice, stderr, stdin, stdout )
+  ( ExitCode (..)
+  , exitFailure
+  , exitSuccess
+  , exitWith
+  )
+import System.FilePath (takeDirectory, (</>))
+import System.IO (hIsTerminalDevice, stderr, stdin, stdout)
 import System.Process
-    ( CreateProcess(..),
-      StdStream(..),
-      createProcess,
-      proc,
-      readCreateProcessWithExitCode,
-      readProcessWithExitCode,
-      waitForProcess )
-import Text.Read ( readMaybe )
-import qualified Data.ByteString as BS ( getContents, readFile )
-import qualified Data.ByteString.Lazy as BSL ( fromStrict, writeFile )
-import qualified Data.ByteString.Char8 as BSC8 ( lines )
-import Control.Monad ( when )
-import qualified Data.Map.Strict as Map ( lookup, toList )
-import Data.Text ( Text )
-import qualified Data.Text as T ( breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines )
-import qualified Data.Text.Encoding as TE ( encodeUtf8 )
-import qualified Data.Text.IO as TIO
-    ( hPutStrLn, putStr, putStrLn )
+  ( CreateProcess (..)
+  , StdStream (..)
+  , createProcess
+  , proc
+  , readCreateProcessWithExitCode
+  , readProcessWithExitCode
+  , waitForProcess
+  )
+import Text.Read (readMaybe)
 
 -- | Console output sink record for testable CLI command execution (audit M-03).
 data Console = Console
-  { conOut   :: Text -> IO ()
+  { conOut :: Text -> IO ()
   , conOutLn :: Text -> IO ()
   , conErrLn :: Text -> IO ()
   }
 
 -- | Default production console writing to @stdout@ and @stderr@.
 ioConsole :: Console
-ioConsole = Console
-  { conOut   = TIO.putStr
-  , conOutLn = TIO.putStrLn
-  , conErrLn = TIO.hPutStrLn stderr
-  }
+ioConsole =
+  Console
+    { conOut = TIO.putStr
+    , conOutLn = TIO.putStrLn
+    , conErrLn = TIO.hPutStrLn stderr
+    }
 
 -- | Direct execution entry point for standalone @buildr@ binary.
 runBuildrCli :: [String] -> IO ()
@@ -230,12 +261,13 @@ executeCabalQuery :: CabalQueryType -> [String] -> IO ()
 executeCabalQuery qtype args = do
   let cabalArgs = case qtype of
         QueryNumericVersion -> ["--numeric-version"]
-        _                   -> "build" : args
-      cabalProc = (proc "cabal" cabalArgs)
-        { std_in  = Inherit
-        , std_out = Inherit
-        , std_err = Inherit
-        }
+        _ -> "build" : args
+      cabalProc =
+        (proc "cabal" cabalArgs)
+          { std_in = Inherit
+          , std_out = Inherit
+          , std_err = Inherit
+          }
   (_, _, _, ph) <- createProcess cabalProc
   code <- waitForProcess ph
   exitWith code
@@ -256,33 +288,35 @@ runCommandWith con = \case
   CmdReplay opts -> runReplayWith con opts
   CmdTimeline opts -> runTimelineWith con opts
   CmdBuild cliOpts -> do
-    let cliConfig = BuildConfig
-          { cfgViewMode     = cboViewMode cliOpts
-          , cfgErrorStyle   = cboErrorStyle cliOpts
-          , cfgKeepGoing    = cboKeepGoing cliOpts
-          , cfgExplainHoles = cboExplainHoles cliOpts
-          , cfgThemeName    = cboThemeName cliOpts
-          }
+    let cliConfig =
+          BuildConfig
+            { cfgViewMode = cboViewMode cliOpts
+            , cfgErrorStyle = cboErrorStyle cliOpts
+            , cfgKeepGoing = cboKeepGoing cliOpts
+            , cfgExplainHoles = cboExplainHoles cliOpts
+            , cfgThemeName = cboThemeName cliOpts
+            }
     res <- resolveEffectiveConfig cliConfig
     case res of
       Left err -> do
         conErrLn con (describeConfigError err)
         exitWith (ExitFailure 2)
       Right resolved -> do
-        let opts = BuildOpts
-              { boViewMode     = resViewMode resolved
-              , boErrorStyle   = resErrorStyle resolved
-              , boKeepGoing    = resKeepGoing resolved
-              , boExplainHoles = resExplainHoles resolved
-              , boJsonSink     = cboJsonSink cliOpts
-              , boRecordFile   = cboRecordFile cliOpts
-              , boSarifFile    = cboSarifFile cliOpts
-              , boChromeTraceFile = cboChromeTraceFile cliOpts
-              , boThemeName    = resThemeName resolved
-              , boTargets      = cboTargets cliOpts
-              , boCabalArgs    = cboCabalArgs cliOpts
-              , boSummary      = cboSummary cliOpts
-              }
+        let opts =
+              BuildOpts
+                { boViewMode = resViewMode resolved
+                , boErrorStyle = resErrorStyle resolved
+                , boKeepGoing = resKeepGoing resolved
+                , boExplainHoles = resExplainHoles resolved
+                , boJsonSink = cboJsonSink cliOpts
+                , boRecordFile = cboRecordFile cliOpts
+                , boSarifFile = cboSarifFile cliOpts
+                , boChromeTraceFile = cboChromeTraceFile cliOpts
+                , boThemeName = resThemeName resolved
+                , boTargets = cboTargets cliOpts
+                , boCabalArgs = cboCabalArgs cliOpts
+                , boSummary = cboSummary cliOpts
+                }
         buildRes <- runBuild opts
         exitWith (runBuildResultToExitCode buildRes)
   CmdWatch (WatchOpts targets) -> runWatch targets
@@ -301,12 +335,12 @@ data DoctorStatus
 parseMajorMinor :: String -> Maybe (Int, Int)
 parseMajorMinor str =
   let (majS, rest) = span isDigit str
-  in case (readMaybe majS, rest) of
-       (Just maj, '.' : r) ->
-         let minS = takeWhile isDigit r
-         in (\mn -> (maj, mn)) <$> readMaybe minS
-       (Just maj, _) -> Just (maj, 0)
-       _ -> Nothing
+   in case (readMaybe majS, rest) of
+        (Just maj, '.' : r) ->
+          let minS = takeWhile isDigit r
+           in (\mn -> (maj, mn)) <$> readMaybe minS
+        (Just maj, _) -> Just (maj, 0)
+        _ -> Nothing
 
 -- | Validate Cabal version falls in supported range @3.12@ through @3.16@ (audit F-22).
 checkCabalVersionRange :: String -> Either ConfigError Text
@@ -328,19 +362,20 @@ updateThemeInToml newTheme content =
       isThemeLine l =
         let stripped = T.stripStart l
             (k, rest) = T.breakOn "=" stripped
-        in T.strip k == "theme" && not (T.null rest)
+         in T.strip k == "theme" && not (T.null rest)
       isSectionHeader l =
         let s = T.strip l
-        in T.isPrefixOf "[" s && T.isSuffixOf "]" s
+         in T.isPrefixOf "[" s && T.isSuffixOf "]" s
       (topPart, secPart) = break isSectionHeader rawLines
       cleanedTop = filter (not . isThemeLine) topPart
       themeLine = "theme = \"" <> newTheme <> "\""
       -- Trim trailing blank lines in top section before inserting, preserving separation.
       trimmedTop = reverse (dropWhile (T.null . T.strip) (reverse cleanedTop))
-      updated = if null secPart
-                  then trimmedTop <> [themeLine]
-                  else trimmedTop <> [themeLine, ""] <> secPart
-  in T.unlines updated
+      updated =
+        if null secPart
+          then trimmedTop <> [themeLine]
+          else trimmedTop <> [themeLine, ""] <> secPart
+   in T.unlines updated
 
 roundTo1dp :: Double -> Double
 roundTo1dp x = fromIntegral (round (x * 10.0) :: Int) / 10.0
@@ -357,58 +392,65 @@ runDoctorWith con = do
   resGhc <- trySync (readProcessWithExitCode "ghc" ["--numeric-version"] "")
   let cabalVer = case resCabal of
         Right (ExitSuccess, out, _) -> safeFirstLine out
-        _                           -> "not found"
+        _ -> "not found"
       ghcVer = case resGhc of
         Right (ExitSuccess, out, _) -> safeFirstLine out
-        _                           -> "not found"
+        _ -> "not found"
 
   let cabalCheck = case resCabal of
         Right (ExitSuccess, _, _) -> case checkCabalVersionRange cabalVer of
-          Right _  -> (DocPass, "cabal-install", T.pack cabalVer <> " (supported range: 3.12-3.16)")
+          Right _ -> (DocPass, "cabal-install", T.pack cabalVer <> " (supported range: 3.12-3.16)")
           Left err -> (DocWarning, "cabal-install", describeConfigError err <> " (outside tested range 3.12-3.16)")
         _ -> (DocBlocker, "cabal-install", "not found on PATH (required: 3.12-3.16)")
 
   ghcCaps <- probeGhcCapabilities
   let capsSummary =
-        "json-diagnostics=" <> (if gcSupportsJsonDiags ghcCaps then "yes" else "no")
-        <> ", timings=" <> (if gcSupportsTimings ghcCaps then "yes" else "no")
-        <> ", jobserver-v2=" <> (if gcSupportsJobserverV2 ghcCaps then "yes" else "no")
+        "json-diagnostics="
+          <> (if gcSupportsJsonDiags ghcCaps then "yes" else "no")
+          <> ", timings="
+          <> (if gcSupportsTimings ghcCaps then "yes" else "no")
+          <> ", jobserver-v2="
+          <> (if gcSupportsJobserverV2 ghcCaps then "yes" else "no")
       ghcCheck = case resGhc of
         Right (ExitSuccess, _, _) -> case gcSupport ghcCaps of
           SupportFull -> (DocPass, "GHC", T.pack ghcVer <> " (" <> capsSummary <> ")")
           SupportDegraded reason -> (DocWarning, "GHC", reason)
-          SupportUnknown reason  -> (DocWarning, "GHC", reason <> "; passthrough fallback active")
+          SupportUnknown reason -> (DocWarning, "GHC", reason <> "; passthrough fallback active")
         _ -> (DocBlocker, "GHC", "not found on PATH (required: >= 9.10)")
 
   -- Check cabal-buildr discovery on PATH or companion directory (§18)
   cabalBuildrCandidate <- resolveCompanionBinary "cabal-buildr"
   cabalBuildrExists <- doesFileExist cabalBuildrCandidate
-  let pluginCheck = if cabalBuildrExists
-        then (DocPass, "cabal-buildr", T.pack cabalBuildrCandidate <> " ('cabal buildr' ready)")
-        else (DocWarning, "cabal-buildr", "not found on PATH (run 'cabal install' to enable 'cabal buildr')")
+  let pluginCheck =
+        if cabalBuildrExists
+          then (DocPass, "cabal-buildr", T.pack cabalBuildrCandidate <> " ('cabal buildr' ready)")
+          else (DocWarning, "cabal-buildr", "not found on PATH (run 'cabal install' to enable 'cabal buildr')")
 
   -- Check buildr-ghc transparent compiler wrapper on PATH or companion directory (§8.1)
   wrapperPath <- resolveCompanionBinary "buildr-ghc"
   wrapperExists <- doesFileExist wrapperPath
-  let wrapperCheck = if wrapperExists
-        then (DocPass, "buildr-ghc", T.pack wrapperPath <> " (compiler wrapper ready)")
-        else (DocBlocker, "buildr-ghc", "not found on PATH or beside buildr (run 'cabal install' or add buildr-ghc to PATH)")
+  let wrapperCheck =
+        if wrapperExists
+          then (DocPass, "buildr-ghc", T.pack wrapperPath <> " (compiler wrapper ready)")
+          else (DocBlocker, "buildr-ghc", "not found on PATH or beside buildr (run 'cabal install' or add buildr-ghc to PATH)")
 
   let checks = [cabalCheck, ghcCheck, pluginCheck, wrapperCheck]
       statusTag = \case
-        DocPass    -> "PASS"
+        DocPass -> "PASS"
         DocWarning -> "WARN"
         DocBlocker -> "BLOCKER"
-  mapM_ (\(st, name, detail) ->
-    conOutLn con ("  [" <> statusTag st <> "] " <> name <> ": " <> detail)
-    ) checks
+  mapM_
+    ( \(st, name, detail) ->
+        conOutLn con ("  [" <> statusTag st <> "] " <> name <> ": " <> detail)
+    )
+    checks
 
   -- Check IPC transport abstraction (§7, §23, §24)
   let sampleIpcPath = resolveIpcPath "health-check"
       ipcTransport = detectIpcTransport sampleIpcPath
       ipcDesc = case ipcTransport of
         TransportWindowsNamedPipe -> "Windows Named Pipe per session (\\\\.\\pipe\\buildr-<session>; untested on Windows)"
-        TransportUnixSocket       -> "Unix domain socket per session, in a private (0700) per-user directory"
+        TransportUnixSocket -> "Unix domain socket per session, in a private (0700) per-user directory"
   conOutLn con ("  IPC transport: " <> ipcDesc)
 
   -- Check Terminal Dimensions and VT Sequence Capabilities (§7, §17, §19)
@@ -417,15 +459,17 @@ runDoctorWith con = do
   conOutLn con ("  Terminal size: " <> T.pack (show (tdCols dims)) <> " cols x " <> T.pack (show (tdRows dims)) <> " rows")
   let colorDesc = case tcColorDepth caps of
         DepthTrueColor24 -> "24-bit TrueColor"
-        DepthPalette256  -> "ANSI 256 color (automatic downgrade)"
-        DepthAnsi16      -> "ANSI 16 color (high-intensity)"
-        DepthMonochrome  -> "monochrome (NO_COLOR set)"
+        DepthPalette256 -> "ANSI 256 color (automatic downgrade)"
+        DepthAnsi16 -> "ANSI 16 color (high-intensity)"
+        DepthMonochrome -> "monochrome (NO_COLOR set)"
   conOutLn con ("  Color support: " <> colorDesc)
-  let vtFeatures = filter (not . null)
-        [ if tcOsc8Hyperlinks caps then "OSC 8 Hyperlinks" else ""
-        , if tcOsc9Progress caps then "OSC 9;4 Taskbar Progress" else ""
-        , if tcUndercurl caps then "SGR 4:3 Undercurl" else ""
-        ]
+  let vtFeatures =
+        filter
+          (not . null)
+          [ if tcOsc8Hyperlinks caps then "OSC 8 Hyperlinks" else ""
+          , if tcOsc9Progress caps then "OSC 9;4 Taskbar Progress" else ""
+          , if tcUndercurl caps then "SGR 4:3 Undercurl" else ""
+          ]
       vtDesc = if null vtFeatures then "standard ANSI escapes" else intercalate ", " vtFeatures
   conOutLn con ("  VT features:   " <> T.pack vtDesc)
 
@@ -433,15 +477,16 @@ runDoctorWith con = do
   gate <- checkHinsightGate (T.pack ghcVer)
   conOutLn con ("  hinsight:      " <> formatGateNote gate)
 
-  let blockers = length [ () | (DocBlocker, _, _) <- checks ]
-      warnings = length [ () | (DocWarning, _, _) <- checks ]
+  let blockers = length [() | (DocBlocker, _, _) <- checks]
+      warnings = length [() | (DocWarning, _, _) <- checks]
   if blockers > 0
     then do
       conErrLn con ("buildr doctor: " <> T.pack (show blockers) <> " blocker(s), " <> T.pack (show warnings) <> " warning(s).")
       exitFailure
-    else if warnings > 0
-      then conOutLn con ("Environment usable with " <> T.pack (show warnings) <> " warning(s).")
-      else conOutLn con "Environment is ready for buildr."
+    else
+      if warnings > 0
+        then conOutLn con ("Environment usable with " <> T.pack (show warnings) <> " warning(s).")
+        else conOutLn con "Environment is ready for buildr."
 
 -- | Renders a slot-by-time lane timeline from a recorded Event Protocol v1 trace (audit §7-4).
 runTimelineWith :: Console -> TimelineOpts -> IO ()
@@ -456,7 +501,7 @@ runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
       dims <- getTerminalDimensions
       caps <- detectTerminalCaps
       let theme = maybe rasikaTheme (fromMaybe rasikaTheme . getThemeByName . T.pack) cliTheme
-          cols  = max 30 (fromMaybe (tdCols dims) mWidth)
+          cols = max 30 (fromMaybe (tdCols dims) mWidth)
       conOut con (renderTimeline caps theme cols events)
 
 -- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
@@ -468,66 +513,71 @@ runReplayWith :: Console -> ReplayOpts -> IO ()
 runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaused finalOnly sarifOut chromeOut)
   | isLanes = runTimelineWith con (TimelineOpts filePath Nothing cliTheme) >> exitSuccess
   | otherwise = do
-  content <- if filePath == "-" then BS.getContents else BS.readFile filePath
-  let rawLines = BSC8.lines content
-      vr = validateEventLines rawLines
-      events = svrAcceptedEvents vr
-  -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies (audit F-18)
-  mapM_ (\a -> conErrLn con ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
-  when (length (svrAnomalies vr) > 10) $
-    conErrLn con ("buildr replay: ... and " <> T.pack (show (length (svrAnomalies vr) - 10)) <> " more protocol anomaly(ies)")
-  case svrFinality vr of
-    StreamIncomplete msg -> conErrLn con ("buildr replay: trace incomplete (" <> msg <> ")")
-    StreamComplete       -> pure ()
-  if null events && not (null rawLines)
-    then do
-      conOutLn con "Warning: no valid Event Protocol v1 events decoded from log."
-      exitFailure
-    else do
-      let partialConfig = BuildConfig
-            { cfgViewMode     = Just viewMode
-            , cfgErrorStyle   = Nothing
-            , cfgKeepGoing    = Nothing
-            , cfgExplainHoles = Nothing
-            , cfgThemeName    = cliTheme
-            }
-      resConfig <- resolveEffectiveConfig partialConfig
-      theme <- case resConfig of
-        Right resolved -> case resThemeName resolved of
-          Just t  -> pure (fromMaybe rasikaTheme (getThemeByName (T.pack t)))
-          Nothing -> pure rasikaTheme
-        Left err -> do
-          conErrLn con (describeConfigError err)
-          exitWith (ExitFailure 2)
-
-      dims <- getTerminalDimensions
-      caps <- detectTerminalCaps
-      outTty <- hIsTerminalDevice stdout
-      inTty <- hIsTerminalDevice stdin
-      if finalOnly || not outTty || not inTty
+      content <- if filePath == "-" then BS.getContents else BS.readFile filePath
+      let rawLines = BSC8.lines content
+          vr = validateEventLines rawLines
+          events = svrAcceptedEvents vr
+      -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies (audit F-18)
+      mapM_ (\a -> conErrLn con ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
+      when (length (svrAnomalies vr) > 10) $
+        conErrLn con ("buildr replay: ... and " <> T.pack (show (length (svrAnomalies vr) - 10)) <> " more protocol anomaly(ies)")
+      case svrFinality vr of
+        StreamIncomplete msg -> conErrLn con ("buildr replay: trace incomplete (" <> msg <> ")")
+        StreamComplete -> pure ()
+      if null events && not (null rawLines)
         then do
-          let finalModel = foldEvents initialModel events
-              effMode = effectiveViewMode viewMode dims
-          if effMode == ViewDashboard
+          conOutLn con "Warning: no valid Event Protocol v1 events decoded from log."
+          exitFailure
+        else do
+          let partialConfig =
+                BuildConfig
+                  { cfgViewMode = Just viewMode
+                  , cfgErrorStyle = Nothing
+                  , cfgKeepGoing = Nothing
+                  , cfgExplainHoles = Nothing
+                  , cfgThemeName = cliTheme
+                  }
+          resConfig <- resolveEffectiveConfig partialConfig
+          theme <- case resConfig of
+            Right resolved -> case resThemeName resolved of
+              Just t -> pure (fromMaybe rasikaTheme (getThemeByName (T.pack t)))
+              Nothing -> pure rasikaTheme
+            Left err -> do
+              conErrLn con (describeConfigError err)
+              exitWith (ExitFailure 2)
+
+          dims <- getTerminalDimensions
+          caps <- detectTerminalCaps
+          outTty <- hIsTerminalDevice stdout
+          inTty <- hIsTerminalDevice stdin
+          if finalOnly || not outTty || not inTty
             then do
-              let opts = dashboardOptionsFromEvents events
-                  finality = case svrFinality vr of
-                    StreamIncomplete _ -> FinalInterrupted
-                    StreamComplete     -> bmFinality finalModel
-              conOut con (renderDashboard caps theme dims opts finality finalModel)
-            else do
-              let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
-              conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
-          mapM_ (\p -> do
-            createDirectoryIfMissing True (takeDirectory p)
-            BSL.writeFile p (renderSarif (T.pack buildrVersionString) finalModel)
-            ) sarifOut
-          mapM_ (\p -> do
-            createDirectoryIfMissing True (takeDirectory p)
-            BSL.writeFile p (renderChromeTrace events)
-            ) chromeOut
-        else runTimedReplay caps theme viewMode speed startPaused events
-      exitSuccess
+              let finalModel = foldEvents initialModel events
+                  effMode = effectiveViewMode viewMode dims
+              if effMode == ViewDashboard
+                then do
+                  let opts = dashboardOptionsFromEvents events
+                      finality = case svrFinality vr of
+                        StreamIncomplete _ -> FinalInterrupted
+                        StreamComplete -> bmFinality finalModel
+                  conOut con (renderDashboard caps theme dims opts finality finalModel)
+                else do
+                  let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
+                  conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
+              mapM_
+                ( \p -> do
+                    createDirectoryIfMissing True (takeDirectory p)
+                    BSL.writeFile p (renderSarif (T.pack buildrVersionString) finalModel)
+                )
+                sarifOut
+              mapM_
+                ( \p -> do
+                    createDirectoryIfMissing True (takeDirectory p)
+                    BSL.writeFile p (renderChromeTrace events)
+                )
+                chromeOut
+            else runTimedReplay caps theme viewMode speed startPaused events
+          exitSuccess
 
 -- | Why mode showing rebuild reasons and interface diffs (§14, §18).
 runWhy :: String -> Maybe String -> IO ()
@@ -541,9 +591,9 @@ runWhyWith con modName maybeUnit = do
   conOutLn con "================================================================================"
   curEnv <- getEnvironment
   let whyEnv = ("BUILDR_WHY", "1") : curEnv
-      unitArgs = maybe [] (\u -> [u]) maybeUnit
+      unitArgs = maybe [] (: []) maybeUnit
       cabalArgs = ["build", "--ghc-options=-ddump-hi-diffs"] <> unitArgs
-      cabalProc = (proc "cabal" cabalArgs) { env = Just whyEnv }
+      cabalProc = (proc "cabal" cabalArgs){env = Just whyEnv}
   (exitCode, stdoutStr, stderrStr) <- readCreateProcessWithExitCode cabalProc ""
   let fullOutput = T.pack (stdoutStr <> "\n" <> stderrStr)
       diffs = parseHiDiffs fullOutput
@@ -559,7 +609,7 @@ runStats = runStatsWith ioConsole
 runStatsWith :: Console -> Maybe FilePath -> IO ()
 runStatsWith con maybeDir = do
   histPath <- case maybeDir of
-    Just d  -> pure (d </> "history.json")
+    Just d -> pure (d </> "history.json")
     Nothing -> defaultHistoryPath
   cache <- loadHistoryCache histPath
   let entries = Map.toList (hcEntries cache)
@@ -573,15 +623,22 @@ runStatsWith con maybeDir = do
   let slowest = take 5 (getSlowestModules cache)
   if null slowest
     then conOutLn con "  No module timings recorded yet."
-    else mapM_ (\(k, dur) -> do
-      let trend = case Map.lookup k (hcEntries cache) of
-            Just entry | not (null (mthDurationsMs entry)) ->
-              let samples = reverse (mthDurationsMs entry)
-              in "  " <> renderSparkline (tcGlyphSet caps) samples
-                   <> " (" <> T.pack (show (length samples)) <> (if length samples == 1 then " run)" else " runs)")
-            _ -> ""
-      conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show dur) <> " ms" <> trend)
-      ) slowest
+    else
+      mapM_
+        ( \(k, dur) -> do
+            let trend = case Map.lookup k (hcEntries cache) of
+                  Just entry
+                    | not (null (mthDurationsMs entry)) ->
+                        let samples = reverse (mthDurationsMs entry)
+                         in "  "
+                              <> renderSparkline (tcGlyphSet caps) samples
+                              <> " ("
+                              <> T.pack (show (length samples))
+                              <> (if length samples == 1 then " run)" else " runs)")
+                  _ -> ""
+            conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show dur) <> " ms" <> trend)
+        )
+        slowest
   conOutLn con "\n--- Top Heaviest Modules (by peak allocation) ---"
   let heaviest = take 5 (getHeaviestModules cache)
   if null heaviest
@@ -598,9 +655,10 @@ runStatsWith con maybeDir = do
           mapeVal = roundTo1dp mape
       conOutLn con ("  Median Absolute Error (MAE):       " <> T.pack (show maeVal) <> " ms")
       conOutLn con ("  Median Absolute Pct Error (MAPE):   " <> T.pack (show mapeVal) <> "%")
-      let b6Status = if mapeVal < 20.0
-                       then "PASS (< 20.0% error target)"
-                       else "FAIL (>= 20.0% error target)"
+      let b6Status =
+            if mapeVal < 20.0
+              then "PASS (< 20.0% error target)"
+              else "FAIL (>= 20.0% error target)"
       conOutLn con ("  Benchmark Criterion B6 Status:      " <> b6Status)
     _ -> conOutLn con "  Estimate Accuracy (MAE / MAPE):    Insufficient historical samples (requires >= 2 runs per module)"
   conOutLn con ("  Historical Overruns (> 1.5x usual): " <> T.pack (show overruns) <> " occurrences recorded")
@@ -616,10 +674,10 @@ runThemeWith con = \case
   [] -> do
     conOutLn con "Available themes: "
     mapM_ (conOutLn con . ("  * " <>) . themeName) builtinThemes
-  ("list":_) -> do
+  ("list" : _) -> do
     conOutLn con "Available themes: "
     mapM_ (conOutLn con . ("  * " <>) . themeName) builtinThemes
-  ("preview":name:_) -> do
+  ("preview" : name : _) -> do
     isFile <- doesFileExist name
     if isFile
       then do
@@ -628,15 +686,15 @@ runThemeWith con = \case
           Left err -> do
             conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
             exitFailure
-          Right t  -> conOut con (previewTheme t)
+          Right t -> conOut con (previewTheme t)
       else case getThemeByName (T.pack name) of
-        Just t  -> conOut con (previewTheme t)
+        Just t -> conOut con (previewTheme t)
         Nothing -> do
           conErrLn con ("Unknown theme or file not found: " <> T.pack name)
           exitFailure
-  ("preview":[]) ->
+  ["preview"] ->
     conOut con (previewTheme rasikaTheme)
-  ("check":name:_) -> do
+  ("check" : name : _) -> do
     isFile <- doesFileExist name
     if isFile
       then do
@@ -648,47 +706,52 @@ runThemeWith con = \case
           Right t -> do
             conOutLn con ("Checking contrast ratios for theme file '" <> T.pack name <> "' against WCAG 2.1 (minimum 4.5:1):")
             let results = checkThemeContrast t
-            mapM_ (\(role, ratio, pass) ->
-              let status = if pass then "PASS" else "FAIL"
-                  ratioVal = roundTo1dp ratio
-                  ratioStr = T.pack (show ratioVal) <> ":1"
-              in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
-              ) results
+            mapM_
+              ( \(role, ratio, pass) ->
+                  let status = if pass then "PASS" else "FAIL"
+                      ratioVal = roundTo1dp ratio
+                      ratioStr = T.pack (show ratioVal) <> ":1"
+                   in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
+              )
+              results
       else case getThemeByName (T.pack name) of
         Just t -> do
           conOutLn con ("Checking contrast ratios for theme '" <> T.pack name <> "' against WCAG 2.1 (minimum 4.5:1):")
           let results = checkThemeContrast t
-          mapM_ (\(role, ratio, pass) ->
-            let status = if pass then "PASS" else "FAIL"
-                ratioVal = roundTo1dp ratio
-                ratioStr = T.pack (show ratioVal) <> ":1"
-            in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
-            ) results
+          mapM_
+            ( \(role, ratio, pass) ->
+                let status = if pass then "PASS" else "FAIL"
+                    ratioVal = roundTo1dp ratio
+                    ratioStr = T.pack (show ratioVal) <> ":1"
+                 in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
+            )
+            results
         Nothing -> do
           conErrLn con ("Unknown theme or file not found: " <> T.pack name)
           exitFailure
-  ("check":[]) ->
+  ["check"] ->
     runThemeWith con ["check", "rasika"]
-  ("use":name:_) ->
+  ("use" : name : _) ->
     case getThemeByName (T.pack name) of
       Just _ -> do
         let projectConfPath = "buildr.toml"
         exists <- doesFileExist projectConfPath
-        updated <- if exists
-          then do
-            eContent <- readUtf8Strict projectConfPath
-            case eContent of
-              Left err -> do
-                conErrLn con ("Refusing to rewrite non-UTF-8 " <> T.pack projectConfPath <> ": " <> err)
-                exitFailure
-              Right content -> pure (updateThemeInToml (T.pack name) content)
-          else pure ("# buildr project configuration\ntheme = \"" <> T.pack name <> "\"\n")
+        updated <-
+          if exists
+            then do
+              eContent <- readUtf8Strict projectConfPath
+              case eContent of
+                Left err -> do
+                  conErrLn con ("Refusing to rewrite non-UTF-8 " <> T.pack projectConfPath <> ": " <> err)
+                  exitFailure
+                Right content -> pure (updateThemeInToml (T.pack name) content)
+            else pure ("# buildr project configuration\ntheme = \"" <> T.pack name <> "\"\n")
         writeFileAtomic projectConfPath (BSL.fromStrict (TE.encodeUtf8 updated))
         conOutLn con ("Active theme set to: " <> T.pack name <> " (persisted to " <> T.pack projectConfPath <> ")")
       Nothing -> do
         let accepted = T.intercalate ", " (map themeName builtinThemes)
         conErrLn con ("Unknown theme: " <> T.pack name <> ". Available themes: " <> accepted)
         exitFailure
-  (other:_) -> do
+  (other : _) -> do
     conErrLn con ("Unknown theme command: " <> T.pack other <> ". Use 'list', 'preview', 'check', or 'use'.")
     exitFailure

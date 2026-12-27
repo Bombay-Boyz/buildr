@@ -44,7 +44,7 @@ forwardSignalToProcessGroup sig ph = do
   mPid <- getPid ph
   case mPid of
     Just pid -> ignoreIO (signalProcessGroup sig pid)
-    Nothing  -> pure ()
+    Nothing -> pure ()
 
 -- | Forwards both SIGINT and SIGTERM to the process group.
 forwardAbortSignals :: ProcessHandle -> IO ()
@@ -76,8 +76,7 @@ withProcessGroupSignals ph onAbort action = do
       restoreSig sig old = installHandler sig old Nothing
 
   bracket (installSig sigINT) (restoreSig sigINT) $ \_ ->
-    bracket (installSig sigTERM) (restoreSig sigTERM) $ \_ ->
-      action
+    bracket (installSig sigTERM) (restoreSig sigTERM) (const action)
 
 -- | Installs a SIGWINCH listener for terminal window resizes.
 withWindowResizeHandler :: IO () -> IO a -> IO a

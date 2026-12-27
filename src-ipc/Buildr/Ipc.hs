@@ -1,4 +1,5 @@
 {-# LANGUAGE DeriveGeneric #-}
+
 -- |
 -- Module      : Buildr.Ipc
 -- Description : IPC transport (Unix domain sockets / Windows Named Pipes) between buildr-ghc wrappers and buildr.
@@ -33,20 +34,24 @@ module Buildr.Ipc
   , stopIpcServerWithTimeout
   , ipcServerStats
   , IpcStats (..)
+
     -- * Bounded framing (pure)
   , IpcReader (..)
   , emptyIpcReader
   , feedIpcBuffer
   , maxIpcFrameBytes
+
     -- * Private runtime location
   , createPrivateSessionDir
   , sessionEndpoint
+
     -- * Client Transport
   , sendIpcEvent
   , IpcClient
   , openIpcClient
   , sendIpcClient
   , closeIpcClient
+
     -- * Transport Abstraction & Windows Named Pipes (§7, §23)
   , IpcTransportKind (..)
   , resolveIpcPath
@@ -65,24 +70,37 @@ import Buildr.Platform.Ipc
   , sessionEndpoint
   )
 import Control.Concurrent.Async
-  ( Async, AsyncCancelled (..), async, asyncWithUnmask, cancel, poll, waitCatch )
+  ( Async
+  , AsyncCancelled (..)
+  , async
+  , asyncWithUnmask
+  , cancel
+  , poll
+  , waitCatch
+  )
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
 import Control.Exception
-  ( bracket, catch, finally, fromException, mask_, onException )
+  ( bracket
+  , catch
+  , finally
+  , fromException
+  , mask_
+  , onException
+  )
 import Control.Monad (filterM, forM_, void, when)
+import Data.Aeson qualified as Aeson
+import Data.ByteString qualified as BS
+import Data.ByteString.Char8 qualified as BSC8
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef)
 import Data.Int (Int64)
-import Data.Map.Strict (Map)
-import qualified Data.Map.Strict as Map
-import Data.Maybe (isNothing)
-import Data.Word (Word64)
-import System.Timeout (timeout)
-import qualified Data.Aeson as Aeson
-import qualified Data.ByteString as BS
-import qualified Data.ByteString.Char8 as BSC8
 import Data.List (isPrefixOf)
-import qualified Data.Text as T
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (isNothing)
+import Data.Text qualified as T
+import Data.Word (Word64)
 import GHC.Generics (Generic)
+import System.Timeout (timeout)
 
 -- | Transport mechanism used for IPC communication.
 data IpcTransportKind
@@ -97,7 +115,7 @@ instance Aeson.FromJSON IpcTransportKind
 detectIpcTransport :: FilePath -> IpcTransportKind
 detectIpcTransport p
   | "\\\\.\\pipe\\" `isPrefixOf` p = TransportWindowsNamedPipe
-  | otherwise                      = TransportUnixSocket
+  | otherwise = TransportUnixSocket
 
 -- | Structured exit classification for an IPC client worker thread (audit F-04).
 data WorkerExit
@@ -109,10 +127,11 @@ data WorkerExit
 
 -- | Summary returned when stopping the IPC server (audit F-03 / F-04).
 data IpcStopReport = IpcStopReport
-  { isrStats          :: !IpcStats
+  { isrStats :: !IpcStats
   , isrWorkerFailures :: ![WorkerExit]
-  , isrForcedCancels  :: !Int
-  } deriving stock (Eq, Show)
+  , isrForcedCancels :: !Int
+  }
+  deriving stock (Eq, Show)
 
 -- | Default bounded drain timeout (2 seconds) waiting for active wrapper
 -- connections to reach EOF and finish callbacks on shutdown (audit F-03).
@@ -121,24 +140,33 @@ defaultIpcDrainTimeoutUs = 2_000_000
 
 -- | Opaque handle managing the lifecycle of an active IPC server listener.
 data IpcServerHandle = IpcServerHandle
-  { ishWake       :: !(IO ())          -- ^ wakes the accept loop before cancel (Windows Named Pipes)
-  , ishClose      :: !(IO ())          -- ^ closes the listener (transport-specific)
-  , ishDrainOne   :: !(Int -> IO (Maybe PlatformConn)) -- ^ accepts a queued connection if ready within timeout (us)
-  , ishSpawn      :: !(PlatformConn -> IO ())  -- ^ registers and starts a worker for an accepted connection
-  , ishAccept     :: !(Async ())
-  , ishWorkers    :: !(MVar (Map Word64 (Async WorkerExit)))
-  , ishFailures   :: !(IORef [WorkerExit])
-  , ishStats      :: !(IORef IpcStats)
+  { ishWake :: !(IO ())
+  -- ^ wakes the accept loop before cancel (Windows Named Pipes)
+  , ishClose :: !(IO ())
+  -- ^ closes the listener (transport-specific)
+  , ishDrainOne :: !(Int -> IO (Maybe PlatformConn))
+  -- ^ accepts a queued connection if ready within timeout (us)
+  , ishSpawn :: !(PlatformConn -> IO ())
+  -- ^ registers and starts a worker for an accepted connection
+  , ishAccept :: !(Async ())
+  , ishWorkers :: !(MVar (Map Word64 (Async WorkerExit)))
+  , ishFailures :: !(IORef [WorkerExit])
+  , ishStats :: !(IORef IpcStats)
   , ishStopReport :: !(MVar (Maybe IpcStopReport))
   }
 
 -- | Observable counters for frames that did not become events.
 data IpcStats = IpcStats
-  { isAccepted  :: !Int   -- ^ frames decoded and delivered
-  , isMalformed :: !Int   -- ^ frames that were not a valid event (incl. wrong protocol version)
-  , isOversized :: !Int   -- ^ frames longer than 'maxIpcFrameBytes', discarded
-  , isOutOfOrder :: !Int  -- ^ frames whose seq did not increase on their connection (replay / reorder)
-  } deriving stock (Eq, Show)
+  { isAccepted :: !Int
+  -- ^ frames decoded and delivered
+  , isMalformed :: !Int
+  -- ^ frames that were not a valid event (incl. wrong protocol version)
+  , isOversized :: !Int
+  -- ^ frames longer than 'maxIpcFrameBytes', discarded
+  , isOutOfOrder :: !Int
+  -- ^ frames whose seq did not increase on their connection (replay / reorder)
+  }
+  deriving stock (Eq, Show)
 
 -- | Snapshot of the server's frame counters.
 ipcServerStats :: IpcServerHandle -> IO IpcStats
@@ -151,13 +179,17 @@ maxIpcFrameBytes = 1024 * 1024
 
 -- | Incremental, bounded frame reader state.
 data IpcReader = IpcReader
-  { irPending    :: !BS.ByteString  -- ^ bytes of the current incomplete frame (always <= maxIpcFrameBytes)
-  , irDiscarding :: !Bool           -- ^ inside an oversized frame; drop bytes until the next newline
-  , irMalformed  :: !Int
-  , irOversized  :: !Int
-  , irLastSeq    :: !(Maybe Int64)  -- ^ last accepted seq on this connection
+  { irPending :: !BS.ByteString
+  -- ^ bytes of the current incomplete frame (always <= maxIpcFrameBytes)
+  , irDiscarding :: !Bool
+  -- ^ inside an oversized frame; drop bytes until the next newline
+  , irMalformed :: !Int
+  , irOversized :: !Int
+  , irLastSeq :: !(Maybe Int64)
+  -- ^ last accepted seq on this connection
   , irOutOfOrder :: !Int
-  } deriving stock (Eq, Show)
+  }
+  deriving stock (Eq, Show)
 
 -- | Ordering policy (audit R-11): sequence numbers are scoped to one
 -- connection. Each wrapper process holds one connection ('openIpcClient') and
@@ -172,31 +204,32 @@ emptyIpcReader = IpcReader BS.empty False 0 0 Nothing 0
 -- the next state. Memory held between chunks is bounded by 'maxIpcFrameBytes'.
 feedIpcBuffer :: IpcReader -> BS.ByteString -> ([Event], IpcReader)
 feedIpcBuffer st0 chunk = go st0 chunk []
-  where
-    go st bytes acc =
-      case BSC8.elemIndex '\n' bytes of
-        Nothing
-          | irDiscarding st -> (reverse acc, st)
-          | BS.length (irPending st) + BS.length bytes > maxIpcFrameBytes ->
-              (reverse acc, st { irPending = BS.empty, irDiscarding = True, irOversized = irOversized st + 1 })
-          | otherwise -> (reverse acc, st { irPending = irPending st <> bytes })
-        Just i ->
-          let (lineTail, rest) = (BS.take i bytes, BS.drop (i + 1) bytes)
-          in if irDiscarding st
-               then go st { irDiscarding = False } rest acc
-               else
-                 let line = irPending st <> lineTail
-                     st' = st { irPending = BS.empty }
+ where
+  go st bytes acc =
+    case BSC8.elemIndex '\n' bytes of
+      Nothing
+        | irDiscarding st -> (reverse acc, st)
+        | BS.length (irPending st) + BS.length bytes > maxIpcFrameBytes ->
+            (reverse acc, st{irPending = BS.empty, irDiscarding = True, irOversized = irOversized st + 1})
+        | otherwise -> (reverse acc, st{irPending = irPending st <> bytes})
+      Just i ->
+        let (lineTail, rest) = (BS.take i bytes, BS.drop (i + 1) bytes)
+         in if irDiscarding st
+              then go st{irDiscarding = False} rest acc
+              else
+                let line = irPending st <> lineTail
+                    st' = st{irPending = BS.empty}
                  in if BS.null line
                       then go st' rest acc
-                      else if BS.length line > maxIpcFrameBytes
-                        then go st' { irOversized = irOversized st' + 1 } rest acc
-                        else case decodeEventLine line of
-                          Just ev
-                            | eventVersion ev /= currentProtocolVersion -> go st' { irMalformed = irMalformed st' + 1 } rest acc
-                            | maybe False (eventSeq ev <=) (irLastSeq st') -> go st' { irOutOfOrder = irOutOfOrder st' + 1 } rest acc
-                            | otherwise -> go st' { irLastSeq = Just (eventSeq ev) } rest (ev : acc)
-                          _ -> go st' { irMalformed = irMalformed st' + 1 } rest acc
+                      else
+                        if BS.length line > maxIpcFrameBytes
+                          then go st'{irOversized = irOversized st' + 1} rest acc
+                          else case decodeEventLine line of
+                            Just ev
+                              | eventVersion ev /= currentProtocolVersion -> go st'{irMalformed = irMalformed st' + 1} rest acc
+                              | maybe False (eventSeq ev <=) (irLastSeq st') -> go st'{irOutOfOrder = irOutOfOrder st' + 1} rest acc
+                              | otherwise -> go st'{irLastSeq = Just (eventSeq ev)} rest (ev : acc)
+                            _ -> go st'{irMalformed = irMalformed st' + 1} rest acc
 
 -- | Starts the IPC server for this session's endpoint, dispatching decoded
 -- events to a callback.
@@ -224,14 +257,14 @@ startIpcServer path onEvent = do
 -- buffer filled and GHC stalled writing output. Workers are registered in
 -- @workers@ and record synchronous failures into @failures@ so shutdown can
 -- drain active connections cleanly and observe all exceptions (audit F-03/F-04).
-spawnWorker
-  :: MVar (Map Word64 (Async WorkerExit))
-  -> IORef Word64
-  -> IORef [WorkerExit]
-  -> IORef IpcStats
-  -> (Event -> IO ())
-  -> PlatformConn
-  -> IO ()
+spawnWorker ::
+  MVar (Map Word64 (Async WorkerExit)) ->
+  IORef Word64 ->
+  IORef [WorkerExit] ->
+  IORef IpcStats ->
+  (Event -> IO ()) ->
+  PlatformConn ->
+  IO ()
 spawnWorker workers nextId failures stats onEvent c = do
   wid <- atomicModifyIORef' nextId (\i -> (i + 1, i))
   -- Hold @workers@ across fork and insert so a fast worker's @cleanupWorker@
@@ -240,35 +273,39 @@ spawnWorker workers nextId failures stats onEvent c = do
   -- it the map builds a chain of unevaluated thunks retaining every finished
   -- 'Async' / 'ThreadId' / TSO stack (3.2 GB over 100k connections in B2).
   modifyMVar_ workers $ \m -> do
-    w <- asyncWithUnmask (\unmask ->
-           unmask (runWorker c) `finally` cleanupWorker wid c)
-         `onException` ignoreSync (pcClose c)
+    w <-
+      asyncWithUnmask
+        ( \unmask ->
+            unmask (runWorker c) `finally` cleanupWorker wid c
+        )
+        `onException` ignoreSync (pcClose c)
     pure $! Map.insert wid w m
-  where
-    runWorker conn =
-      (do
+ where
+  runWorker conn =
+    ( do
         outcome <- readClientStream conn stats emptyIpcReader onEvent
         case outcome of
           WorkerNormalEof -> pure ()
           WorkerCancelled -> pure ()
-          _               -> atomicModifyIORef' failures (\fs -> (outcome : fs, ()))
+          _ -> atomicModifyIORef' failures (\fs -> (outcome : fs, ()))
         pure outcome
-      ) `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
-    cleanupWorker wid conn = do
-      ignoreSync (pcClose conn)
-      modifyMVar_ workers (\m -> pure $! Map.delete wid m)
+    )
+      `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
+  cleanupWorker wid conn = do
+    ignoreSync (pcClose conn)
+    modifyMVar_ workers (\m -> pure $! Map.delete wid m)
 
 acceptLoop :: IO () -> IO (Maybe PlatformConn) -> (PlatformConn -> IO ()) -> IO ()
 acceptLoop waitReady acceptOne spawn = loop
-  where
-    loop = do
-      waitReady
-      keepGoing <- mask_ $ do
-        mConn <- acceptOne
-        case mConn of
-          Nothing -> pure False
-          Just c  -> spawn c >> pure True
-      when keepGoing loop
+ where
+  loop = do
+    waitReady
+    keepGoing <- mask_ $ do
+      mConn <- acceptOne
+      case mConn of
+        Nothing -> pure False
+        Just c -> spawn c >> pure True
+    when keepGoing loop
 
 -- | Reads bounded newline-delimited frames from one client connection,
 -- distinguishing normal EOF, transport read failures, and callback failures.
@@ -281,13 +318,16 @@ readClientStream c stats st onEvent = do
       -- EOF terminates a final unterminated frame, as if a newline had arrived.
       let (evs, st') = feedIpcBuffer st (if BS.null chunk then "\n" else chunk)
       atomicModifyIORef' stats $ \s ->
-        ( s { isMalformed  = isMalformed s + irMalformed st' - irMalformed st
-            , isOversized  = isOversized s + irOversized st' - irOversized st
-            , isOutOfOrder = isOutOfOrder s + irOutOfOrder st' - irOutOfOrder st }
-        , () )
+        ( s
+            { isMalformed = isMalformed s + irMalformed st' - irMalformed st
+            , isOversized = isOversized s + irOversized st' - irOversized st
+            , isOutOfOrder = isOutOfOrder s + irOutOfOrder st' - irOutOfOrder st
+            }
+        , ()
+        )
       eCb <- trySync $ forM_ evs $ \ev -> do
         onEvent ev
-        atomicModifyIORef' stats (\s -> (s { isAccepted = isAccepted s + 1 }, ()))
+        atomicModifyIORef' stats (\s -> (s{isAccepted = isAccepted s + 1}, ()))
       case eCb of
         Left ex -> pure (WorkerCallbackFailed (renderException ex))
         Right () ->
@@ -313,7 +353,7 @@ stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case
           mConn <- ishDrainOne h drainStepBudget
           case mConn of
             Nothing -> pure ()
-            Just c  -> mask_ (ishSpawn h c) >> drainBacklog
+            Just c -> mask_ (ishSpawn h c) >> drainBacklog
     drainBacklog
     ignoreSync (ishClose h)
     ws <- Map.elems <$> readMVar (ishWorkers h)
@@ -329,12 +369,12 @@ stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case
     recordedFails <- reverse <$> readIORef (ishFailures h)
     let report = IpcStopReport st (recordedFails <> extraFailures) forced
     pure (Just report, report)
-  where
-    collectUnexpected [] = []
-    collectUnexpected (Right _ : rest) = collectUnexpected rest
-    collectUnexpected (Left ex : rest) = case fromException ex of
-      Just (_ :: AsyncCancelled) -> collectUnexpected rest
-      Nothing -> WorkerTransportFailed (renderException ex) : collectUnexpected rest
+ where
+  collectUnexpected [] = []
+  collectUnexpected (Right _ : rest) = collectUnexpected rest
+  collectUnexpected (Left ex : rest) = case fromException ex of
+    Just (_ :: AsyncCancelled) -> collectUnexpected rest
+    Nothing -> WorkerTransportFailed (renderException ex) : collectUnexpected rest
 
 -- | Stops the IPC server using 'defaultIpcDrainTimeoutUs' and returns the
 -- structured shutdown report.
@@ -358,10 +398,10 @@ sendIpcEvent path ev = do
 
 -- | A long-lived client connection that numbers its own events.
 data IpcClient = IpcClient
-  { icSend  :: !(BS.ByteString -> IO ())
+  { icSend :: !(BS.ByteString -> IO ())
   , icClose :: !(IO ())
-  , icSeq   :: !(IORef Int64)
-  , icPath  :: !FilePath
+  , icSeq :: !(IORef Int64)
+  , icPath :: !FilePath
   }
 
 -- | Opens one connection for the lifetime of a wrapper process.
@@ -379,7 +419,7 @@ openIpcClient path = do
 sendIpcClient :: IpcClient -> Event -> IO (Either IpcError ())
 sendIpcClient c ev = do
   n <- atomicModifyIORef' (icSeq c) (\k -> (k + 1, k + 1))
-  res <- trySync (icSend c (encodeEventLine ev { eventSeq = n }))
+  res <- trySync (icSend c (encodeEventLine ev{eventSeq = n}))
   case res of
     Left ex -> pure (Left (IpcClientConnectionFailed (icPath c) (renderException ex)))
     Right () -> pure (Right ())

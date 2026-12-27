@@ -12,6 +12,7 @@
 module Buildr.View
   ( -- * View Modes
     ViewMode (..)
+
     -- * View Dispatcher
   , renderView
   , renderViewThemed
@@ -20,6 +21,7 @@ module Buildr.View
   , renderViewWithDims
   , renderViewWithDimsThemed
   , renderViewWithDimsAndCaps
+
     -- * Specific Renderers
   , renderGraphView
   , renderGraphViewThemed
@@ -54,6 +56,7 @@ module Buildr.View
   , renderPlainViewCi
   , renderLinearView
   , renderTimeline
+
     -- * Summary Block (§16)
   , renderSummaryBlock
   , renderSummaryBlockThemed
@@ -67,6 +70,7 @@ module Buildr.View
   , formatBytes
   , isNoOpBuild
   , renderNoOpLine
+
     -- * Themed Styling Helpers
   , paintRole
   , paintRoleWithCaps
@@ -78,25 +82,25 @@ module Buildr.View
   ) where
 
 import Buildr.Caps
-  ( TerminalCaps(tcGlyphSet)
-  , TerminalDimensions(tdCols)
+  ( TerminalCaps (tcGlyphSet)
+  , TerminalDimensions (tdCols)
   , defaultCaps
   , defaultDimensions
   , effectiveViewMode
   )
-import Buildr.Dashboard ( defaultDashboardOptions, renderDashboard )
-import Buildr.Grammar ( ViewMode(..), asciiFor )
-import Buildr.Model ( BuildModel, bmFinality )
-import Buildr.Theme ( Theme, rasikaTheme )
+import Buildr.Dashboard (defaultDashboardOptions, renderDashboard)
+import Buildr.Grammar (ViewMode (..), asciiFor)
+import Buildr.Model (BuildModel, bmFinality)
+import Buildr.Theme (Theme, rasikaTheme)
 import Buildr.View.Common
 import Buildr.View.Graph
 import Buildr.View.Mosaic
 import Buildr.View.Plain
 import Buildr.View.Summary
-import Buildr.View.Timeline ( renderTimeline )
+import Buildr.View.Timeline (renderTimeline)
 import Buildr.View.Zen
-import Buildr.Width ( truncateToCols )
-import Data.Text ( Text )
+import Buildr.Width (truncateToCols)
+import Data.Text (Text)
 
 -- | Top-level view rendering function dispatching purely by mode using default Rasika theme.
 renderView :: ViewMode -> BuildModel -> Text
@@ -127,12 +131,12 @@ renderViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> View
 renderViewWithDimsAndCaps caps theme dims mode mSel model =
   let gs = tcGlyphSet caps
       cut t = if tdCols dims > 0 then asciiFor gs (truncateToCols (tdCols dims) (asciiFor gs t)) else asciiFor gs t
-  in case effectiveViewMode mode dims of
-       -- Apply asciiFor both before truncateToCols (so expanded ASCII widths are respected)
-       -- and after (so truncateToCols's ellipsis '…' stays pure ASCII under GlyphAscii7; audit F-17)
-       ViewZen       -> cut (renderZenViewWithCaps caps theme model)
-       ViewGraph     -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
-       ViewDashboard -> asciiFor gs (renderDashboard caps theme dims defaultDashboardOptions (bmFinality model) model)
-       ViewMosaic    -> asciiFor gs (renderMosaicViewWithDimsAndCaps caps theme dims model)
-       ViewPlain     -> asciiFor gs (renderPlainViewWithSet gs model)
-       ViewLinear    -> asciiFor gs (renderLinearView model)
+   in case effectiveViewMode mode dims of
+        -- Apply asciiFor both before truncateToCols (so expanded ASCII widths are respected)
+        -- and after (so truncateToCols's ellipsis '…' stays pure ASCII under GlyphAscii7; audit F-17)
+        ViewZen -> cut (renderZenViewWithCaps caps theme model)
+        ViewGraph -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
+        ViewDashboard -> asciiFor gs (renderDashboard caps theme dims defaultDashboardOptions (bmFinality model) model)
+        ViewMosaic -> asciiFor gs (renderMosaicViewWithDimsAndCaps caps theme dims model)
+        ViewPlain -> asciiFor gs (renderPlainViewWithSet gs model)
+        ViewLinear -> asciiFor gs (renderLinearView model)

@@ -21,13 +21,13 @@
 module Main (main) where
 
 import Buildr.Event
-  ( ErrorStyle (..)
+  ( DumpJoin
+  , ErrorStyle (..)
   , EventPayload (..)
   , EventSource (..)
   , ModuleName (..)
   , UnitId (..)
   , ValueKind (..)
-  , DumpJoin
   , flushDumpJoin
   , mkEvent
   , stepDumpJoin
@@ -65,33 +65,34 @@ import Buildr.Theme (ColorDepth (DepthMonochrome))
 import Control.Concurrent.Async (async, wait)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless, void)
-import qualified Data.Map.Strict as Map
-import qualified Data.Set as Set
-import System.FilePath (dropExtension)
+import Control.Monad (forM_, unless, void, when)
 import Data.Int (Int64)
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
 import Data.Text (Text)
-import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
+import Data.Text qualified as T
+import Data.Text.IO qualified as TIO
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Environment (getArgs, getEnvironment, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
+import System.FilePath (dropExtension)
 import System.IO (Handle, hFlush, hIsEOF, stderr, stdout)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 
 -- | Query flags that must never receive extra compilation flags or interference.
 isQueryFlag :: String -> Bool
-isQueryFlag arg = arg `elem`
-  [ "--info"
-  , "--numeric-version"
-  , "--supported-languages"
-  , "--supported-extensions"
-  , "--print-libdir"
-  , "--print-project-version"
-  , "--print-global-package-db"
-  , "-V"
-  , "--version"
-  ]
+isQueryFlag arg =
+  arg
+    `elem` [ "--info"
+           , "--numeric-version"
+           , "--supported-languages"
+           , "--supported-extensions"
+           , "--print-libdir"
+           , "--print-project-version"
+           , "--print-global-package-db"
+           , "-V"
+           , "--version"
+           ]
 
 -- | Determines if an argument list represents a query call rather than a compile call.
 isQueryInvocation :: [String] -> Bool
@@ -129,7 +130,8 @@ main = do
               let extraFlags =
                     [ "-fdiagnostics-as-json"
                     , "-ddump-timings"
-                    ] <> [ "-ddump-hi-diffs" | whyMode == Just "1" ]
+                    ]
+                      <> ["-ddump-hi-diffs" | whyMode == Just "1"]
               env <- getEnvironment
               let glyphs = pureDetectGlyphSet env
                   sanPol = if pureDetectColorDepth env == DepthMonochrome then StripAll else SgrOnly
@@ -147,7 +149,7 @@ resolveRealGhc = do
   m <- lookupEnv "BUILDR_REAL_GHC"
   pure $ case m of
     Just p | not (null p) -> p
-    _                     -> "ghc"
+    _ -> "ghc"
 
 -- | Executes real GHC directly.
 runGhc :: [String] -> IO ()
@@ -159,11 +161,12 @@ runGhc args = do
 
 -- | Per-invocation module bookkeeping: started, and finished (reported).
 data Progress = Progress
-  { pgStarted  :: ![ModuleName]     -- ^ in start order
+  { pgStarted :: ![ModuleName]
+  -- ^ in start order
   , pgFinished :: !(Set.Set ModuleName)
-  , pgByStem   :: !(Map.Map FilePath ModuleName)
-    -- ^ object-path stem -> module. GHC names some phases (WriteIface) by
-    --   the interface /file/ (@…/A.hi@, @…/A.dyn_hi@) rather than the module.
+  , pgByStem :: !(Map.Map FilePath ModuleName)
+  -- ^ object-path stem -> module. GHC names some phases (WriteIface) by
+  --   the interface /file/ (@…/A.hi@, @…/A.dyn_hi@) rather than the module.
   }
 
 -- | Resolves the bracketed name of a timing line to a module.
@@ -177,11 +180,13 @@ resolveModule p name
 runGhcObserved :: IpcClient -> GlyphSet -> SanitizePolicy -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
 runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
   realGhc <- resolveRealGhc
-  handles <- createProcess (proc realGhc (userArgs <> extraFlags))
-    { std_in  = Inherit
-    , std_out = CreatePipe
-    , std_err = CreatePipe
-    }
+  handles <-
+    createProcess
+      (proc realGhc (userArgs <> extraFlags))
+        { std_in = Inherit
+        , std_out = CreatePipe
+        , std_err = CreatePipe
+        }
   case handles of
     (_, Just hOut, Just hErr, ph) -> do
       mapM_ tolerantInput [hOut, hErr]
@@ -205,78 +210,89 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
       TIO.hPutStrLn stderr "buildr-ghc: failed to open stdout/stderr pipes to ghc"
       hFlush stderr
       waitForProcess ph
-  where
-    emit :: ValueKind -> EventPayload -> IO ()
-    emit vk payload = do
-      nowNs <- getMonotonicTimeNSec
-      void (sendIpcClient client (mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc vk payload))
+ where
+  emit :: ValueKind -> EventPayload -> IO ()
+  emit vk payload = do
+    nowNs <- getMonotonicTimeNSec
+    void (sendIpcClient client (mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc vk payload))
 
-    -- Multi-line dump entries are joined first (only when the dump is ours).
-    readStdout :: Handle -> MVar Progress -> DumpJoin -> IO ()
-    readStdout h progress pending = do
-      eof <- hIsEOF h
-      if eof
-        then mapM_ (handleOut progress) (flushDumpJoin pending)
-        else do
-          raw <- TIO.hGetLine h
-          let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
-          mapM_ (handleOut progress) complete
-          readStdout h progress pending'
+  -- Multi-line dump entries are joined first (only when the dump is ours).
+  readStdout :: Handle -> MVar Progress -> DumpJoin -> IO ()
+  readStdout h progress pending = do
+    eof <- hIsEOF h
+    if eof
+      then mapM_ (handleOut progress) (flushDumpJoin pending)
+      else do
+        raw <- TIO.hGetLine h
+        let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
+        mapM_ (handleOut progress) complete
+        readStdout h progress pending'
 
-    handleOut :: MVar Progress -> Text -> IO ()
-    handleOut progress line =
-        let sanOut = unSafeText (sanitizeLine sanPol line)
-        in case classifyGhcLine GhcStreamStdout line of
+  handleOut :: MVar Progress -> Text -> IO ()
+  handleOut progress line =
+    let sanOut = unSafeText (sanitizeLine sanPol line)
+     in case classifyGhcLine GhcStreamStdout line of
           OutCompiling k n m src obj reason -> do
             TIO.putStrLn sanOut >> hFlush stdout
-            modifyMVar progress (\p -> pure (p { pgStarted = m : pgStarted p
-                                               , pgByStem = if null obj then pgByStem p
-                                                            else Map.insert (dropExtension obj) m (pgByStem p) }, ()))
+            modifyMVar
+              progress
+              ( \p ->
+                  pure
+                    ( p
+                        { pgStarted = m : pgStarted p
+                        , pgByStem =
+                            if null obj
+                              then pgByStem p
+                              else Map.insert (dropExtension obj) m (pgByStem p)
+                        }
+                    , ()
+                    )
+              )
             emit ValueObserved (PayloadModuleStarted unitId m k n src obj reason)
           OutTiming (Just name) phase ms alloc -> do
             unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
             p0 <- readMVar progress
             case resolveModule p0 name of
-              Nothing -> pure ()   -- names a file we never saw compiled: not attributable
+              Nothing -> pure () -- names a file we never saw compiled: not attributable
               Just m -> do
                 emit ValueReported (PayloadModulePhase unitId m phase ms alloc)
                 firstIface <- modifyMVar progress $ \p ->
                   if phase == "WriteIface" && not (Set.member m (pgFinished p))
-                    then pure (p { pgFinished = Set.insert m (pgFinished p) }, True)
+                    then pure (p{pgFinished = Set.insert m (pgFinished p)}, True)
                     else pure (p, False)
-                if firstIface then emit ValueReported (PayloadModuleFinished unitId m) else pure ()
-          OutTiming Nothing _ _ _ | ownDump -> pure ()   -- link/assembler timings: not attributable to a module
+                when firstIface (emit ValueReported (PayloadModuleFinished unitId m))
+          OutTiming Nothing _ _ _ | ownDump -> pure () -- link/assembler timings: not attributable to a module
           OutDumpNoise | ownDump -> pure ()
           OutUnrecognised kind raw -> do
             emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stdout" [raw] (unrecognisedClassTag kind))
             unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
-          _ -> TIO.putStrLn sanOut >> hFlush stdout   -- everything else, or a dump the user asked for
+          _ -> TIO.putStrLn sanOut >> hFlush stdout -- everything else, or a dump the user asked for
 
-    -- The timing dump is ours to hide only if the user did not ask for it
-    -- (their own -ddump-timings or -v2 and above).
-    ownDump = not (any (`elem` ["-ddump-timings", "-v2", "-v3", "-v4", "-v5"]) userArgs)
+  -- The timing dump is ours to hide only if the user did not ask for it
+  -- (their own -ddump-timings or -v2 and above).
+  ownDump = not (any (`elem` ["-ddump-timings", "-v2", "-v3", "-v4", "-v5"]) userArgs)
 
-    readStderr :: Handle -> DumpJoin -> IO ()
-    readStderr h pending = do
-      eof <- hIsEOF h
-      if eof
-        then mapM_ handleErr (flushDumpJoin pending)
-        else do
-          raw <- TIO.hGetLine h
-          let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
-          mapM_ handleErr complete
-          readStderr h pending'
+  readStderr :: Handle -> DumpJoin -> IO ()
+  readStderr h pending = do
+    eof <- hIsEOF h
+    if eof
+      then mapM_ handleErr (flushDumpJoin pending)
+      else do
+        raw <- TIO.hGetLine h
+        let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
+        mapM_ handleErr complete
+        readStderr h pending'
 
-    handleErr :: Text -> IO ()
-    handleErr line = do
-        case classifyGhcLine GhcStreamStderr line of
-          OutDiagnostic diag -> do
-            emit ValueReported (PayloadDiagnostic (Just unitId) diag)
-            TIO.hPutStr stderr (unSafeText (sanitize sanPol (asciiFor glyphs (formatDiagnosticWithStyle style diag))))
-          OutDumpNoise | ownDump -> pure ()
-          OutTiming {} | ownDump -> pure ()
-          OutUnrecognised kind raw -> do
-            emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stderr" [raw] (unrecognisedClassTag kind))
-            TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
-          _ -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
-        hFlush stderr
+  handleErr :: Text -> IO ()
+  handleErr line = do
+    case classifyGhcLine GhcStreamStderr line of
+      OutDiagnostic diag -> do
+        emit ValueReported (PayloadDiagnostic (Just unitId) diag)
+        TIO.hPutStr stderr (unSafeText (sanitize sanPol (asciiFor glyphs (formatDiagnosticWithStyle style diag))))
+      OutDumpNoise | ownDump -> pure ()
+      OutTiming{} | ownDump -> pure ()
+      OutUnrecognised kind raw -> do
+        emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stderr" [raw] (unrecognisedClassTag kind))
+        TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
+      _ -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
+    hFlush stderr

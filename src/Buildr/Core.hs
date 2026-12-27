@@ -16,6 +16,7 @@ module Buildr.Core
   , module Buildr.Render.Diagnostic
   , module Buildr.Theme
   , module Buildr.View
+
     -- * Versioning
   , buildrVersion
   ) where

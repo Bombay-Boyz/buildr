@@ -13,27 +13,27 @@ module Buildr.View.Plain
   ) where
 
 import Buildr.Event
-  ( DiagnosticPayload(..)
-  , DiagnosticSeverity(SeverityError)
-  , ModuleName(..)
-  , PackageName(..)
-  , SourceSpan(..)
-  , UnitId(..)
+  ( DiagnosticPayload (..)
+  , DiagnosticSeverity (SeverityError)
+  , ModuleName (..)
+  , PackageName (..)
+  , SourceSpan (..)
+  , UnitId (..)
   , spanKnown
   )
-import Buildr.Grammar ( GlyphSet(GlyphRichUnicode), stateGlyph, stateGlyphForSet, stateName )
+import Buildr.Grammar (GlyphSet (GlyphRichUnicode), stateGlyph, stateGlyphForSet, stateName)
 import Buildr.Model
-  ( BuildModel(bmDiagnostics, bmUnits)
-  , ModuleInfo(miName, miStatus)
-  , UnitInfo(uiId, uiModules, uiPackage)
+  ( BuildModel (bmDiagnostics, bmUnits)
+  , ModuleInfo (miName, miStatus)
+  , UnitInfo (uiId, uiModules, uiPackage)
   , countModulesByStatus
   )
-import Buildr.Render.Diagnostic ( formatDiagnostic )
-import Buildr.Terminal.Sanitize ( SanitizePolicy(StripAll), sanitize, unSafeText )
-import Buildr.View.Common ( statusToVisual )
-import qualified Data.Map.Strict as Map ( elems, findWithDefault )
-import Data.Text ( Text )
-import qualified Data.Text as T ( concat, intercalate, pack, replace, singleton, unlines )
+import Buildr.Render.Diagnostic (formatDiagnostic)
+import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
+import Buildr.View.Common (statusToVisual)
+import Data.Map.Strict qualified as Map (elems, findWithDefault)
+import Data.Text (Text)
+import Data.Text qualified as T (concat, intercalate, pack, replace, singleton, unlines)
 
 -- | Renders the Plain / CI view suitable for non-interactive log files (§12.4).
 renderPlainView :: BuildModel -> Text
@@ -47,15 +47,25 @@ renderPlainViewWithSet gs model =
       renderUnitPlain u =
         let san = unSafeText . sanitize StripAll
             mods = Map.elems (uiModules u)
-            modLines = map (\m -> "  " <> stateGlyphForSet gs (statusToVisual (miStatus m))
-                                    <> " " <> san (unModuleName (miName m)) <> " ("
-                                    <> stateName (statusToVisual (miStatus m)) <> ")") mods
-        in "Unit " <> san (unUnitId (uiId u)) <> ":\n" <> T.unlines modLines
+            modLines =
+              map
+                ( \m ->
+                    "  "
+                      <> stateGlyphForSet gs (statusToVisual (miStatus m))
+                      <> " "
+                      <> san (unModuleName (miName m))
+                      <> " ("
+                      <> stateName (statusToVisual (miStatus m))
+                      <> ")"
+                )
+                mods
+         in "Unit " <> san (unUnitId (uiId u)) <> ":\n" <> T.unlines modLines
       diags = bmDiagnostics model
-      diagSection = if null diags
-                      then ""
-                      else "\n--- Diagnostics ---\n" <> T.concat (map formatDiagnostic (reverse diags))
-  in T.concat (map renderUnitPlain units) <> diagSection
+      diagSection =
+        if null diags
+          then ""
+          else "\n--- Diagnostics ---\n" <> T.concat (map formatDiagnostic (reverse diags))
+   in T.concat (map renderUnitPlain units) <> diagSection
 
 -- | Renders the Plain view tailored for GitHub Actions with collapsible groups and annotations (§19).
 renderPlainViewCi :: BuildModel -> Text
@@ -64,12 +74,25 @@ renderPlainViewCi model =
       units = Map.elems (bmUnits model)
       renderUnitCi u =
         let mods = Map.elems (uiModules u)
-            modLines = map (\m -> "  " <> T.singleton (stateGlyph (statusToVisual (miStatus m)))
-                                    <> " " <> sanLine (unModuleName (miName m)) <> " ("
-                                    <> stateName (statusToVisual (miStatus m)) <> ")") mods
-        in "::group::Unit " <> sanLine (unPackageName (uiPackage u)) <> " (" <> sanLine (unUnitId (uiId u)) <> ")\n"
-             <> T.unlines modLines
-             <> "::endgroup::\n"
+            modLines =
+              map
+                ( \m ->
+                    "  "
+                      <> T.singleton (stateGlyph (statusToVisual (miStatus m)))
+                      <> " "
+                      <> sanLine (unModuleName (miName m))
+                      <> " ("
+                      <> stateName (statusToVisual (miStatus m))
+                      <> ")"
+                )
+                mods
+         in "::group::Unit "
+              <> sanLine (unPackageName (uiPackage u))
+              <> " ("
+              <> sanLine (unUnitId (uiId u))
+              <> ")\n"
+              <> T.unlines modLines
+              <> "::endgroup::\n"
       diags = bmDiagnostics model
       renderDiagCi d =
         let sp = diagSpan d
@@ -78,15 +101,17 @@ renderPlainViewCi model =
             col = spanStartCol sp
             cmd = if diagSeverity d == SeverityError then "::error " else "::warning "
             -- GitHub accepts an annotation without a location; never invent one
-            loc = if spanKnown sp
-                    then "file=" <> file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
-                    else "::"
+            loc =
+              if spanKnown sp
+                then "file=" <> file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
+                else "::"
             msg = sanLine (T.intercalate " " (diagMessage d))
-        in cmd <> loc <> msg <> "\n"
-      diagSection = if null diags
-                      then ""
-                      else T.concat (map renderDiagCi (reverse diags))
-  in T.concat (map renderUnitCi units) <> diagSection
+         in cmd <> loc <> msg <> "\n"
+      diagSection =
+        if null diags
+          then ""
+          else T.concat (map renderDiagCi (reverse diags))
+   in T.concat (map renderUnitCi units) <> diagSection
 
 -- | Renders the Linear accessible view designed for screen readers (§12.5).
 renderLinearView :: BuildModel -> Text
@@ -95,5 +120,10 @@ renderLinearView model =
       doneCount = Map.findWithDefault 0 "done" counts
       totalMods = sum (Map.elems counts)
       pct = if totalMods > 0 then (doneCount * 100) `div` totalMods else 0
-  in "Build progress is at " <> T.pack (show pct) <> " percent. "
-       <> T.pack (show doneCount) <> " of " <> T.pack (show totalMods) <> " modules compiled."
+   in "Build progress is at "
+        <> T.pack (show pct)
+        <> " percent. "
+        <> T.pack (show doneCount)
+        <> " of "
+        <> T.pack (show totalMods)
+        <> " modules compiled."

@@ -26,83 +26,104 @@ module Buildr.Cli.Tui
   ) where
 
 import Buildr.Caps
-    ( effectiveViewMode,
-      formatOsc9Progress,
-      renderMinIntervalNs,
-      TaskbarState(TaskbarNormal, TaskbarError),
-      TerminalCaps(tcColorDepth, tcGlyphSet),
-      TerminalDimensions(tdRows, tdCols) )
-import Buildr.Cli.Toolchain ( toolVersion )
-import Buildr.Estimate ( estimateRemaining, renderEstimate )
+  ( TaskbarState (TaskbarError, TaskbarNormal)
+  , TerminalCaps (tcColorDepth, tcGlyphSet)
+  , TerminalDimensions (tdCols, tdRows)
+  , effectiveViewMode
+  , formatOsc9Progress
+  , renderMinIntervalNs
+  )
+import Buildr.Cli.Toolchain (toolVersion)
+import Buildr.Dashboard (DashboardOptions (doHistoryLoaded), defaultDashboardOptions, renderDashboard)
+import Buildr.Estimate (estimateRemaining, renderEstimate)
 import Buildr.Event
-    ( DiagnosticPayload(diagSeverity, diagSpan, diagMessage, diagHints),
-      DiagnosticSeverity(SeverityWarning),
-      ModuleName,
-      SourceSpan(spanStartLine, spanFile),
-      spanKnown,
-      UnitId )
+  ( DiagnosticPayload (diagHints, diagMessage, diagSeverity, diagSpan)
+  , DiagnosticSeverity (SeverityWarning)
+  , ModuleName
+  , SourceSpan (spanFile, spanStartLine)
+  , UnitId
+  , spanKnown
+  )
 import Buildr.Grammar
-    ( asciiFor, ViewMode(ViewDashboard, ViewGraph, ViewMosaic, ViewZen) )
-import Buildr.Terminal.Sanitize ( SafeText, SanitizePolicy(SgrOnly, StripAll), sanitize, unSafeText )
+  ( ViewMode (ViewDashboard, ViewGraph, ViewMosaic, ViewZen)
+  , asciiFor
+  )
 import Buildr.Hinsight
-    ( applyHoleFitToFile,
-      checkHinsightGate,
-      formatExplanation,
-      parseHoleFits,
-      requestExplanation,
-      HoleFit(hfExpr, hfIndex) )
-import Buildr.Dashboard ( DashboardOptions (doHistoryLoaded), defaultDashboardOptions, renderDashboard )
+  ( HoleFit (hfExpr, hfIndex)
+  , applyHoleFitToFile
+  , checkHinsightGate
+  , formatExplanation
+  , parseHoleFits
+  , requestExplanation
+  )
 import Buildr.Model
-    ( bmCompleted, bmFinality, countModulesByStatus, BuildModel(bmDiagnostics, bmUnits), ModuleInfo(miName), UnitInfo(uiId, uiModules) )
+  ( BuildModel (bmDiagnostics, bmUnits)
+  , ModuleInfo (miName)
+  , UnitInfo (uiId, uiModules)
+  , bmCompleted
+  , bmFinality
+  , countModulesByStatus
+  )
 import Buildr.Terminal
-    ( paintFrame, truncateToCols, getTerminalDimensions )
-import Buildr.Theme ( ColorDepth(DepthMonochrome), Theme )
-import Buildr.View ( renderGraphViewWithHistory, renderViewWithDimsAndCaps )
-import Control.Concurrent ( threadDelay )
+  ( getTerminalDimensions
+  , paintFrame
+  , truncateToCols
+  )
+import Buildr.Terminal.Sanitize (SafeText, SanitizePolicy (SgrOnly, StripAll), sanitize, unSafeText)
+import Buildr.Theme (ColorDepth (DepthMonochrome), Theme)
+import Buildr.View (renderGraphViewWithHistory, renderViewWithDimsAndCaps)
+import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar
-    ( MVar,
-      modifyMVar_,
-      newEmptyMVar,
-      newMVar,
-      readMVar,
-      takeMVar,
-      tryPutMVar )
-import Control.Monad ( when, forever, unless, void )
-import Data.IORef ( newIORef, readIORef, writeIORef )
-import Data.Int ( Int64 )
-import Data.Maybe ( fromMaybe )
-import Data.Text ( Text )
-import Data.Word ( Word64 )
-import GHC.Clock ( getMonotonicTimeNSec )
-import System.Environment ( lookupEnv )
-import System.IO ( Handle, stdin, hFlush, hReady )
-import System.Timeout ( timeout )
-import qualified Data.ByteString.Char8 as BSC8 ()
-import qualified Data.Map.Strict as Map ( elems, findWithDefault, fromList )
-import qualified Data.Text as T
-    ( pack, intercalate, isSuffixOf, null )
-import qualified Data.Text.IO as TIO ( hPutStr )
+  ( MVar
+  , modifyMVar_
+  , newEmptyMVar
+  , newMVar
+  , readMVar
+  , takeMVar
+  , tryPutMVar
+  )
+import Control.Monad (forM_, forever, unless, void, when)
+import Data.ByteString.Char8 qualified as BSC8 ()
+import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.Int (Int64)
+import Data.Map.Strict qualified as Map (elems, findWithDefault, fromList)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+  ( intercalate
+  , isSuffixOf
+  , null
+  , pack
+  )
+import Data.Text.IO qualified as TIO (hPutStr)
+import Data.Word (Word64)
+import GHC.Clock (getMonotonicTimeNSec)
+import System.Environment (lookupEnv)
+import System.IO (Handle, hFlush, hReady, stdin)
+import System.Timeout (timeout)
 
 -- | TUI state managed by background renderer and interactive input thread.
 data TuiState = TuiState
-  { tsViewMode     :: !ViewMode
+  { tsViewMode :: !ViewMode
   , tsShowWarnings :: !Bool
-  , tsShowRawGhc   :: !Bool
-  , tsSelectedRow  :: !Int
-  , tsDetached     :: !Bool
-  , tsDimensions   :: !TerminalDimensions
-  } deriving stock (Eq, Show)
+  , tsShowRawGhc :: !Bool
+  , tsSelectedRow :: !Int
+  , tsDetached :: !Bool
+  , tsDimensions :: !TerminalDimensions
+  }
+  deriving stock (Eq, Show)
 
 -- | Default initial state for the interactive TUI.
 defaultTuiState :: TerminalDimensions -> ViewMode -> TuiState
-defaultTuiState dims mode = TuiState
-  { tsViewMode     = mode
-  , tsShowWarnings = True
-  , tsShowRawGhc   = False
-  , tsSelectedRow  = 0
-  , tsDetached     = False
-  , tsDimensions   = dims
-  }
+defaultTuiState dims mode =
+  TuiState
+    { tsViewMode = mode
+    , tsShowWarnings = True
+    , tsShowRawGhc = False
+    , tsSelectedRow = 0
+    , tsDetached = False
+    , tsDimensions = dims
+    }
 
 -- | Keyboard event parsed from raw terminal input.
 data KeyEvent
@@ -116,16 +137,16 @@ data KeyEvent
 -- | Pure state transition for interactive key events (§12.6).
 handleTuiKey :: KeyEvent -> TuiState -> TuiState
 handleTuiKey ev s = case ev of
-  KeyChar 'g' -> s { tsViewMode = ViewGraph }
-  KeyChar 'd' -> s { tsViewMode = ViewDashboard }
-  KeyChar 'm' -> s { tsViewMode = ViewMosaic }
-  KeyChar 'z' -> s { tsViewMode = ViewZen }
-  KeyChar 't' -> s { tsShowWarnings = not (tsShowWarnings s) }
-  KeyChar 'r' -> s { tsShowRawGhc = not (tsShowRawGhc s) }
-  KeyUp       -> s { tsSelectedRow = max 0 (tsSelectedRow s - 1) }
-  KeyDown     -> s { tsSelectedRow = tsSelectedRow s + 1 }
-  KeyChar 'q' -> s { tsDetached = True }
-  _           -> s
+  KeyChar 'g' -> s{tsViewMode = ViewGraph}
+  KeyChar 'd' -> s{tsViewMode = ViewDashboard}
+  KeyChar 'm' -> s{tsViewMode = ViewMosaic}
+  KeyChar 'z' -> s{tsViewMode = ViewZen}
+  KeyChar 't' -> s{tsShowWarnings = not (tsShowWarnings s)}
+  KeyChar 'r' -> s{tsShowRawGhc = not (tsShowRawGhc s)}
+  KeyUp -> s{tsSelectedRow = max 0 (tsSelectedRow s - 1)}
+  KeyDown -> s{tsSelectedRow = tsSelectedRow s + 1}
+  KeyChar 'q' -> s{tsDetached = True}
+  _ -> s
 
 -- | Non-blocking key event reader.
 readKeyNonBlocking :: IO (Maybe KeyEvent)
@@ -137,26 +158,27 @@ readKeyNonBlocking = do
       c <- getChar
       if c == '\n' || c == '\r'
         then pure (Just KeyEnter)
-        else if c == '\ESC'
-          then do
-            r2 <- hReady stdin
-            if not r2
-              then pure (Just (KeyChar '\ESC'))
-              else do
-                c2 <- getChar
-                if c2 == '['
-                  then do
-                    r3 <- hReady stdin
-                    if not r3
-                      then pure (Just KeyOther)
-                      else do
-                        c3 <- getChar
-                        case c3 of
-                          'A' -> pure (Just KeyUp)
-                          'B' -> pure (Just KeyDown)
-                          _   -> pure (Just KeyOther)
-                  else pure (Just KeyOther)
-          else pure (Just (KeyChar c))
+        else
+          if c == '\ESC'
+            then do
+              r2 <- hReady stdin
+              if not r2
+                then pure (Just (KeyChar '\ESC'))
+                else do
+                  c2 <- getChar
+                  if c2 == '['
+                    then do
+                      r3 <- hReady stdin
+                      if not r3
+                        then pure (Just KeyOther)
+                        else do
+                          c3 <- getChar
+                          case c3 of
+                            'A' -> pure (Just KeyUp)
+                            'B' -> pure (Just KeyDown)
+                            _ -> pure (Just KeyOther)
+                    else pure (Just KeyOther)
+            else pure (Just (KeyChar c))
 
 -- | Interactive keyboard control loop for TTY sessions (§12.6, §14, §15, audit F-16).
 -- Routes all output through 'LiveConsole' so the live frame is never corrupted,
@@ -165,100 +187,114 @@ interactiveInputLoop :: LiveConsole -> TerminalCaps -> MVar TuiState -> MVar Bui
 interactiveInputLoop console caps tuiVar modelVar = forever $ do
   threadDelay 50000
   mKey <- readKeyNonBlocking
-  case mKey of
-    Nothing -> pure ()
-    Just key -> handleKey key
-  where
-    sanPol = if tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
-    say txt = consolePrintAbove console (sanitize sanPol (asciiFor (tcGlyphSet caps) txt))
-    visibleDiags s m =
-      let ds = bmDiagnostics m
-      in if tsShowWarnings s then ds else filter ((/= SeverityWarning) . diagSeverity) ds
-    selectedDiag s m =
-      let ds = visibleDiags s m
-          idx = tsSelectedRow s
-      in case ds of
-           [] -> Nothing
-           _  -> case drop (max 0 (min (length ds - 1) idx)) ds of
-                   (d:_) -> Just d
-                   []    -> Nothing
-    handleKey = \case
-      KeyChar 'q' -> do
-        modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'q') s))
-        say "buildr: detached display. Compilation continuing in background..."
-      KeyUp       -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey KeyUp s))
-      KeyDown     -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey KeyDown s))
-      KeyChar 'g' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'g') s))
-      KeyChar 'm' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'm') s))
-      KeyChar 'z' -> modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'z') s))
-      KeyChar 't' -> do
-        modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 't') s))
-        s <- readMVar tuiVar
-        say (if tsShowWarnings s
-               then "buildr: warnings shown in diagnostic navigation"
-               else "buildr: warnings hidden in diagnostic navigation (press 't' to show)")
-      KeyChar 'r' -> do
-        modifyMVar_ tuiVar (\s -> pure (handleTuiKey (KeyChar 'r') s))
-        s <- readMVar tuiVar
-        say (if tsShowRawGhc s
-               then "buildr: raw compiler messages enabled (press 'r' to return to Tadka formatting)"
-               else "buildr: formatted Tadka diagnostics restored")
-      KeyEnter -> do
-        s <- readMVar tuiVar
-        m <- readMVar modelVar
-        case selectedDiag s m of
-          Just d ->
-            say ("--- Diagnostic [" <> T.pack (show (tsSelectedRow s)) <> "] ---\n"
-                 <> T.intercalate "\n" (diagMessage d))
-          Nothing -> pure ()
-      KeyChar 'x' -> do
-        s <- readMVar tuiVar
-        m <- readMVar modelVar
-        case selectedDiag s m of
-          Just d -> do
-            gate <- toolVersion "ghc" >>= checkHinsightGate
-            res <- requestExplanation gate d
-            case res of
-              Left err   -> say ("--- On-Demand Error Explanation (§14, §15) ---\n  " <> err)
-              Right expl -> say ("--- On-Demand Error Explanation (§14, §15) ---\n" <> formatExplanation expl)
-          Nothing ->
-            say "buildr: no compiler errors or typed holes to explain."
-      KeyChar c | c >= '1' && c <= '9' -> do
-        let idx = fromEnum c - fromEnum '0'
-        s <- readMVar tuiVar
-        m <- readMVar modelVar
-        case selectedDiag s m of
-          Just d -> do
-            let fits = parseHoleFits (diagMessage d <> diagHints d)
-                matchingFit = [ f | f <- fits, hfIndex f == idx ]
-            case matchingFit of
-              (_:_) | not (spanKnown (diagSpan d)) ->
-                say "buildr: this diagnostic has no source location; nothing to apply"
-              (fit:_) -> do
-                applyRes <- applyHoleFitToFile (spanFile (diagSpan d)) (diagSpan d) fit
-                case applyRes of
-                  Right () ->
-                    say ("buildr: applied typed-hole suggestion [" <> T.pack (show idx) <> "] "
-                         <> hfExpr fit <> " to " <> T.pack (spanFile (diagSpan d)))
-                  Left err ->
-                    say ("buildr: failed to apply typed-hole suggestion: " <> err)
-              [] -> pure ()
-          Nothing -> pure ()
-      KeyChar 'e' -> do
-        s <- readMVar tuiVar
-        m <- readMVar modelVar
-        case selectedDiag s m of
-          Just d | not (spanKnown (diagSpan d)) ->
-            say "buildr: selected diagnostic has no source location to open"
-          Just d -> do
-            let sp = diagSpan d
-            mEd <- lookupEnv "EDITOR"
-            let editor = T.pack (fromMaybe "nano" mEd)
-            -- Print command via LiveConsole instead of spawning a raw editor
-            -- competing with buildr's stdin/stdout (audit F-16).
-            say ("buildr: open in editor: " <> editor <> " +" <> T.pack (show (spanStartLine sp)) <> " " <> T.pack (spanFile sp))
-          Nothing -> pure ()
-      _ -> pure ()
+  forM_ mKey handleKey
+ where
+  sanPol = if tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
+  say txt = consolePrintAbove console (sanitize sanPol (asciiFor (tcGlyphSet caps) txt))
+  visibleDiags s m =
+    let ds = bmDiagnostics m
+     in if tsShowWarnings s then ds else filter ((/= SeverityWarning) . diagSeverity) ds
+  selectedDiag s m =
+    let ds = visibleDiags s m
+        idx = tsSelectedRow s
+     in case ds of
+          [] -> Nothing
+          _ -> case drop (max 0 (min (length ds - 1) idx)) ds of
+            (d : _) -> Just d
+            [] -> Nothing
+  handleKey = \case
+    KeyChar 'q' -> do
+      modifyMVar_ tuiVar (pure . handleTuiKey (KeyChar 'q'))
+      say "buildr: detached display. Compilation continuing in background..."
+    KeyUp -> modifyMVar_ tuiVar (pure . handleTuiKey KeyUp)
+    KeyDown -> modifyMVar_ tuiVar (pure . handleTuiKey KeyDown)
+    KeyChar 'g' -> modifyMVar_ tuiVar (pure . handleTuiKey (KeyChar 'g'))
+    KeyChar 'm' -> modifyMVar_ tuiVar (pure . handleTuiKey (KeyChar 'm'))
+    KeyChar 'z' -> modifyMVar_ tuiVar (pure . handleTuiKey (KeyChar 'z'))
+    KeyChar 't' -> do
+      modifyMVar_ tuiVar (pure . handleTuiKey (KeyChar 't'))
+      s <- readMVar tuiVar
+      say
+        ( if tsShowWarnings s
+            then "buildr: warnings shown in diagnostic navigation"
+            else "buildr: warnings hidden in diagnostic navigation (press 't' to show)"
+        )
+    KeyChar 'r' -> do
+      modifyMVar_ tuiVar (pure . handleTuiKey (KeyChar 'r'))
+      s <- readMVar tuiVar
+      say
+        ( if tsShowRawGhc s
+            then "buildr: raw compiler messages enabled (press 'r' to return to Tadka formatting)"
+            else "buildr: formatted Tadka diagnostics restored"
+        )
+    KeyEnter -> do
+      s <- readMVar tuiVar
+      m <- readMVar modelVar
+      case selectedDiag s m of
+        Just d ->
+          say
+            ( "--- Diagnostic ["
+                <> T.pack (show (tsSelectedRow s))
+                <> "] ---\n"
+                <> T.intercalate "\n" (diagMessage d)
+            )
+        Nothing -> pure ()
+    KeyChar 'x' -> do
+      s <- readMVar tuiVar
+      m <- readMVar modelVar
+      case selectedDiag s m of
+        Just d -> do
+          gate <- toolVersion "ghc" >>= checkHinsightGate
+          res <- requestExplanation gate d
+          case res of
+            Left err -> say ("--- On-Demand Error Explanation (§14, §15) ---\n  " <> err)
+            Right expl -> say ("--- On-Demand Error Explanation (§14, §15) ---\n" <> formatExplanation expl)
+        Nothing ->
+          say "buildr: no compiler errors or typed holes to explain."
+    KeyChar c | c >= '1' && c <= '9' -> do
+      let idx = fromEnum c - fromEnum '0'
+      s <- readMVar tuiVar
+      m <- readMVar modelVar
+      case selectedDiag s m of
+        Just d -> do
+          let fits = parseHoleFits (diagMessage d <> diagHints d)
+              matchingFit = [f | f <- fits, hfIndex f == idx]
+          case matchingFit of
+            (_ : _)
+              | not (spanKnown (diagSpan d)) ->
+                  say "buildr: this diagnostic has no source location; nothing to apply"
+            (fit : _) -> do
+              applyRes <- applyHoleFitToFile (spanFile (diagSpan d)) (diagSpan d) fit
+              case applyRes of
+                Right () ->
+                  say
+                    ( "buildr: applied typed-hole suggestion ["
+                        <> T.pack (show idx)
+                        <> "] "
+                        <> hfExpr fit
+                        <> " to "
+                        <> T.pack (spanFile (diagSpan d))
+                    )
+                Left err ->
+                  say ("buildr: failed to apply typed-hole suggestion: " <> err)
+            [] -> pure ()
+        Nothing -> pure ()
+    KeyChar 'e' -> do
+      s <- readMVar tuiVar
+      m <- readMVar modelVar
+      case selectedDiag s m of
+        Just d
+          | not (spanKnown (diagSpan d)) ->
+              say "buildr: selected diagnostic has no source location to open"
+        Just d -> do
+          let sp = diagSpan d
+          mEd <- lookupEnv "EDITOR"
+          let editor = T.pack (fromMaybe "nano" mEd)
+          -- Print command via LiveConsole instead of spawning a raw editor
+          -- competing with buildr's stdin/stdout (audit F-16).
+          say ("buildr: open in editor: " <> editor <> " +" <> T.pack (show (spanStartLine sp)) <> " " <> T.pack (spanFile sp))
+        Nothing -> pure ()
+    _ -> pure ()
 
 -- | Owner of the in-place live frame: the target human output handle, how
 -- many lines are painted now, and the "something changed" signal for the
@@ -277,8 +313,8 @@ consoleNotify (LiveConsole _ _ dirty) = void (tryPutMVar dirty ())
 
 eraseFrame :: Int -> Text
 eraseFrame n
-  | n <= 0    = ""
-  | n == 1    = "\r\ESC[J"
+  | n <= 0 = ""
+  | n == 1 = "\r\ESC[J"
   | otherwise = "\r\ESC[" <> T.pack (show (n - 1)) <> "A\ESC[J"
 
 -- | Erases the frame, prints sanitized @txt@ permanently, and leaves the frame
@@ -304,55 +340,59 @@ consoleClear (LiveConsole h v _) = modifyMVar_ v $ \n -> do
 -- that finished within one tick never appeared at all.
 liveRenderLoop :: LiveConsole -> (UnitId -> ModuleName -> Maybe Int64) -> TerminalCaps -> Theme -> MVar BuildModel -> MVar TuiState -> IO ()
 liveRenderLoop (LiveConsole h linesVar dirty) usual caps theme modelVar tuiVar = do
- lastRef <- newIORef (0 :: Word64)
- forever $ do
-  _ <- timeout 250000 (takeMVar dirty)
-  now <- getMonotonicTimeNSec
-  lastT <- readIORef lastRef
-  let minGapNs = renderMinIntervalNs
-      waitNs = if now - lastT < minGapNs then minGapNs - (now - lastT) else 0
-  when (waitNs > 0) (threadDelay (fromIntegral (waitNs `div` 1000)))
-  getMonotonicTimeNSec >>= writeIORef lastRef
-  dims <- getTerminalDimensions
-  modifyMVar_ tuiVar (\s -> pure s { tsDimensions = dims })
-  tState <- readMVar tuiVar
-  unless (tsDetached tState) $ do
-    m <- readMVar modelVar
-    let effMode = effectiveViewMode (tsViewMode tState) dims
-        mSel = if effMode == ViewGraph then Just (tsSelectedRow tState) else Nothing
-        -- the estimate line lives outside the pure view (it needs history),
-        -- so the view is given one row less to keep the frame in the window
-        estLine = if bmCompleted m then Nothing else renderEstimate (estimateRemaining usual m)
-        viewDims = maybe dims (const dims { tdRows = tdRows dims - 1 }) estLine
-        histMap = Map.fromList
-          [ ((uiId u, miName mi), est)
-          | u <- Map.elems (bmUnits m)
-          , mi <- Map.elems (uiModules u)
-          , Just est <- [usual (uiId u) (miName mi)]
-          , est > 0
-          ]
-        body = case effMode of
-          ViewDashboard ->
+  lastRef <- newIORef (0 :: Word64)
+  forever $ do
+    _ <- timeout 250000 (takeMVar dirty)
+    now <- getMonotonicTimeNSec
+    lastT <- readIORef lastRef
+    let minGapNs = renderMinIntervalNs
+        waitNs = if now - lastT < minGapNs then minGapNs - (now - lastT) else 0
+    when (waitNs > 0) (threadDelay (fromIntegral (waitNs `div` 1000)))
+    getMonotonicTimeNSec >>= writeIORef lastRef
+    dims <- getTerminalDimensions
+    modifyMVar_ tuiVar (\s -> pure s{tsDimensions = dims})
+    tState <- readMVar tuiVar
+    unless (tsDetached tState) $ do
+      m <- readMVar modelVar
+      let effMode = effectiveViewMode (tsViewMode tState) dims
+          mSel = if effMode == ViewGraph then Just (tsSelectedRow tState) else Nothing
+          -- the estimate line lives outside the pure view (it needs history),
+          -- so the view is given one row less to keep the frame in the window
+          estLine = if bmCompleted m then Nothing else renderEstimate (estimateRemaining usual m)
+          viewDims = maybe dims (const dims{tdRows = tdRows dims - 1}) estLine
+          histMap =
+            Map.fromList
+              [ ((uiId u, miName mi), est)
+              | u <- Map.elems (bmUnits m)
+              , mi <- Map.elems (uiModules u)
+              , Just est <- [usual (uiId u) (miName mi)]
+              , est > 0
+              ]
+          body = case effMode of
+            ViewDashboard ->
+              asciiFor (tcGlyphSet caps) $
+                renderDashboard caps theme viewDims (defaultDashboardOptions{doHistoryLoaded = histMap}) (bmFinality m) m
+            ViewGraph ->
+              asciiFor (tcGlyphSet caps) $
+                renderGraphViewWithHistory caps theme viewDims histMap mSel m
+            _ -> renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
+          frame =
             asciiFor (tcGlyphSet caps) $
-              renderDashboard caps theme viewDims (defaultDashboardOptions { doHistoryLoaded = histMap }) (bmFinality m) m
-          ViewGraph ->
-            asciiFor (tcGlyphSet caps) $
-              renderGraphViewWithHistory caps theme viewDims histMap mSel m
-          _ -> renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
-        frame = asciiFor (tcGlyphSet caps) $ body <> (if T.null body || "\n" `T.isSuffixOf` body then "" else "\n")
-                  <> maybe "" (\l -> truncateToCols (tdCols dims) ("  " <> l) <> "\n") estLine
+              body
+                <> (if T.null body || "\n" `T.isSuffixOf` body then "" else "\n")
+                <> maybe "" (\l -> truncateToCols (tdCols dims) ("  " <> l) <> "\n") estLine
 
-        counts = countModulesByStatus m
-        doneCount = Map.findWithDefault 0 "done" counts
-        failedCount = Map.findWithDefault 0 "failed" counts
-        totalMods = sum (Map.elems counts)
-        pct = if totalMods > 0 then (doneCount * 100) `div` totalMods else 0
-        taskbarSt = if failedCount > 0 then TaskbarError else TaskbarNormal
-        osc9 = formatOsc9Progress caps taskbarSt pct
+          counts = countModulesByStatus m
+          doneCount = Map.findWithDefault 0 "done" counts
+          failedCount = Map.findWithDefault 0 "failed" counts
+          totalMods = sum (Map.elems counts)
+          pct = if totalMods > 0 then (doneCount * 100) `div` totalMods else 0
+          taskbarSt = if failedCount > 0 then TaskbarError else TaskbarNormal
+          osc9 = formatOsc9Progress caps taskbarSt pct
 
-    modifyMVar_ linesVar $ \prevLines -> do
-      let (paint, nowLines) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
-      unless (T.null osc9) (TIO.hPutStr h osc9)
-      TIO.hPutStr h paint
-      hFlush h
-      pure nowLines
+      modifyMVar_ linesVar $ \prevLines -> do
+        let (paint, nowLines) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
+        unless (T.null osc9) (TIO.hPutStr h osc9)
+        TIO.hPutStr h paint
+        hFlush h
+        pure nowLines

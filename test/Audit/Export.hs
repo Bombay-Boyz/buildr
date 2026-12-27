@@ -19,21 +19,23 @@ import Buildr.Export
   , renderShellCompletion
   , renderStepSummary
   )
-import qualified Data.Aeson as Aeson
-import qualified Data.Aeson.KeyMap as KM
-import qualified Data.ByteString.Lazy as BSL
+import Data.Aeson qualified as Aeson
+import Data.Aeson.KeyMap qualified as KM
+import Data.ByteString.Lazy qualified as BSL
 import Data.Foldable (toList)
-import qualified Data.Text as T
+import Data.Text qualified as T
 import Test.Tasty (TestTree, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
 
 exportTestTree :: TestTree
-exportTestTree = testGroup "export"
-  [ testCase "SARIF 2.1.0 encodes errors, warnings, and locationless diagnostics" testSarif
-  , testCase "Chrome Trace JSON encodes units, phases, modules, and diagnostics" testChromeTrace
-  , testCase "GitHub step summary renders Markdown table and error list" testStepSummary
-  , testCase "Shell completion parsing and generation cover bash/zsh/fish" testCompletions
-  ]
+exportTestTree =
+  testGroup
+    "export"
+    [ testCase "SARIF 2.1.0 encodes errors, warnings, and locationless diagnostics" testSarif
+    , testCase "Chrome Trace JSON encodes units, phases, modules, and diagnostics" testChromeTrace
+    , testCase "GitHub step summary renders Markdown table and error list" testStepSummary
+    , testCase "Shell completion parsing and generation cover bash/zsh/fish" testCompletions
+    ]
 
 sampleEvents :: [Event]
 sampleEvents =
@@ -41,9 +43,17 @@ sampleEvents =
   , mkEvent 2 1000 SrcGhc ValueObserved (PayloadUnitStarted "u1")
   , mkEvent 3 2000 SrcGhc ValueObserved (PayloadModuleStarted "u1" "A" 1 1 "src/A.hs" "A.o" Nothing)
   , mkEvent 4 5000000 SrcGhc ValueReported (PayloadModulePhase "u1" "A" "Parser" 2 1024)
-  , mkEvent 5 6000000 SrcGhc ValueReported
+  , mkEvent
+      5
+      6000000
+      SrcGhc
+      ValueReported
       (PayloadDiagnostic (Just "u1") (DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/A.hs" 3 7 3 13) ["Type mismatch"] [] Nothing))
-  , mkEvent 6 7000000 SrcGhc ValueReported
+  , mkEvent
+      6
+      7000000
+      SrcGhc
+      ValueReported
       (PayloadDiagnostic (Just "u1") (DiagnosticPayload SeverityWarning Nothing (SourceSpan "" 0 0 0 0) ["No location warning"] [] Nothing))
   , mkEvent 7 8000000 SrcGhc ValueReported (PayloadModuleFinished "u1" "A")
   , mkEvent 8 9000000 SrcGhc ValueObserved (PayloadUnitFailed "u1" 1 Nothing)
@@ -57,15 +67,15 @@ testSarif = do
       ok = case Aeson.decode bs :: Maybe Aeson.Value of
         Just (Aeson.Object top) ->
           KM.lookup "version" top == Just (Aeson.String "2.1.0")
-          && case KM.lookup "runs" top of
-               Just (Aeson.Array runs) -> case toList runs of
-                 (Aeson.Object r : _) -> case KM.lookup "results" r of
-                   Just (Aeson.Array res) ->
-                     length (toList res) == 2
-                     && BSL.toStrict bs /= ""
-                   _ -> False
-                 _ -> False
-               _ -> False
+            && case KM.lookup "runs" top of
+              Just (Aeson.Array runs) -> case toList runs of
+                (Aeson.Object r : _) -> case KM.lookup "results" r of
+                  Just (Aeson.Array res) ->
+                    length (toList res) == 2
+                      && BSL.toStrict bs /= ""
+                  _ -> False
+                _ -> False
+              _ -> False
         _ -> False
   assertBool ("invalid SARIF output: " <> show bs) ok
 
@@ -84,20 +94,22 @@ testStepSummary :: IO ()
 testStepSummary = do
   let m = foldEvents initialModel sampleEvents
       md = renderStepSummary m 1_500_000_000
-      ok = "## buildr Summary — FAILED" `T.isInfixOf` md
-        && "| Wall time | 1.5 s |" `T.isInfixOf` md
-        && "src/A.hs:3" `T.isInfixOf` md
-        && "GHC-83865" `T.isInfixOf` md
+      ok =
+        "## buildr Summary — FAILED" `T.isInfixOf` md
+          && "| Wall time | 1.5 s |" `T.isInfixOf` md
+          && "src/A.hs:3" `T.isInfixOf` md
+          && "GHC-83865" `T.isInfixOf` md
   assertBool ("unexpected step summary:\n" <> T.unpack md) ok
 
 testCompletions :: IO ()
 testCompletions = do
   let hasSarif sh = case sh of
         ShellFish -> "-l sarif" `T.isInfixOf` renderShellCompletion sh
-        _         -> "--sarif"  `T.isInfixOf` renderShellCompletion sh
-      ok = parseShell "bash" == Right ShellBash
-        && parseShell "ZSH" == Right ShellZsh
-        && parseShell "fish" == Right ShellFish
-        && (case parseShell "pwsh" of Left _ -> True; Right _ -> False)
-        && all (\sh -> not (T.null (renderShellCompletion sh)) && hasSarif sh) allShells
+        _ -> "--sarif" `T.isInfixOf` renderShellCompletion sh
+      ok =
+        parseShell "bash" == Right ShellBash
+          && parseShell "ZSH" == Right ShellZsh
+          && parseShell "fish" == Right ShellFish
+          && (case parseShell "pwsh" of Left _ -> True; Right _ -> False)
+          && all (\sh -> not (T.null (renderShellCompletion sh)) && hasSarif sh) allShells
   assertBool "shell completion checks failed" ok

@@ -15,31 +15,33 @@ module Buildr.Cli.Replay
   ) where
 
 import Buildr.Caps
-    ( effectiveViewMode,
-      TerminalCaps(tcGlyphSet),
-      TerminalDimensions(tdCols, tdRows) )
-import Buildr.Cli.Tui ( KeyEvent(..), readKeyNonBlocking )
-import Buildr.Event ( Event )
-import Buildr.Grammar ( asciiFor, ViewMode )
+  ( TerminalCaps (tcGlyphSet)
+  , TerminalDimensions (tdCols, tdRows)
+  , effectiveViewMode
+  )
+import Buildr.Cli.Tui (KeyEvent (..), readKeyNonBlocking)
+import Buildr.Event (Event)
+import Buildr.Grammar (ViewMode, asciiFor)
 import Buildr.Replay
-    ( advanceReplay,
-      applyReplayCmd,
-      newReplay,
-      replayAtEnd,
-      replayKey,
-      replayStatusLine,
-      ReplayCmd(CmdQuit),
-      ReplayState(rsPaused, rsModel) )
-import Buildr.Signal ( withTerminalRestored )
-import Buildr.Terminal ( paintFrame, getTerminalDimensions )
-import Buildr.Theme ( Theme )
-import Buildr.View ( renderViewWithDimsAndCaps )
-import Control.Concurrent ( threadDelay )
-import Data.Int ( Int64 )
-import GHC.Clock ( getMonotonicTimeNSec )
-import System.IO ( hFlush, stdout )
-import qualified Data.Text as T ( isInfixOf, lines, unlines )
-import qualified Data.Text.IO as TIO ( putStr )
+  ( ReplayCmd (CmdQuit)
+  , ReplayState (rsModel, rsPaused)
+  , advanceReplay
+  , applyReplayCmd
+  , newReplay
+  , replayAtEnd
+  , replayKey
+  , replayStatusLine
+  )
+import Buildr.Signal (withTerminalRestored)
+import Buildr.Terminal (getTerminalDimensions, paintFrame)
+import Buildr.Theme (Theme)
+import Buildr.View (renderViewWithDimsAndCaps)
+import Control.Concurrent (threadDelay)
+import Data.Int (Int64)
+import Data.Text qualified as T (isInfixOf, lines, unlines)
+import Data.Text.IO qualified as TIO (putStr)
+import GHC.Clock (getMonotonicTimeNSec)
+import System.IO (hFlush, stdout)
 
 -- | Plays @events@ in the terminal. Returns when the user quits, or at the end
 -- of the trace if playback was never paused.
@@ -48,30 +50,30 @@ runTimedReplay caps theme viewMode speed startPaused events =
   withTerminalRestored True $ do
     t0 <- getMonotonicTimeNSec
     loop (newReplay speed startPaused events) startPaused 0 t0
-  where
-    loop st everPaused prevLines lastNs = do
-      dims <- getTerminalDimensions
-      let mode = effectiveViewMode viewMode dims
-          body = renderViewWithDimsAndCaps caps theme dims mode Nothing (rsModel st)
-          -- The live view's own key hints (view switching, detach) do not
-          -- apply during replay; the status line lists the replay keys.
-          body' = T.unlines (filter (not . T.isInfixOf "[Keys:") (T.lines body))
-          frame = asciiFor (tcGlyphSet caps) (body' <> replayStatusLine st)
-          (bytes, n) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
-      TIO.putStr bytes >> hFlush stdout
-      if replayAtEnd st && not everPaused
-        then putStr "\r\n"
-        else do
-          threadDelay 50000
-          key <- readKeyNonBlocking
-          now <- getMonotonicTimeNSec
-          let cmd = case key of
-                Just (KeyChar c) -> replayKey c
-                _                -> Nothing
-              elapsed = fromIntegral (now - lastNs) :: Int64
-          case cmd of
-            Just CmdQuit -> putStr "\r\n"
-            Just c ->
-              let st' = applyReplayCmd c st
-              in loop st' (everPaused || rsPaused st') n now
-            Nothing -> loop (advanceReplay elapsed st) everPaused n now
+ where
+  loop st everPaused prevLines lastNs = do
+    dims <- getTerminalDimensions
+    let mode = effectiveViewMode viewMode dims
+        body = renderViewWithDimsAndCaps caps theme dims mode Nothing (rsModel st)
+        -- The live view's own key hints (view switching, detach) do not
+        -- apply during replay; the status line lists the replay keys.
+        body' = T.unlines (filter (not . T.isInfixOf "[Keys:") (T.lines body))
+        frame = asciiFor (tcGlyphSet caps) (body' <> replayStatusLine st)
+        (bytes, n) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
+    TIO.putStr bytes >> hFlush stdout
+    if replayAtEnd st && not everPaused
+      then putStr "\r\n"
+      else do
+        threadDelay 50000
+        key <- readKeyNonBlocking
+        now <- getMonotonicTimeNSec
+        let cmd = case key of
+              Just (KeyChar c) -> replayKey c
+              _ -> Nothing
+            elapsed = fromIntegral (now - lastNs) :: Int64
+        case cmd of
+          Just CmdQuit -> putStr "\r\n"
+          Just c ->
+            let st' = applyReplayCmd c st
+             in loop st' (everPaused || rsPaused st') n now
+          Nothing -> loop (advanceReplay elapsed st) everPaused n now

@@ -36,26 +36,26 @@ import Buildr.Grammar (GlyphSet (..), VisualState (..), asciiFor, stateGlyphForS
 import Buildr.Model (BuildFinality (..), BuildModel (..), BuildStartedMeta (..), countModulesByStatus)
 import Buildr.Theme (SemanticRole (..), Theme (..))
 import Buildr.View.Common (renderWeightedOverallBar)
-import qualified Data.Map.Strict as Map
+import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
-import qualified Data.Text as T
+import Data.Text qualified as T
 
 -- | Pure responsive Dashboard renderer (zero IO, deterministic).
-renderDashboard
-  :: TerminalCaps
-  -> Theme
-  -> TerminalDimensions
-  -> DashboardOptions
-  -> BuildFinality
-  -> BuildModel
-  -> Text
+renderDashboard ::
+  TerminalCaps ->
+  Theme ->
+  TerminalDimensions ->
+  DashboardOptions ->
+  BuildFinality ->
+  BuildModel ->
+  Text
 renderDashboard caps theme dims opts finality model
   | cols < 60 || rows < 10 =
       let zen = renderCompactZen caps theme opts finality model
-      in if cols > 0
-           then T.unlines (map (clipLine gs cols) (T.lines zen))
-           else asciiFor gs zen
+       in if cols > 0
+            then T.unlines (map (clipLine gs cols) (T.lines zen))
+            else asciiFor gs zen
   | otherwise =
       let proj = projectDashboard opts finality model
           budget = max 1 (rows - 1)
@@ -65,8 +65,8 @@ renderDashboard caps theme dims opts finality model
           -- Tiered analytics lines by breakpoint
           analyticsCandidates
             | cols >= 100 && rows >= 20 = fullAnalytics proj opts
-            | cols >= 80 && rows >= 18  = compactAnalytics proj
-            | otherwise                 = []
+            | cols >= 80 && rows >= 18 = compactAnalytics proj
+            | otherwise = []
 
           -- Section 1: identity / status (never dropped)
           headerLine = clipLine gs cols (renderIdentityLine caps theme proj model)
@@ -79,8 +79,8 @@ renderDashboard caps theme dims opts finality model
 
           -- Build hierarchy rows split into pinned vs droppable recent Done
           hierItems = buildHierarchyRows caps theme opts proj model hierW showVersion
-          pinnedRows = [ r | r <- hierItems, hrPinned r ]
-          otherRows = [ r | r <- hierItems, not (hrPinned r) ]
+          pinnedRows = [r | r <- hierItems, hrPinned r]
+          otherRows = [r | r <- hierItems, not (hrPinned r)]
 
           fixedTop = [headerLine, metaLine, treeHeader]
           fixedTopLen = length fixedTop -- 3
@@ -94,11 +94,11 @@ renderDashboard caps theme dims opts finality model
               <> map (clipLine gs cols . hrText) chosenHier
               <> map (clipLine gs cols) chosenAnalytics
               <> map (clipLine gs cols) chosenFooter
-      in T.unlines allLines
-  where
-    cols = tdCols dims
-    rows = tdRows dims
-    gs = tcGlyphSet caps
+       in T.unlines allLines
+ where
+  cols = tdCols dims
+  rows = tdRows dims
+  gs = tcGlyphSet caps
 
 renderCompactZen :: TerminalCaps -> Theme -> DashboardOptions -> BuildFinality -> BuildModel -> Text
 renderCompactZen caps theme opts finality model =
@@ -109,23 +109,28 @@ renderCompactZen caps theme opts finality model =
       durTxt = case (doWallNs opts, doElapsedNs opts) of
         (Just w, _) -> " · " <> fmtDurMs (roundTo10ms w)
         (_, Just e) -> " · " <> fmtDurMs (roundTo10ms e)
-        _           -> ""
+        _ -> ""
       failTxt = if failC > 0 then " · " <> T.pack (show failC) <> " failed" else ""
-  in paintBoldDash caps theme RoleChromeAccent "buildr"
-       <> " " <> finalityLabel finality
-       <> " " <> T.pack (show doneC) <> "/" <> T.pack (show totC)
-       <> failTxt <> durTxt
+   in paintBoldDash caps theme RoleChromeAccent "buildr"
+        <> " "
+        <> finalityLabel finality
+        <> " "
+        <> T.pack (show doneC)
+        <> "/"
+        <> T.pack (show totC)
+        <> failTxt
+        <> durTxt
 
 renderIdentityLine :: TerminalCaps -> Theme -> DashboardProjection -> BuildModel -> Text
 renderIdentityLine caps theme proj model =
   let status = finalityLabel (dpFinality proj)
       role = case dpFinality proj of
-        FinalSuccess     -> RoleStateDone
-        FinalFailure     -> RoleStateFailed
-        FinalCancelled   -> RoleStateBlocked
+        FinalSuccess -> RoleStateDone
+        FinalFailure -> RoleStateFailed
+        FinalCancelled -> RoleStateBlocked
         FinalInterrupted -> RoleStateOverrun
         FinalBuildrError -> RoleStateFailed
-        FinalRunning     -> RoleStateCompiling
+        FinalRunning -> RoleStateCompiling
       meta = case bmStartedMeta model of
         Just sm -> " · GHC " <> bsmGhcVersion sm <> " · " <> bsmProfile sm
         Nothing -> ""
@@ -133,9 +138,12 @@ renderIdentityLine caps theme proj model =
         | dpGraphComplete proj = T.pack (show (dpKnownModules proj)) <> " modules"
         | dpKnownModules proj > 0 = T.pack (show (dpKnownModules proj)) <> " known modules (partial)"
         | otherwise = "modules pending"
-  in paintBoldDash caps theme RoleChromeAccent "buildr"
-       <> " · " <> paintBoldDash caps theme role status
-       <> " · " <> modLabel <> meta
+   in paintBoldDash caps theme RoleChromeAccent "buildr"
+        <> " · "
+        <> paintBoldDash caps theme role status
+        <> " · "
+        <> modLabel
+        <> meta
 
 renderMetricsLine :: TerminalCaps -> Theme -> DashboardProjection -> DashboardOptions -> BuildModel -> Text
 renderMetricsLine caps theme proj opts model =
@@ -145,13 +153,13 @@ renderMetricsLine caps theme proj opts model =
         _ -> []
       overrunPart = case dpOverrunText proj of
         Just txt -> [paintRoleDash caps theme RoleStateOverrun txt]
-        Nothing  -> []
+        Nothing -> []
       errPart = [T.pack (show (dpErrors proj)) <> " errors" | dpErrors proj > 0]
       warnPart = [T.pack (show (dpWarnings proj)) <> " warnings" | dpWarnings proj > 0]
       progressPart =
-        if dpKnownModules proj > 0 && not (Map.null (doHistoryLoaded opts))
-          then [renderWeightedOverallBar caps theme 10 (\uid mn -> Map.lookup (uid, mn) (doHistoryLoaded opts)) model]
-          else []
+        [ renderWeightedOverallBar caps theme 10 (\uid mn -> Map.lookup (uid, mn) (doHistoryLoaded opts)) model
+        | dpKnownModules proj > 0 && not (Map.null (doHistoryLoaded opts))
+        ]
       etaPart = case dpOverallEtaMs proj of
         Just eta -> ["~" <> fmtDurMs eta <> " est. remaining (" <> T.pack (show (doUsualSamples opts)) <> " samples)"]
         Nothing
@@ -159,7 +167,7 @@ renderMetricsLine caps theme proj opts model =
               [T.pack (show (dpRemainingTimed proj)) <> " timed · " <> T.pack (show (dpRemainingUntimed proj)) <> " untimed"]
           | otherwise -> []
       parts = progressPart <> durPart <> overrunPart <> errPart <> warnPart <> etaPart
-  in if null parts then "awaiting observed timings" else T.intercalate " · " parts
+   in if null parts then "awaiting observed timings" else T.intercalate " · " parts
 
 renderTreeHeader :: TerminalCaps -> Theme -> Int -> Text
 renderTreeHeader caps theme hierW =
@@ -167,25 +175,39 @@ renderTreeHeader caps theme hierW =
 
 renderFooterLine :: TerminalCaps -> Theme -> GlyphSet -> Int -> Text
 renderFooterLine caps theme gs cols =
-  let g s = stateGlyphForSet gs s
+  let g = stateGlyphForSet gs
       wide =
-        g VisDone <> " done  "
-          <> g VisCompiling <> " compiling  "
-          <> g VisFailed <> " failed  "
-          <> g VisBlocked <> " blocked  "
-          <> g VisSkipped <> " skipped  "
-          <> g VisWaiting <> " waiting  "
-          <> g VisNotReached <> " not reached"
+        g VisDone
+          <> " done  "
+          <> g VisCompiling
+          <> " compiling  "
+          <> g VisFailed
+          <> " failed  "
+          <> g VisBlocked
+          <> " blocked  "
+          <> g VisSkipped
+          <> " skipped  "
+          <> g VisWaiting
+          <> " waiting  "
+          <> g VisNotReached
+          <> " not reached"
       compact =
-        g VisDone <> " done "
-          <> g VisCompiling <> " compile "
-          <> g VisFailed <> " fail "
-          <> g VisBlocked <> " block "
-          <> g VisSkipped <> " skip "
-          <> g VisWaiting <> " wait "
-          <> g VisNotReached <> " unreached"
+        g VisDone
+          <> " done "
+          <> g VisCompiling
+          <> " compile "
+          <> g VisFailed
+          <> " fail "
+          <> g VisBlocked
+          <> " block "
+          <> g VisSkipped
+          <> " skip "
+          <> g VisWaiting
+          <> " wait "
+          <> g VisNotReached
+          <> " unreached"
       txt = if T.length (asciiFor gs wide) <= cols then wide else compact
-  in paintRoleDash caps theme RoleChromeMutedStrong txt
+   in paintRoleDash caps theme RoleChromeMutedStrong txt
 
 compactAnalytics :: DashboardProjection -> [Text]
 compactAnalytics proj =
@@ -205,18 +227,16 @@ renderTopTimingsLine :: DashboardProjection -> Maybe Text
 renderTopTimingsLine proj = case dpTopTimings proj of
   [] -> Nothing
   xs ->
-    let items = [ sanPlain (unModuleName mn) <> " " <> fmtDurMs ms | ((_, mn), ms) <- xs ]
-        more = if dpOmittedTimings proj > 0
-                 then ["+" <> T.pack (show (dpOmittedTimings proj)) <> " others"]
-                 else []
-    in Just ("top timings: " <> T.intercalate " · " (items <> more))
+    let items = [sanPlain (unModuleName mn) <> " " <> fmtDurMs ms | ((_, mn), ms) <- xs]
+        more = ["+" <> T.pack (show (dpOmittedTimings proj)) <> " others" | dpOmittedTimings proj > 0]
+     in Just ("top timings: " <> T.intercalate " · " (items <> more))
 
 renderPhaseLine :: DashboardProjection -> Maybe Text
 renderPhaseLine proj = case dpPhases proj of
   [] -> Nothing
   xs ->
-    let parts = [ psLabel p <> " " <> T.pack (show (psPercent p)) <> "%" | p <- xs ]
-    in Just ("reported compiler phase work: " <> T.intercalate " · " parts)
+    let parts = [psLabel p <> " " <> T.pack (show (psPercent p)) <> "%" | p <- xs]
+     in Just ("reported compiler phase work: " <> T.intercalate " · " parts)
 
 renderCriticalPathLine :: DashboardProjection -> Maybe Text
 renderCriticalPathLine proj = case dpCriticalPath proj of
@@ -228,11 +248,12 @@ renderCriticalPathLine proj = case dpCriticalPath proj of
     Just "longest measured module: unavailable"
   CpPath (CriticalPathInfo dur _ partial incomplete estN) ->
     let prefix = if estN > 0 then "~" else ""
-        quals = catMaybes
-          [ if partial then Just "partial graph" else Nothing
-          , if incomplete then Just "incomplete timings" else Nothing
-          , if estN > 0 then Just (T.pack (show estN) <> " est. nodes") else Nothing
-          ]
+        quals =
+          catMaybes
+            [ if partial then Just "partial graph" else Nothing
+            , if incomplete then Just "incomplete timings" else Nothing
+            , if estN > 0 then Just (T.pack (show estN) <> " est. nodes") else Nothing
+            ]
         qualTxt = if null quals then "" else " (" <> T.intercalate ", " quals <> ")"
         label = if partial then "known dependency path >= " else "dependency path "
-    in Just (label <> prefix <> fmtDurMs dur <> qualTxt)
+     in Just (label <> prefix <> fmtDurMs dur <> qualTxt)

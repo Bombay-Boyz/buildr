@@ -14,10 +14,12 @@ module Buildr.Signal
   , withKillOnCloseJob
   , withProcessGroupSignals
   , withWindowResizeHandler
+
     -- * Terminal State Restoration
   , setupTerminal
   , restoreTerminal
   , withTerminalRestored
+
     -- * Cancellation Outcomes
   , markModelCancelled
   , formatCancellationSummary
@@ -46,7 +48,7 @@ import Buildr.View (renderSummaryBlock)
 import Control.Exception (bracket_)
 import Control.Monad (when)
 import Data.Int (Int64)
-import qualified Data.Map.Strict as Map
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import System.IO
   ( BufferMode (..)
@@ -83,30 +85,31 @@ withTerminalRestored isTty =
 
 -- | Updates the pure model to record cancellation per §20 (audit F-06).
 markModelCancelled :: BuildModel -> BuildModel
-markModelCancelled model = model
-  { bmLifecycle = BuildFinished BuildCancelled
-  , bmBusySlots = 0
-  , bmUnits     = Map.map settleUnit (bmUnits model)
-  }
-  where
-    settleMod m = case miStatus m of
-      ModPending     -> m { miStatus = ModNotReached }
-      ModCompiling _ -> m { miStatus = ModNotReached }
-      _              -> m
-    isUnfinished m = case miStatus m of
-      ModPending     -> True
-      ModCompiling _ -> True
-      _              -> False
-    settleUnit u =
-      let hasUnfinished = any isUnfinished (Map.elems (uiModules u))
-      in case uiStatus u of
-           UnitPlanned | hasUnfinished ->
-             u { uiStatus = UnitStopped, uiModules = Map.map settleMod (uiModules u) }
-           UnitBuilding _ ->
-             u { uiStatus = UnitStopped, uiModules = Map.map settleMod (uiModules u) }
-           _ -> u
+markModelCancelled model =
+  model
+    { bmLifecycle = BuildFinished BuildCancelled
+    , bmBusySlots = 0
+    , bmUnits = Map.map settleUnit (bmUnits model)
+    }
+ where
+  settleMod m = case miStatus m of
+    ModPending -> m{miStatus = ModNotReached}
+    ModCompiling _ -> m{miStatus = ModNotReached}
+    _ -> m
+  isUnfinished m = case miStatus m of
+    ModPending -> True
+    ModCompiling _ -> True
+    _ -> False
+  settleUnit u =
+    let hasUnfinished = any isUnfinished (Map.elems (uiModules u))
+     in case uiStatus u of
+          UnitPlanned
+            | hasUnfinished ->
+                u{uiStatus = UnitStopped, uiModules = Map.map settleMod (uiModules u)}
+          UnitBuilding _ ->
+            u{uiStatus = UnitStopped, uiModules = Map.map settleMod (uiModules u)}
+          _ -> u
 
 -- | Formats an honest partial summary block documenting completed modules and elapsed time.
 formatCancellationSummary :: BuildModel -> Int64 -> Text
-formatCancellationSummary model wallNs =
-  renderSummaryBlock (markModelCancelled model) wallNs
+formatCancellationSummary = renderSummaryBlock . markModelCancelled

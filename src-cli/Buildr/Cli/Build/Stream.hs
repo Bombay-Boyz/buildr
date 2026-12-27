@@ -43,12 +43,12 @@ import Buildr.Model
 import Buildr.Terminal.Sanitize (SanitizePolicy, sanitize, sanitizeLine, unSafeText)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_)
 import Control.Monad (unless, when)
-import Data.Int (Int64)
 import Data.IORef (IORef, readIORef, writeIORef)
-import qualified Data.Map.Strict as Map (elems, lookup)
+import Data.Int (Int64)
+import Data.Map.Strict qualified as Map (elems, lookup)
 import Data.Text (Text)
-import qualified Data.Text as T (null, pack, strip, unlines)
-import qualified Data.Text.IO as TIO (hGetLine, hPutStrLn)
+import Data.Text qualified as T (null, pack, strip, unlines)
+import Data.Text.IO qualified as TIO (hGetLine, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory)
@@ -69,10 +69,11 @@ import System.IO
 -- (diagnostics, summaries, comparisons, cancellation, errors) routes to
 -- 'stderr' so 'stdout' remains strictly Event Protocol v1 JSONL.
 data OutputPlan = OutputPlan
-  { opJsonStdout  :: !Bool
+  { opJsonStdout :: !Bool
   , opHumanHandle :: !Handle
-  , opLiveTui     :: !Bool
-  } deriving stock (Eq, Show)
+  , opLiveTui :: !Bool
+  }
+  deriving stock (Eq, Show)
 
 -- | Purely computes how JSONL events, human diagnostics/summaries, and the
 -- live TUI frame are routed for the given @--json@ sink, 'ViewMode', and
@@ -80,12 +81,12 @@ data OutputPlan = OutputPlan
 makeOutputPlan :: Maybe FilePath -> ViewMode -> Bool -> OutputPlan
 makeOutputPlan jsonSink mode stdoutIsTty =
   let isJsonStdout = jsonSink == Just "-"
-      canLive      = stdoutIsTty && not isJsonStdout && mode /= ViewPlain
-  in OutputPlan
-       { opJsonStdout  = isJsonStdout
-       , opHumanHandle = if isJsonStdout then stderr else stdout
-       , opLiveTui     = canLive
-       }
+      canLive = stdoutIsTty && not isJsonStdout && mode /= ViewPlain
+   in OutputPlan
+        { opJsonStdout = isJsonStdout
+        , opHumanHandle = if isJsonStdout then stderr else stdout
+        , opLiveTui = canLive
+        }
 
 -- | Opens an optional trace/JSON sink once in 'WriteMode' (or reuses 'stdout'
 -- when @allowStdout@ is 'True' and the path is @\"-\"@) so each build emits a
@@ -143,11 +144,11 @@ readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef = do
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =
   let inUnit u = miStatus <$> Map.lookup modName (uiModules u)
-  in case Map.lookup uid (bmUnits m) >>= inUnit of
-       Just st -> Just st
-       Nothing -> case [ st | u <- Map.elems (bmUnits m), Just st <- [inUnit u] ] of
-                    [st] -> Just st
-                    _    -> Nothing
+   in case Map.lookup uid (bmUnits m) >>= inUnit of
+        Just st -> Just st
+        Nothing -> case [st | u <- Map.elems (bmUnits m), Just st <- [inUnit u]] of
+          [st] -> Just st
+          _ -> Nothing
 
 -- | Event sink routing typed-hole suggestions through 'LiveConsole' with
 -- glyph-tier ASCII transliteration so live TUI frames are never corrupted
@@ -160,14 +161,15 @@ onIpcEventWithConsole sanPol console glyphs hctx modelVar cacheVar record explai
       case lookupModule uid modName m' of
         Just (ModDone ms alloc) -> do
           let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx)
-          modifyMVar_ cacheVar (\c -> pure (insertTiming key ms alloc c))
+          modifyMVar_ cacheVar (pure . insertTiming key ms alloc)
         _ -> pure ()
     PayloadDiagnostic _ diag | explainHoles -> do
       let fits = parseHoleFits (diagMessage diag <> diagHints diag)
       unless (null fits) $ do
-        let block = T.unlines $
-              ("  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
-              : [ "    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f | f <- fits ]
+        let block =
+              T.unlines $
+                ("  [Typed-hole suggestions for " <> T.pack (spanFile (diagSpan diag)) <> ":]")
+                  : ["    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f | f <- fits]
         consolePrintAbove console (sanitize sanPol (asciiFor glyphs block))
     _ -> pure ()
   record ev
@@ -184,7 +186,7 @@ onIpcEvent sanPol humanH hctx modelVar cacheVar record explainHoles ev = do
       case lookupModule uid modName m' of
         Just (ModDone ms alloc) -> do
           let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx)
-          modifyMVar_ cacheVar (\c -> pure (insertTiming key ms alloc c))
+          modifyMVar_ cacheVar (pure . insertTiming key ms alloc)
         _ -> pure ()
     PayloadDiagnostic _ diag | explainHoles -> do
       let fits = parseHoleFits (diagMessage diag <> diagHints diag)

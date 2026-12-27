@@ -1,5 +1,6 @@
 {-# LANGUAGE CApiFFI #-}
 {-# LANGUAGE InterruptibleFFI #-}
+
 -- |
 -- Module      : Buildr.Platform.Win32
 -- Description : Consolidated Windows FFI bindings using CApiFFI (audit M-07).
@@ -17,12 +18,14 @@ module Buildr.Platform.Win32
     c_GetStdHandle
   , c_GetConsoleMode
   , c_SetConsoleMode
+
     -- * Job Objects
   , c_CreateJobObjectW
   , c_SetInformationJobObject
   , c_AssignProcessToJobObject
   , c_OpenProcess
   , closeHandleSafe
+
     -- * Named Pipes & Overlapped I/O (M-10)
   , c_ConnectNamedPipe
   , c_PeekNamedPipe
@@ -37,6 +40,7 @@ module Buildr.Platform.Win32
   , c_CancelIoEx
   , c_GetOverlappedResult
   , c_GetOverlappedResultNow
+
     -- * Process Identity & Owner-Only Security Attributes (M-09)
   , c_GetCurrentProcessId
   , withOwnerOnlySecurityAttributes
@@ -44,7 +48,7 @@ module Buildr.Platform.Win32
 
 import Buildr.Exception (ignoreSync)
 import Control.Exception (bracket, bracket_)
-import Control.Monad (when)
+import Control.Monad (void, when)
 import Data.Word (Word32)
 import Foreign.C.String (withCWString)
 import Foreign.C.Types (CInt (..), CULong (..))
@@ -119,8 +123,8 @@ foreign import capi "windows.h GetCurrentProcessId"
   c_GetCurrentProcessId :: IO Word32
 
 foreign import capi "sddl.h ConvertStringSecurityDescriptorToSecurityDescriptorW"
-  c_ConvertStringSecurityDescriptorToSecurityDescriptorW
-    :: Ptr () -> Word32 -> Ptr (Ptr ()) -> Ptr CULong -> IO CInt
+  c_ConvertStringSecurityDescriptorToSecurityDescriptorW ::
+    Ptr () -> Word32 -> Ptr (Ptr ()) -> Ptr CULong -> IO CInt
 
 foreign import capi "windows.h LocalFree"
   c_LocalFree :: Ptr () -> IO (Ptr ())
@@ -140,21 +144,25 @@ withOwnerOnlySecurityAttributes action =
       sddlRevision1 = 1
       ptrSize = sizeOf (nullPtr :: Ptr ())
       saSize = 3 * ptrSize
-  in withCWString sddl $ \wstr ->
-       alloca $ \sdOutPtr -> do
-         poke sdOutPtr nullPtr
-         ok <- c_ConvertStringSecurityDescriptorToSecurityDescriptorW
-                 (castPtr wstr) sddlRevision1 sdOutPtr nullPtr
-         if ok == 0
-           then action Nothing
-           else bracket (peek sdOutPtr) freeSd $ \sd ->
-             if sd == nullPtr
-               then action Nothing
-               else allocaBytes saSize $ \saBuf -> do
-                 fillBytes saBuf 0 saSize
-                 pokeByteOff saBuf 0 (fromIntegral saSize :: Word32)
-                 pokeByteOff saBuf ptrSize sd
-                 pokeByteOff saBuf (2 * ptrSize) (0 :: Word32)
-                 bracket_ (pure ()) (pure ()) (action (Just (castPtr saBuf)))
-  where
-    freeSd sd = when (sd /= nullPtr) (ignoreSync (c_LocalFree sd >> pure ()))
+   in withCWString sddl $ \wstr ->
+        alloca $ \sdOutPtr -> do
+          poke sdOutPtr nullPtr
+          ok <-
+            c_ConvertStringSecurityDescriptorToSecurityDescriptorW
+              (castPtr wstr)
+              sddlRevision1
+              sdOutPtr
+              nullPtr
+          if ok == 0
+            then action Nothing
+            else bracket (peek sdOutPtr) freeSd $ \sd ->
+              if sd == nullPtr
+                then action Nothing
+                else allocaBytes saSize $ \saBuf -> do
+                  fillBytes saBuf 0 saSize
+                  pokeByteOff saBuf 0 (fromIntegral saSize :: Word32)
+                  pokeByteOff saBuf ptrSize sd
+                  pokeByteOff saBuf (2 * ptrSize) (0 :: Word32)
+                  bracket_ (pure ()) (pure ()) (action (Just (castPtr saBuf)))
+ where
+  freeSd sd = when (sd /= nullPtr) (ignoreSync (void (c_LocalFree sd)))

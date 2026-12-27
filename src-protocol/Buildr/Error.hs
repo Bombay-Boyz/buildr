@@ -19,6 +19,7 @@ module Buildr.Error
   , IpcError (..)
   , ConfigError (..)
   , PersistError (..)
+
     -- * Error Formatting
   , describeError
   , describePlanError
@@ -28,46 +29,46 @@ module Buildr.Error
   ) where
 
 import Data.Text (Text)
-import qualified Data.Text as T
+import Data.Text qualified as T
 
 -- | Closed sum of failures encountered when discovering and parsing Cabal's plan.json.
 data PlanError
-  = PlanJsonNotFound !FilePath
-  -- ^ Raised when 'dist-newstyle/cache/plan.json' cannot be found on disk.
-  | PlanJsonParseFailure !FilePath !Text
-  -- ^ Raised when JSON decoding of plan.json fails at the given path with a parser message.
+  = -- | Raised when 'dist-newstyle/cache/plan.json' cannot be found on disk.
+    PlanJsonNotFound !FilePath
+  | -- | Raised when JSON decoding of plan.json fails at the given path with a parser message.
+    PlanJsonParseFailure !FilePath !Text
   deriving stock (Eq, Show)
 
 -- | Closed sum of Unix domain socket / named pipe transport failures.
 data IpcError
-  = IpcSocketCreationFailed !FilePath !Text
-  -- ^ Raised when creating the IPC server socket fails at the given path.
-  | IpcClientConnectionFailed !FilePath !Text
-  -- ^ Raised when a wrapper process fails to connect to the parent socket.
+  = -- | Raised when creating the IPC server socket fails at the given path.
+    IpcSocketCreationFailed !FilePath !Text
+  | -- | Raised when a wrapper process fails to connect to the parent socket.
+    IpcClientConnectionFailed !FilePath !Text
   deriving stock (Eq, Show)
 
 -- | Closed sum of configuration, environment, and CLI validation errors.
 data ConfigError
-  = ConfigUnsupportedGhcVersion !Text
-  -- ^ Raised when the project GHC version is older than the required 9.10 base.
-  | ConfigUnsupportedCabalVersion !Text
-  -- ^ Raised when the detected cabal-install version falls outside supported bounds.
-  | ConfigInvalidOption !Text
-  -- ^ Raised when an unrecognised or mutually exclusive configuration option is provided.
-  | ConfigParseError !FilePath !Text
-  -- ^ Raised when parsing a configuration file fails at the given path.
-  | ConfigFileReadError !FilePath !Text
-  -- ^ Raised when reading a configuration file fails due to an I/O error.
-  | ConfigDuplicateTraceSink !FilePath !FilePath
-  -- ^ Raised when @--record@ and @--json@ point to the same output sink.
+  = -- | Raised when the project GHC version is older than the required 9.10 base.
+    ConfigUnsupportedGhcVersion !Text
+  | -- | Raised when the detected cabal-install version falls outside supported bounds.
+    ConfigUnsupportedCabalVersion !Text
+  | -- | Raised when an unrecognised or mutually exclusive configuration option is provided.
+    ConfigInvalidOption !Text
+  | -- | Raised when parsing a configuration file fails at the given path.
+    ConfigParseError !FilePath !Text
+  | -- | Raised when reading a configuration file fails due to an I/O error.
+    ConfigFileReadError !FilePath !Text
+  | -- | Raised when @--record@ and @--json@ point to the same output sink.
+    ConfigDuplicateTraceSink !FilePath !FilePath
   deriving stock (Eq, Show)
 
 -- | Closed sum of persistent cache/summary storage and advisory-lock errors.
 data PersistError
-  = PersistLockTimeout !FilePath !Int
-  -- ^ Raised when acquiring an advisory file lock exceeds the budget (microseconds).
-  | PersistIoFailure !FilePath !Text
-  -- ^ Raised when reading, writing, or locking a persistent file fails.
+  = -- | Raised when acquiring an advisory file lock exceeds the budget (microseconds).
+    PersistLockTimeout !FilePath !Int
+  | -- | Raised when reading, writing, or locking a persistent file fails.
+    PersistIoFailure !FilePath !Text
   deriving stock (Eq, Show)
 
 -- | The canonical top-level error type partitioning failures by pipeline stage.
@@ -107,15 +108,20 @@ describeConfigError = \case
   ConfigFileReadError path reason ->
     "Failed to read configuration file at " <> T.pack path <> ": " <> reason
   ConfigDuplicateTraceSink pathA pathB ->
-    "Duplicate trace sink: --record (" <> T.pack pathA
-      <> ") and --json (" <> T.pack pathB <> ") resolve to the same path."
+    "Duplicate trace sink: --record ("
+      <> T.pack pathA
+      <> ") and --json ("
+      <> T.pack pathB
+      <> ") resolve to the same path."
 
 -- | Renders a human-readable, descriptive explanation of any 'PersistError'.
 describePersistError :: PersistError -> Text
 describePersistError = \case
   PersistLockTimeout path budgetUs ->
-    "Timed out after " <> T.pack (show (budgetUs `div` 1000))
-      <> " ms waiting for file lock: " <> T.pack path
+    "Timed out after "
+      <> T.pack (show (budgetUs `div` 1000))
+      <> " ms waiting for file lock: "
+      <> T.pack path
   PersistIoFailure path reason ->
     "Persistence failure at " <> T.pack path <> ": " <> reason
 
@@ -123,6 +129,6 @@ describePersistError = \case
 -- Guarantees complete, informative error output without stringly typing.
 describeError :: BuildrError -> Text
 describeError = \case
-  BuildrIpcError e     -> describeIpcError e
-  BuildrConfigError e  -> describeConfigError e
+  BuildrIpcError e -> describeIpcError e
+  BuildrConfigError e -> describeConfigError e
   BuildrPersistError e -> describePersistError e

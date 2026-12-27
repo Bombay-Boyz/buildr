@@ -34,32 +34,35 @@ module Buildr.Caps
 
 import Buildr.Editor (pathToFileUri)
 import Buildr.Event
-    ( DiagnosticPayload(..),
-      DiagnosticSeverity(..),
-      ErrorStyle(..),
-      SourceSpan(..),
-      spanKnown,
-      spanLocation )
+  ( DiagnosticPayload (..)
+  , DiagnosticSeverity (..)
+  , ErrorStyle (..)
+  , SourceSpan (..)
+  , spanKnown
+  , spanLocation
+  )
 import Buildr.Grammar
-    ( asciiFor,
-      pureDetectGlyphSet,
-      GlyphSet(GlyphRichUnicode),
-      ViewMode(ViewZen) )
-import Buildr.Terminal.Sanitize ( SanitizePolicy(SgrOnly, StripAll), sanitize, unSafeText )
-import Buildr.Theme ( ColorDepth(..) )
-import Data.Char ( isDigit, ord )
-import Data.List ( isInfixOf )
-import Data.Maybe ( fromMaybe )
-import Data.Text ( Text )
-import Data.Word ( Word64 )
-import Text.Read ( readMaybe )
-import qualified Data.Text as T ( filter, pack, unlines )
+  ( GlyphSet (GlyphRichUnicode)
+  , ViewMode (ViewZen)
+  , asciiFor
+  , pureDetectGlyphSet
+  )
+import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitize, unSafeText)
+import Buildr.Theme (ColorDepth (..))
+import Data.Char (isDigit, ord)
+import Data.List (isInfixOf)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T (filter, pack, unlines)
+import Data.Word (Word64)
+import Text.Read (readMaybe)
 
 -- | Current terminal row and column count.
 data TerminalDimensions = TerminalDimensions
   { tdRows :: !Int
   , tdCols :: !Int
-  } deriving stock (Eq, Show)
+  }
+  deriving stock (Eq, Show)
 
 -- | Sensible fallback terminal geometry (24 rows x 80 columns).
 defaultDimensions :: TerminalDimensions
@@ -69,17 +72,17 @@ defaultDimensions = TerminalDimensions 24 80
 effectiveViewMode :: ViewMode -> TerminalDimensions -> ViewMode
 effectiveViewMode activeMode dims
   | tdRows dims < 10 = ViewZen
-  | otherwise        = activeMode
+  | otherwise = activeMode
 
 -- | Recalculates progress bar dimensions to match available terminal column width.
 calculateDynamicBarWidth :: Int -> Int
 calculateDynamicBarWidth cols
   -- VIS-2 slim geometry: with eighth-block glyphs 10 cells already give 80
   -- steps; the reclaimed columns go to module names, phase and memory.
-  | cols < 60  = 6
+  | cols < 60 = 6
   | cols < 100 = 10
   | cols < 140 = 12
-  | otherwise  = 16
+  | otherwise = 16
 
 -- | Canonical live render frame cap (15 fps per Dashboard Rev 1.2 §14/§19).
 targetRenderFps :: Int
@@ -100,14 +103,22 @@ estimateCpuUsageAtTargetFps frameMs =
 
 -- | Terminal emulator feature support matrix detected from environment and TERM capabilities.
 data TerminalCaps = TerminalCaps
-  { tcOsc8Hyperlinks :: !Bool        -- ^ OSC 8 clickable file:// and https:// links
-  , tcUndercurl      :: !Bool        -- ^ SGR 4:3 wavy undercurl and SGR 58 color
-  , tcOsc9Progress   :: !Bool        -- ^ OSC 9;4 taskbar/tab progress updates
-  , tcTrueColor      :: !Bool        -- ^ 24-bit RGB truecolor support (legacy/backward-compatibility)
-  , tcColorEnabled   :: !Bool        -- ^ General ANSI escape sequence enablement
-  , tcColorDepth     :: !ColorDepth  -- ^ Exact supported color depth tier (§17)
-  , tcGlyphSet       :: !GlyphSet    -- ^ Character and font rendering capability (§11)
-  } deriving stock (Eq, Show)
+  { tcOsc8Hyperlinks :: !Bool
+  -- ^ OSC 8 clickable file:// and https:// links
+  , tcUndercurl :: !Bool
+  -- ^ SGR 4:3 wavy undercurl and SGR 58 color
+  , tcOsc9Progress :: !Bool
+  -- ^ OSC 9;4 taskbar/tab progress updates
+  , tcTrueColor :: !Bool
+  -- ^ 24-bit RGB truecolor support (legacy/backward-compatibility)
+  , tcColorEnabled :: !Bool
+  -- ^ General ANSI escape sequence enablement
+  , tcColorDepth :: !ColorDepth
+  -- ^ Exact supported color depth tier (§17)
+  , tcGlyphSet :: !GlyphSet
+  -- ^ Character and font rendering capability (§11)
+  }
+  deriving stock (Eq, Show)
 
 -- | Minimalist baseline capabilities with no advanced sequences.
 defaultCaps :: TerminalCaps
@@ -135,18 +146,18 @@ pureDetectColorDepth env
   | isForceOn "FORCE_COLOR" || isForceOn "CLICOLOR_FORCE" = DepthAnsi16
   -- 8. Dumb terminal
   | otherwise = DepthMonochrome
-  where
-    getEnv k = fromMaybe "" (lookup k env)
-    hasEnv k = case lookup k env of
-      Just v  -> not (null v)
-      Nothing -> False
-    isForceOn k = case lookup k env of
-      Just v  -> not (null v) && v /= "0"
-      Nothing -> False
-    termProg = getEnv "TERM_PROGRAM"
-    term = getEnv "TERM"
-    isModernTrueColorTerminal =
-      termProg `elem` ["ghostty", "Ghostty", "iTerm.app", "WezTerm", "vscode", "alacritty"]
+ where
+  getEnv k = fromMaybe "" (lookup k env)
+  hasEnv k = case lookup k env of
+    Just v -> not (null v)
+    Nothing -> False
+  isForceOn k = case lookup k env of
+    Just v -> not (null v) && v /= "0"
+    Nothing -> False
+  termProg = getEnv "TERM_PROGRAM"
+  term = getEnv "TERM"
+  isModernTrueColorTerminal =
+    termProg `elem` ["ghostty", "Ghostty", "iTerm.app", "WezTerm", "vscode", "alacritty"]
       || term `elem` ["xterm-ghostty", "xterm-kitty"]
       || hasEnv "WT_SESSION"
 
@@ -172,25 +183,23 @@ pureDetectCaps env
           supportsOsc8 = isGhostty || isIterm || isVscode || isKitty || hasWt || isModernVte || termProg == "alacritty"
           supportsUndercurl = isGhostty || isIterm || isKitty || isVscode || hasWt || isModernVte
           supportsOsc9 = isGhostty || isIterm || hasWt || isVscode
-      in TerminalCaps
-           { tcOsc8Hyperlinks = supportsOsc8
-           , tcUndercurl      = supportsUndercurl
-           , tcOsc9Progress   = supportsOsc9
-           , tcTrueColor      = hasTrueColor
-           , tcColorEnabled   = colorEnabled
-           , tcColorDepth     = depth
-           , tcGlyphSet       = glyphSet
-           }
-  where
-    getEnv k = case lookup k env of
-      Just v  -> v
-      Nothing -> ""
-    hasEnv k = case lookup k env of
-      Just v  -> not (null v)
-      Nothing -> False
-    parseVte str =
-      let digits = takeWhile isDigit str
-      in if null digits then 0 else fromMaybe 0 (readMaybe digits :: Maybe Int)
+       in TerminalCaps
+            { tcOsc8Hyperlinks = supportsOsc8
+            , tcUndercurl = supportsUndercurl
+            , tcOsc9Progress = supportsOsc9
+            , tcTrueColor = hasTrueColor
+            , tcColorEnabled = colorEnabled
+            , tcColorDepth = depth
+            , tcGlyphSet = glyphSet
+            }
+ where
+  getEnv k = fromMaybe "" (lookup k env)
+  hasEnv k = case lookup k env of
+    Just v -> not (null v)
+    Nothing -> False
+  parseVte str =
+    let digits = takeWhile isDigit str
+     in if null digits then 0 else fromMaybe 0 (readMaybe digits :: Maybe Int)
 
 -- | Generates an OSC 8 clickable hyperlink sequence, stripping ESC/BEL/control
 -- characters from both URL and label to prevent escape injection (audit F-14).
@@ -198,19 +207,19 @@ formatOsc8Link :: Text -> Text -> Text
 formatOsc8Link url text =
   let safeUrl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) url
       safeLbl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) text
-  in "\ESC]8;;" <> safeUrl <> "\ESC\\" <> safeLbl <> "\ESC]8;;\ESC\\"
+   in "\ESC]8;;" <> safeUrl <> "\ESC\\" <> safeLbl <> "\ESC]8;;\ESC\\"
 
 -- | Formats a clickable percent-encoded file:// URL hyperlink if supported (audit F-14).
 formatFileHyperlink :: TerminalCaps -> FilePath -> Text -> Text
 formatFileHyperlink caps path label
   | tcOsc8Hyperlinks caps = formatOsc8Link (pathToFileUri path) label
-  | otherwise             = label
+  | otherwise = label
 
 -- | Formats a clickable documentation URL hyperlink if supported.
 formatDocHyperlink :: TerminalCaps -> Text -> Text
 formatDocHyperlink caps url
   | tcOsc8Hyperlinks caps = formatOsc8Link url url
-  | otherwise             = url
+  | otherwise = url
 
 -- | Emits SGR 4:3 undercurl with SGR 58 underline RGB colour and standard
 -- SGR 59 underline-colour reset (audit F-14).
@@ -221,7 +230,7 @@ formatUndercurl caps (r, g, b) text
       let rS = T.pack (show r)
           gS = T.pack (show g)
           bS = T.pack (show b)
-      in "\ESC[4:3m\ESC[58;2;" <> rS <> ";" <> gS <> ";" <> bS <> "m" <> text <> "\ESC[59m\ESC[4:0m"
+       in "\ESC[4:3m\ESC[58;2;" <> rS <> ";" <> gS <> ";" <> bS <> "m" <> text <> "\ESC[59m\ESC[4:0m"
   | otherwise = "\ESC[4m" <> text <> "\ESC[24m"
 
 -- | Taskbar/tab progress states for modern terminal emulators (OSC 9;4).
@@ -240,55 +249,64 @@ formatOsc9Progress caps st pct
   | otherwise =
       let clamped = max 0 (min 100 pct)
           cmdCode = case st of
-            TaskbarClear         -> "0;0"
-            TaskbarNormal        -> "1;" <> T.pack (show clamped)
-            TaskbarError         -> "2;" <> T.pack (show clamped)
+            TaskbarClear -> "0;0"
+            TaskbarNormal -> "1;" <> T.pack (show clamped)
+            TaskbarError -> "2;" <> T.pack (show clamped)
             TaskbarIndeterminate -> "3;0"
-            TaskbarPaused        -> "4;" <> T.pack (show clamped)
-      in "\ESC]9;4;" <> cmdCode <> "\ESC\\"
+            TaskbarPaused -> "4;" <> T.pack (show clamped)
+       in "\ESC]9;4;" <> cmdCode <> "\ESC\\"
 
 -- | Formats a diagnostic using detected terminal capabilities for hyperlinks and undercurls.
 formatDiagnosticWithCaps :: TerminalCaps -> ErrorStyle -> DiagnosticPayload -> Text
-formatDiagnosticWithCaps caps style diag = asciiFor (tcGlyphSet caps) $
-  let sanPol = if tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
-      san = unSafeText . sanitize sanPol
-      span' = diagSpan diag
-      rawLoc = san (spanLocation span')
-      loc = if spanKnown span' then formatFileHyperlink caps (spanFile span') rawLoc else rawLoc
+formatDiagnosticWithCaps caps style diag =
+  asciiFor (tcGlyphSet caps) $
+    let sanPol = if tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
+        san = unSafeText . sanitize sanPol
+        span' = diagSpan diag
+        rawLoc = san (spanLocation span')
+        loc = if spanKnown span' then formatFileHyperlink caps (spanFile span') rawLoc else rawLoc
 
-      sevStr = case diagSeverity diag of
-        SeverityError   -> formatUndercurl caps (255, 95, 95) (if style == ErrorFriendly then "ERROR" else "error")
-        SeverityWarning -> formatUndercurl caps (255, 175, 0) (if style == ErrorFriendly then "WARNING" else "warning")
-        SeverityInfo    -> if style == ErrorFriendly then "INFO" else "info"
+        sevStr = case diagSeverity diag of
+          SeverityError -> formatUndercurl caps (255, 95, 95) (if style == ErrorFriendly then "ERROR" else "error")
+          SeverityWarning -> formatUndercurl caps (255, 175, 0) (if style == ErrorFriendly then "WARNING" else "warning")
+          SeverityInfo -> if style == ErrorFriendly then "INFO" else "info"
 
-      codeStr = case diagCode diag of
-        Just c  -> " [GHC-" <> T.pack (show c) <> "]"
-        Nothing -> ""
-      flagStr = case diagFlag diag of
-        Just f  -> " [" <> san f <> "]"
-        Nothing -> ""
+        codeStr = case diagCode diag of
+          Just c -> " [GHC-" <> T.pack (show c) <> "]"
+          Nothing -> ""
+        flagStr = case diagFlag diag of
+          Just f -> " [" <> san f <> "]"
+          Nothing -> ""
 
-      docUrl c = "https://errors.haskell.org/messages/GHC-" <> T.pack (show c)
-      docLink c = formatDocHyperlink caps (docUrl c)
-  in case style of
-       ErrorClassic ->
-         let header = loc <> ": " <> sevStr <> ":" <> codeStr <> flagStr
-             msgLines = map (("    " <>) . san) (diagMessage diag)
-             hintLines = map (\h -> "    • Help: " <> san h) (diagHints diag)
-             docLine = case diagCode diag of
-               Just c  -> ["    • Documentation: " <> docLink c <> " (derived)"]
-               Nothing -> []
-         in T.unlines ([header] <> msgLines <> hintLines <> docLine)
-       ErrorFriendly ->
-         let header = "┌─ " <> sevStr <> codeStr <> flagStr <> "\n"
-                   <> "│  Location: " <> loc <> "\n"
-                   <> "│"
-             msgLines = map (("│  " <>) . san) (diagMessage diag)
-             hintLines = if null (diagHints diag)
-                           then []
-                           else "│" : map (\h -> "│  • Suggestion: " <> san h) (diagHints diag)
-             docLine = case diagCode diag of
-               Just c  -> ["│  • Error docs: " <> docLink c <> " (derived)"]
-               Nothing -> []
-             footer = "└─────────────────────────────────────────────────────────────"
-         in T.unlines ([header] <> msgLines <> hintLines <> docLine <> [footer])
+        docUrl c = "https://errors.haskell.org/messages/GHC-" <> T.pack (show c)
+        docLink c = formatDocHyperlink caps (docUrl c)
+     in case style of
+          ErrorClassic ->
+            let header = loc <> ": " <> sevStr <> ":" <> codeStr <> flagStr
+                msgLines = map (("    " <>) . san) (diagMessage diag)
+                hintLines = map (\h -> "    • Help: " <> san h) (diagHints diag)
+                docLine = case diagCode diag of
+                  Just c -> ["    • Documentation: " <> docLink c <> " (derived)"]
+                  Nothing -> []
+             in T.unlines ([header] <> msgLines <> hintLines <> docLine)
+          ErrorFriendly ->
+            let header =
+                  "┌─ "
+                    <> sevStr
+                    <> codeStr
+                    <> flagStr
+                    <> "\n"
+                    <> "│  Location: "
+                    <> loc
+                    <> "\n"
+                    <> "│"
+                msgLines = map (("│  " <>) . san) (diagMessage diag)
+                hintLines =
+                  if null (diagHints diag)
+                    then []
+                    else "│" : map (\h -> "│  • Suggestion: " <> san h) (diagHints diag)
+                docLine = case diagCode diag of
+                  Just c -> ["│  • Error docs: " <> docLink c <> " (derived)"]
+                  Nothing -> []
+                footer = "└─────────────────────────────────────────────────────────────"
+             in T.unlines ([header] <> msgLines <> hintLines <> docLine <> [footer])

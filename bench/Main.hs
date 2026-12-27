@@ -51,7 +51,7 @@ import Buildr.View
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, evaluate, throwIO)
 import Data.Int (Int64)
-import qualified Data.Text as T
+import Data.Text qualified as T
 import System.Directory (removeDirectoryRecursive)
 import System.Timeout (timeout)
 import Test.Tasty.Bench (bench, bgroup, defaultMain, whnf, whnfIO)
@@ -63,15 +63,17 @@ main = do
   model1000 <- evaluate buildModel1000
   bracket setupIpc teardownIpc $ \(sessDir, _srv, var) ->
     defaultMain
-      [ bgroup "B1-diagnostic-pipeline"
+      [ bgroup
+          "B1-diagnostic-pipeline"
           [ bench "single-event-format-zen" $ whnf runB1Single sampleDiag
           , bench "batch-200" $ whnfIO (runB1Batch diags200)
           ]
       , bench "B2-ipc-event-roundtrip-100" $
           whnfIO (runB2RoundTrips (sessionEndpoint sessDir) var 100)
-      , bgroup "B8-render-1000-modules"
-          [ bench "graph"  $ whnf (T.length . renderGraphViewWithDims defaultDimensions Nothing) model1000
-          , bench "zen"    $ whnf (T.length . renderZenView) model1000
+      , bgroup
+          "B8-render-1000-modules"
+          [ bench "graph" $ whnf (T.length . renderGraphViewWithDims defaultDimensions Nothing) model1000
+          , bench "zen" $ whnf (T.length . renderZenView) model1000
           , bench "mosaic" $ whnf (T.length . renderMosaicViewWithDims defaultDimensions) model1000
           , bench "linear" $ whnf (T.length . renderLinearView) model1000
           ]
@@ -107,18 +109,18 @@ runB1Single :: DiagnosticPayload -> Int
 runB1Single d =
   let ev = mkEvent 0 0 SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
       m' = applyEvent initialModel ev
-  in T.length (formatDiagnostic d) + T.length (renderZenView m')
+   in T.length (formatDiagnostic d) + T.length (renderZenView m')
 
 runB1Batch :: [DiagnosticPayload] -> IO Int
 runB1Batch = go initialModel 0 0
-  where
-    go _ _ acc [] = pure acc
-    go !model !i acc (d : ds) = do
-      let ev = mkEvent (i :: Int64) i SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
-      model' <- evaluate (applyEvent model ev)
-      n1 <- evaluate (T.length (formatDiagnostic d))
-      n2 <- evaluate (T.length (renderZenView model'))
-      go model' (i + 1) (acc + n1 + n2) ds
+ where
+  go _ _ acc [] = pure acc
+  go !model !i acc (d : ds) = do
+    let ev = mkEvent (i :: Int64) i SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
+    model' <- evaluate (applyEvent model ev)
+    n1 <- evaluate (T.length (formatDiagnostic d))
+    n2 <- evaluate (T.length (renderZenView model'))
+    go model' (i + 1) (acc + n1 + n2) ds
 
 setupIpc :: IO (FilePath, IpcServerHandle, MVar ())
 setupIpc = do
@@ -141,21 +143,26 @@ teardownIpc (sessDir, srv, _) = do
 
 runB2RoundTrips :: FilePath -> MVar () -> Int -> IO Int
 runB2RoundTrips endpoint var count = go 1 0
-  where
-    go !i !acc
-      | i > count = pure acc
-      | otherwise = do
-          let ev :: Event
-              ev = mkEvent (fromIntegral i) 0 SrcGhc ValueObserved
+ where
+  go !i !acc
+    | i > count = pure acc
+    | otherwise = do
+        let ev :: Event
+            ev =
+              mkEvent
+                (fromIntegral i)
+                0
+                SrcGhc
+                ValueObserved
                 (PayloadModuleStarted "u1" (ModuleName ("Mod." <> T.pack (show i))) i count ("src/Mod" <> show i <> ".hs") ("obj" <> show i <> ".o") Nothing)
-          sendRes <- sendIpcEvent endpoint ev
-          case sendRes of
-            Left err -> throwIO (userError ("IPC send failed: " <> T.unpack (describeIpcError err)))
-            Right () -> do
-              mGot <- timeout 2_000_000 (takeMVar var)
-              case mGot of
-                Nothing -> throwIO (userError "IPC receive timed out after 2s")
-                Just () -> go (i + 1) (acc + 1)
+        sendRes <- sendIpcEvent endpoint ev
+        case sendRes of
+          Left err -> throwIO (userError ("IPC send failed: " <> T.unpack (describeIpcError err)))
+          Right () -> do
+            mGot <- timeout 2_000_000 (takeMVar var)
+            case mGot of
+              Nothing -> throwIO (userError "IPC receive timed out after 2s")
+              Just () -> go (i + 1) (acc + 1)
 
 buildModel1000 :: BuildModel
 buildModel1000 =
@@ -167,15 +174,21 @@ buildModel1000 =
         ]
       planEvent = mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady units)
       startEvents =
-        [ mkEvent (fromIntegral (u * 1000 + m)) 0 SrcGhc ValueObserved
-            (PayloadModuleStarted
-              (UnitId ("u-" <> T.pack (show u)))
-              (ModuleName ("Module." <> T.pack (show u) <> "." <> T.pack (show m)))
-              m modsPerUnit
-              ("src/Mod" <> show m <> ".hs")
-              ("Mod" <> show m <> ".o")
-              Nothing)
+        [ mkEvent
+            (fromIntegral (u * 1000 + m))
+            0
+            SrcGhc
+            ValueObserved
+            ( PayloadModuleStarted
+                (UnitId ("u-" <> T.pack (show u)))
+                (ModuleName ("Module." <> T.pack (show u) <> "." <> T.pack (show m)))
+                m
+                modsPerUnit
+                ("src/Mod" <> show m <> ".hs")
+                ("Mod" <> show m <> ".o")
+                Nothing
+            )
         | u <- [1 .. unitCount]
         , m <- [1 .. modsPerUnit]
         ]
-  in foldl' applyEvent (applyEvent initialModel planEvent) startEvents
+   in foldl' applyEvent (applyEvent initialModel planEvent) startEvents

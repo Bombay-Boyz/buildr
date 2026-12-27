@@ -31,27 +31,33 @@ module Buildr.Replay
 
 import Buildr.Event (Event (..))
 import Buildr.Model (BuildModel, applyEvent, foldEvents, initialModel)
+import Data.Foldable1 qualified as F1
 import Data.Int (Int64)
-import qualified Data.Foldable1 as F1
-import qualified Data.List.NonEmpty as NE
+import Data.List.NonEmpty qualified as NE
 import Data.Text (Text)
-import qualified Data.Text as T
+import Data.Text qualified as T
 
 -- | Playback state. @rsApplied@ events have been folded into @rsModel@.
 data ReplayState = ReplayState
-  { rsEvents   :: ![Event]
-  , rsDue      :: ![Int64]       -- ^ due time (ns from trace start) per event, non-decreasing
-  , rsApplied  :: !Int
-  , rsModel    :: !BuildModel
-  , rsPaused   :: !Bool
-  , rsSpeed    :: !Double        -- ^ trace seconds per wall second
-  , rsClockNs  :: !Int64         -- ^ current trace time (ns from trace start)
-  } deriving stock (Eq, Show)
+  { rsEvents :: ![Event]
+  , rsDue :: ![Int64]
+  -- ^ due time (ns from trace start) per event, non-decreasing
+  , rsApplied :: !Int
+  , rsModel :: !BuildModel
+  , rsPaused :: !Bool
+  , rsSpeed :: !Double
+  -- ^ trace seconds per wall second
+  , rsClockNs :: !Int64
+  -- ^ current trace time (ns from trace start)
+  }
+  deriving stock (Eq, Show)
 
 data ReplayCmd
   = CmdTogglePause
-  | CmdStep          -- ^ apply the next event (pauses)
-  | CmdStepBack      -- ^ un-apply the last event (pauses)
+  | -- | apply the next event (pauses)
+    CmdStep
+  | -- | un-apply the last event (pauses)
+    CmdStepBack
   | CmdFaster
   | CmdSlower
   | CmdToStart
@@ -63,12 +69,12 @@ data ReplayCmd
 newReplay :: Double -> Bool -> [Event] -> ReplayState
 newReplay speed paused evs =
   ReplayState
-    { rsEvents  = evs
-    , rsDue     = dueTimes evs
+    { rsEvents = evs
+    , rsDue = dueTimes evs
     , rsApplied = 0
-    , rsModel   = initialModel
-    , rsPaused  = paused
-    , rsSpeed   = clampSpeed speed
+    , rsModel = initialModel
+    , rsPaused = paused
+    , rsSpeed = clampSpeed speed
     , rsClockNs = 0
     }
 
@@ -76,14 +82,15 @@ dueTimes :: [Event] -> [Int64]
 dueTimes evs =
   case NE.nonEmpty (filter (> 0) (map eventTimestamp evs)) of
     Nothing -> map (const 0) evs
-    Just ts -> let t0 = F1.minimum ts
-                   rel e = if eventTimestamp e <= 0 then 0 else eventTimestamp e - t0
-               in drop 1 (scanl (\acc e -> max acc (rel e)) 0 evs)
+    Just ts ->
+      let t0 = F1.minimum ts
+          rel e = if eventTimestamp e <= 0 then 0 else eventTimestamp e - t0
+       in drop 1 (scanl (\acc e -> max acc (rel e)) 0 evs)
 
 clampSpeed :: Double -> Double
 clampSpeed s
   | isNaN s || s <= 0 = 1
-  | otherwise         = max 0.125 (min 256 s)
+  | otherwise = max 0.125 (min 256 s)
 
 replayTotal :: ReplayState -> Int
 replayTotal = length . rsEvents
@@ -105,19 +112,19 @@ replayKey c = case c of
   'g' -> Just CmdToStart
   'G' -> Just CmdToEnd
   'q' -> Just CmdQuit
-  _   -> Nothing
+  _ -> Nothing
 
 -- | Applies a user command. 'CmdQuit' is handled by the caller and is a no-op here.
 applyReplayCmd :: ReplayCmd -> ReplayState -> ReplayState
 applyReplayCmd cmd st = case cmd of
-  CmdTogglePause -> st { rsPaused = not (rsPaused st) }
-  CmdStep        -> seekTo (rsApplied st + 1) st { rsPaused = True }
-  CmdStepBack    -> seekTo (rsApplied st - 1) st { rsPaused = True }
-  CmdFaster      -> st { rsSpeed = clampSpeed (rsSpeed st * 2) }
-  CmdSlower      -> st { rsSpeed = clampSpeed (rsSpeed st / 2) }
-  CmdToStart     -> seekTo 0 st
-  CmdToEnd       -> seekTo (replayTotal st) st
-  CmdQuit        -> st
+  CmdTogglePause -> st{rsPaused = not (rsPaused st)}
+  CmdStep -> seekTo (rsApplied st + 1) st{rsPaused = True}
+  CmdStepBack -> seekTo (rsApplied st - 1) st{rsPaused = True}
+  CmdFaster -> st{rsSpeed = clampSpeed (rsSpeed st * 2)}
+  CmdSlower -> st{rsSpeed = clampSpeed (rsSpeed st / 2)}
+  CmdToStart -> seekTo 0 st
+  CmdToEnd -> seekTo (replayTotal st) st
+  CmdQuit -> st
 
 -- | Moves to exactly @k@ applied events; the clock jumps to that event's due time.
 -- Going backwards refolds from the start, so the model is always exactly
@@ -127,11 +134,11 @@ seekTo k0 st =
   let k = max 0 (min (replayTotal st) k0)
       model
         | k >= rsApplied st = foldEvents (rsModel st) (take (k - rsApplied st) (drop (rsApplied st) (rsEvents st)))
-        | otherwise         = foldEvents initialModel (take k (rsEvents st))
+        | otherwise = foldEvents initialModel (take k (rsEvents st))
       clock = case drop (k - 1) (rsDue st) of
-                (d : _) | k > 0 -> d
-                _               -> 0
-  in st { rsApplied = k, rsModel = model, rsClockNs = clock }
+        (d : _) | k > 0 -> d
+        _ -> 0
+   in st{rsApplied = k, rsModel = model, rsClockNs = clock}
 
 -- | Advances trace time by @wallNs * speed@ (unless paused) and applies every
 -- event that has become due.
@@ -140,23 +147,33 @@ advanceReplay wallNs st
   | rsPaused st = st
   | otherwise =
       let delta = fromIntegral (max 0 wallNs) * rsSpeed st :: Double
-          room  = fromIntegral (maxBound - rsClockNs st) :: Double
+          room = fromIntegral (maxBound - rsClockNs st) :: Double
           -- saturating: a huge step (e.g. a suspended terminal) must not wrap negative
           clock = if delta >= room then maxBound else rsClockNs st + round delta
           pending = zip (drop (rsApplied st) (rsEvents st)) (drop (rsApplied st) (rsDue st))
           due = map fst (takeWhile ((<= clock) . snd) pending)
           model = foldl' applyEvent (rsModel st) due
-      in st { rsApplied = rsApplied st + length due, rsModel = model, rsClockNs = clock }
+       in st{rsApplied = rsApplied st + length due, rsModel = model, rsClockNs = clock}
 
 -- | One-line status: position, trace time, speed and the key bindings.
 replayStatusLine :: ReplayState -> Text
 replayStatusLine st =
   let secs = fromIntegral (rsClockNs st) / 1.0e9 :: Double
-      state | replayAtEnd st = "end"
-            | rsPaused st    = "paused"
-            | otherwise      = "playing"
-  in T.concat
-       [ "replay ", state, "  event ", T.pack (show (rsApplied st)), "/", T.pack (show (replayTotal st))
-       , "  t=", T.pack (show (fromIntegral (round (secs * 100) :: Int) / 100 :: Double)), "s"
-       , "  x", T.pack (show (rsSpeed st))
-       , "   [space pause  n/p step  +/- speed  g/G start/end  q quit]" ]
+      state
+        | replayAtEnd st = "end"
+        | rsPaused st = "paused"
+        | otherwise = "playing"
+   in T.concat
+        [ "replay "
+        , state
+        , "  event "
+        , T.pack (show (rsApplied st))
+        , "/"
+        , T.pack (show (replayTotal st))
+        , "  t="
+        , T.pack (show (fromIntegral (round (secs * 100) :: Int) / 100 :: Double))
+        , "s"
+        , "  x"
+        , T.pack (show (rsSpeed st))
+        , "   [space pause  n/p step  +/- speed  g/G start/end  q quit]"
+        ]

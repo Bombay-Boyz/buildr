@@ -33,7 +33,7 @@ ensureShim target dst = do
           pure (szSrc == szDst && mtDst >= mtSrc)
         case eCheck of
           Right ok -> pure ok
-          Left _   -> pure False
+          Left _ -> pure False
   unless upToDate $ do
     n <- getMonotonicTimeNSec
     let tmp = dst <> ".tmp" <> show n

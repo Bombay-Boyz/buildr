@@ -18,8 +18,8 @@ import Buildr.Error (IpcError (..))
 import Buildr.Exception (ignoreSync, renderException, tryIO, trySync)
 import Control.Exception (onException, toException)
 import Control.Monad (unless)
-import qualified Data.ByteString as BS
-import qualified Data.Text as T
+import Data.ByteString qualified as BS
+import Data.Text qualified as T
 import Data.Word (Word8)
 import GHC.Clock (getMonotonicTimeNSec)
 import GHC.Conc (threadWaitRead)
@@ -43,7 +43,7 @@ import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.IO (IOMode (ReadMode), withBinaryFile)
 import System.IO.Error (isAlreadyExistsError)
-import qualified System.Posix.Directory as PosixDir
+import System.Posix.Directory qualified as PosixDir
 import System.Posix.Files
   ( fileMode
   , fileOwner
@@ -61,7 +61,7 @@ import System.Timeout (timeout)
 
 -- | One accepted IPC connection: read up to n bytes (empty = EOF), close.
 data PlatformConn = PlatformConn
-  { pcRecv  :: IO BS.ByteString
+  { pcRecv :: IO BS.ByteString
   , pcClose :: IO ()
   }
 
@@ -83,7 +83,7 @@ createPrivateSessionDir = do
     tmp <- getTemporaryDirectory
     let preferred = case mXdg of
           Just x | not (null x) -> x </> "buildr"
-          _                     -> tmp </> ("buildr-" <> show uid)
+          _ -> tmp </> ("buildr-" <> show uid)
         shortBase = "/tmp/b-" <> show uid
     eBase <- ensurePrivateParent uid preferred
     case eBase of
@@ -94,63 +94,67 @@ createPrivateSessionDir = do
   case res of
     Left ex -> pure (Left (IpcSocketCreationFailed "<runtime dir>" (renderException ex)))
     Right v -> pure v
-  where
-    ensurePrivateParent uid parent = do
-      preStat <- tryIO (getSymbolicLinkStatus parent)
-      case preStat of
-        Right st | isSymbolicLink st ->
-          pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
-        Right st | not (isDirectory st) ->
-          pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
-        _ -> do
-          createDirectoryIfMissing True parent
-          st <- getSymbolicLinkStatus parent
-          if isSymbolicLink st
-            then pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
-            else if not (isDirectory st)
+ where
+  ensurePrivateParent uid parent = do
+    preStat <- tryIO (getSymbolicLinkStatus parent)
+    case preStat of
+      Right st
+        | isSymbolicLink st ->
+            pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
+      Right st
+        | not (isDirectory st) ->
+            pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
+      _ -> do
+        createDirectoryIfMissing True parent
+        st <- getSymbolicLinkStatus parent
+        if isSymbolicLink st
+          then pure (Left (IpcSocketCreationFailed parent "runtime directory is a symlink (refused)"))
+          else
+            if not (isDirectory st)
               then pure (Left (IpcSocketCreationFailed parent "runtime path is not a directory"))
-              else if fileOwner st /= uid
-                then pure (Left (IpcSocketCreationFailed parent "runtime directory is owned by another user"))
-                else do
-                  unless (fileMode st `intersectFileModes` 0o077 == 0) (setFileMode parent ownerModes)
-                  pure (Right parent)
-    createUniqueSessionDir _ _ _ _ 0 =
-      pure (Left (IpcSocketCreationFailed "<session dir>" "exhausted retries creating unique session directory"))
-    createUniqueSessionDir uid parent0 shortBase pid attempts = do
-      t <- getMonotonicTimeNSec
-      nonce <- sessionNonce pid t
-      let candidate = parent0 </> ("s" <> nonce)
-      dir <-
-        if length (candidate </> "ipc.sock") <= 100
-          then pure candidate
-          else do
-            eShort <- ensurePrivateParent uid shortBase
-            case eShort of
-              Left _   -> pure candidate
-              Right sb -> pure (sb </> ("s" <> take 24 nonce))
-      let sockPath = dir </> "ipc.sock"
-      if length sockPath > 100
-        then pure (Left (IpcSocketCreationFailed sockPath ("Unix socket path exceeds 100 bytes (" <> T.pack (show (length sockPath)) <> ")")))
+              else
+                if fileOwner st /= uid
+                  then pure (Left (IpcSocketCreationFailed parent "runtime directory is owned by another user"))
+                  else do
+                    unless (fileMode st `intersectFileModes` 0o077 == 0) (setFileMode parent ownerModes)
+                    pure (Right parent)
+  createUniqueSessionDir _ _ _ _ 0 =
+    pure (Left (IpcSocketCreationFailed "<session dir>" "exhausted retries creating unique session directory"))
+  createUniqueSessionDir uid parent0 shortBase pid attempts = do
+    t <- getMonotonicTimeNSec
+    nonce <- sessionNonce pid t
+    let candidate = parent0 </> ("s" <> nonce)
+    dir <-
+      if length (candidate </> "ipc.sock") <= 100
+        then pure candidate
         else do
-          eMk <- tryIO (PosixDir.createDirectory dir ownerModes)
-          case eMk of
-            Left ex
-              | isAlreadyExistsError ex -> createUniqueSessionDir uid parent0 shortBase pid (attempts - 1)
-              | otherwise -> pure (Left (IpcSocketCreationFailed dir (renderException (toException ex))))
-            Right () -> do
-              stDir <- getSymbolicLinkStatus dir
-              if isSymbolicLink stDir || not (isDirectory stDir) || fileOwner stDir /= uid
-                then pure (Left (IpcSocketCreationFailed dir "session directory failed ownership/symlink verification"))
-                else do
-                  unless (fileMode stDir `intersectFileModes` 0o077 == 0) (setFileMode dir ownerModes)
-                  pure (Right dir)
-    sessionNonce pid t = do
-      eRand <- trySync (withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 16))
-      let hexBytes :: [Word8] -> String
-          hexBytes = concatMap (\b -> let s = showHex b "" in if length s == 1 then '0' : s else s)
-      case eRand of
-        Right bs | BS.length bs >= 8 -> pure (hexBytes (BS.unpack bs))
-        _ -> pure (show pid <> "-" <> show (t `mod` 1000000000000))
+          eShort <- ensurePrivateParent uid shortBase
+          case eShort of
+            Left _ -> pure candidate
+            Right sb -> pure (sb </> ("s" <> take 24 nonce))
+    let sockPath = dir </> "ipc.sock"
+    if length sockPath > 100
+      then pure (Left (IpcSocketCreationFailed sockPath ("Unix socket path exceeds 100 bytes (" <> T.pack (show (length sockPath)) <> ")")))
+      else do
+        eMk <- tryIO (PosixDir.createDirectory dir ownerModes)
+        case eMk of
+          Left ex
+            | isAlreadyExistsError ex -> createUniqueSessionDir uid parent0 shortBase pid (attempts - 1)
+            | otherwise -> pure (Left (IpcSocketCreationFailed dir (renderException (toException ex))))
+          Right () -> do
+            stDir <- getSymbolicLinkStatus dir
+            if isSymbolicLink stDir || not (isDirectory stDir) || fileOwner stDir /= uid
+              then pure (Left (IpcSocketCreationFailed dir "session directory failed ownership/symlink verification"))
+              else do
+                unless (fileMode stDir `intersectFileModes` 0o077 == 0) (setFileMode dir ownerModes)
+                pure (Right dir)
+  sessionNonce pid t = do
+    eRand <- trySync (withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 16))
+    let hexBytes :: [Word8] -> String
+        hexBytes = concatMap (\b -> let s = showHex b "" in if length s == 1 then '0' : s else s)
+    case eRand of
+      Right bs | BS.length bs >= 8 -> pure (hexBytes (BS.unpack bs))
+      _ -> pure (show pid <> "-" <> show (t `mod` 1000000000000))
 
 -- | Creates a listening Unix domain socket endpoint.
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe PlatformConn), Int -> IO (Maybe PlatformConn), IO (), IO ())
@@ -171,7 +175,7 @@ listenEndpoint path = do
             eConn <- trySync acceptOne
             pure $ case eConn of
               Right c -> Just c
-              Left _  -> Nothing
+              Left _ -> Nothing
           Nothing -> pure Nothing
       closeL = do
         ignoreSync (close sock)

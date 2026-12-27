@@ -5,5 +5,27 @@
 roots = [
   "^Main.main$",
   "^Buildr.Core.",
+  # Public CLI entrypoints exported for callers and embedding.
+  "^Buildr.Cli.run(Command|Doctor|Replay|Why|Stats|Theme)$",
+  "^Buildr.Cli.Build.Finalize.reportIpc(Stats|StopReport)$",
+  "^Buildr.Cli.Build.Stream.onIpcEvent$",
+  "^Buildr.Cli.Watch.(scanSourceModTimes|hasFileChanges)$",
+  # Public protocol/core/ipc/render library exports.
+  "^Buildr.Export.shellName$",
+  "^Buildr.Graph.discoverSourceFiles$",
+  "^Buildr.History.(formatOverrun|saveHistoryCache)$",
+  "^Buildr.Ipc.ipcServerStats$",
+  "^Buildr.Error.describePlanError$",
+  "^Buildr.Event.Validate.validateEventStream$",
+  "^Buildr.Exception.handleIO$",
+  "^Buildr.Ghc.Output.classifyCabalLine$",
+  "^Buildr.View.renderView(Selected|WithDims)$",
+  "^Buildr.View.Common.(paintBold|renderColoredBar|renderUnitSummary.*|renderOverallBar.*)$",
+  "^Buildr.View.Graph.renderGraphView.*$",
+  "^Buildr.View.Mosaic.renderMosaicView.*$",
+  "^Buildr.View.Plain.renderPlainView$",
+  "^Buildr.View.Summary.computeCriticalPath$",
+  # POSIX no-op stubs matching active Windows implementations.
+  "^Buildr.Platform.Signal.(terminateProcessTree|withKillOnCloseJob)$",
 ]
 type-class-roots = true

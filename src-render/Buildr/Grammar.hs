@@ -1,5 +1,6 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE LambdaCase #-}
+
 -- |
 -- Module      : Buildr.Grammar
 -- Description : Visual Grammar v1 specification for states, glyphs, and 20-cell progress bars.
@@ -19,16 +20,19 @@ module Buildr.Grammar
   , allViewModes
   , viewModeName
   , parseViewModeText
+
     -- * Glyph Sets & Fallbacks
   , GlyphSet (..)
   , pureDetectGlyphSet
   , asciiOnly
   , asciiFor
+
     -- * Visual States & Glyphs
   , VisualState (..)
   , stateGlyph
   , stateGlyphForSet
   , stateName
+
     -- * Progress Bar Specification
   , defaultBarWidth
   , renderBar
@@ -42,14 +46,17 @@ import Data.Aeson (FromJSON, ToJSON)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import qualified Data.Text as T
+import Data.Text qualified as T
 import GHC.Generics (Generic)
 
 -- | Font and character rendering tier for terminal output.
 data GlyphSet
-  = GlyphRichUnicode  -- ^ Full Unicode 15 with fractional 8th blocks and geometric markers
-  | GlyphBasicUtf8    -- ^ Standard UTF-8 single-width blocks and common symbols
-  | GlyphAscii7       -- ^ Strict 7-bit ASCII fallback for non-UTF8/legacy terminals
+  = -- | Full Unicode 15 with fractional 8th blocks and geometric markers
+    GlyphRichUnicode
+  | -- | Standard UTF-8 single-width blocks and common symbols
+    GlyphBasicUtf8
+  | -- | Strict 7-bit ASCII fallback for non-UTF8/legacy terminals
+    GlyphAscii7
   deriving stock (Eq, Show, Generic)
 
 instance ToJSON GlyphSet
@@ -62,12 +69,12 @@ pureDetectGlyphSet env
   | not isUtf8Locale = GlyphAscii7
   | getEnv "TERM" `elem` ["linux", "dumb"] = GlyphAscii7
   | otherwise = GlyphRichUnicode
-  where
-    getEnv k = fromMaybe "" (lookup k env)
-    firstNonEmpty [] = ""
-    firstNonEmpty (x:xs) = if null x then firstNonEmpty xs else x
-    localeStr = firstNonEmpty [getEnv "LC_ALL", getEnv "LC_CTYPE", getEnv "LANG"]
-    isUtf8Locale = "UTF-8" `isInfixOf` localeStr || "utf8" `isInfixOf` localeStr
+ where
+  getEnv k = fromMaybe "" (lookup k env)
+  firstNonEmpty [] = ""
+  firstNonEmpty (x : xs) = if null x then firstNonEmpty xs else x
+  localeStr = firstNonEmpty [getEnv "LC_ALL", getEnv "LC_CTYPE", getEnv "LANG"]
+  isUtf8Locale = "UTF-8" `isInfixOf` localeStr || "utf8" `isInfixOf` localeStr
 
 -- | Closed sum of user-selectable viewing modes (§18).
 data ViewMode
@@ -89,26 +96,26 @@ allViewModes = [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLi
 -- | Canonical CLI/config name for a 'ViewMode'.
 viewModeName :: ViewMode -> Text
 viewModeName = \case
-  ViewGraph     -> "graph"
+  ViewGraph -> "graph"
   ViewDashboard -> "dashboard"
-  ViewZen       -> "zen"
-  ViewMosaic    -> "mosaic"
-  ViewPlain     -> "plain"
-  ViewLinear    -> "linear"
+  ViewZen -> "zen"
+  ViewMosaic -> "mosaic"
+  ViewPlain -> "plain"
+  ViewLinear -> "linear"
 
 -- | Fail-closed parser for view mode names (accepts @compact@ as an alias for @zen@).
 parseViewModeText :: Text -> Either Text ViewMode
 parseViewModeText raw = case T.toLower (T.strip raw) of
-  "graph"     -> Right ViewGraph
+  "graph" -> Right ViewGraph
   "dashboard" -> Right ViewDashboard
-  "zen"       -> Right ViewZen
-  "compact"   -> Right ViewZen
-  "mosaic"    -> Right ViewMosaic
-  "plain"     -> Right ViewPlain
-  "linear"    -> Right ViewLinear
-  other       ->
+  "zen" -> Right ViewZen
+  "compact" -> Right ViewZen
+  "mosaic" -> Right ViewMosaic
+  "plain" -> Right ViewPlain
+  "linear" -> Right ViewLinear
+  other ->
     let accepted = T.intercalate ", " (map viewModeName allViewModes)
-    in Left ("Unknown view mode: '" <> other <> "'. Expected one of: " <> accepted <> " (alias: compact for zen).")
+     in Left ("Unknown view mode: '" <> other <> "'. Expected one of: " <> accepted <> " (alias: compact for zen).")
 
 -- | Semantic visual states recognized in Visual Grammar v1.
 data VisualState
@@ -135,65 +142,65 @@ defaultBarWidth = 20
 -- Distinct glyphs ensure distinction without colour (audit F-17).
 stateGlyph :: VisualState -> Char
 stateGlyph = \case
-  VisDone       -> '●'
-  VisCompiling  -> '◐'
-  VisOverrun    -> '▲'
-  VisNoHistory  -> '◎'
-  VisWaiting    -> '○'
-  VisSkipped    -> '◇'
-  VisFolded     -> '▸'
-  VisFailed     -> '✖'
-  VisBlocked    -> '⊘'
+  VisDone -> '●'
+  VisCompiling -> '◐'
+  VisOverrun -> '▲'
+  VisNoHistory -> '◎'
+  VisWaiting -> '○'
+  VisSkipped -> '◇'
+  VisFolded -> '▸'
+  VisFailed -> '✖'
+  VisBlocked -> '⊘'
   VisNotReached -> '◌'
 
 -- | Returns the visual state glyph formatted as Text for a given glyph set.
 stateGlyphForSet :: GlyphSet -> VisualState -> Text
 stateGlyphForSet GlyphRichUnicode = \case
-  VisDone       -> "●"
-  VisCompiling  -> "◐"
-  VisOverrun    -> "▲"
-  VisNoHistory  -> "◎"
-  VisWaiting    -> "○"
-  VisSkipped    -> "◇"
-  VisFolded     -> "▸"
-  VisFailed     -> "✖"
-  VisBlocked    -> "⊘"
+  VisDone -> "●"
+  VisCompiling -> "◐"
+  VisOverrun -> "▲"
+  VisNoHistory -> "◎"
+  VisWaiting -> "○"
+  VisSkipped -> "◇"
+  VisFolded -> "▸"
+  VisFailed -> "✖"
+  VisBlocked -> "⊘"
   VisNotReached -> "◌"
 stateGlyphForSet GlyphBasicUtf8 = \case
-  VisDone       -> "✔"
-  VisCompiling  -> "o"
-  VisOverrun    -> "!"
-  VisNoHistory  -> "?"
-  VisWaiting    -> "·"
-  VisSkipped    -> "-"
-  VisFolded     -> ">"
-  VisFailed     -> "X"
-  VisBlocked    -> "#"
+  VisDone -> "✔"
+  VisCompiling -> "o"
+  VisOverrun -> "!"
+  VisNoHistory -> "?"
+  VisWaiting -> "·"
+  VisSkipped -> "-"
+  VisFolded -> ">"
+  VisFailed -> "X"
+  VisBlocked -> "#"
   VisNotReached -> "."
 stateGlyphForSet GlyphAscii7 = \case
-  VisDone       -> "[O]"
-  VisCompiling  -> "[>]"
-  VisOverrun    -> "[!]"
-  VisNoHistory  -> "[?]"
-  VisWaiting    -> "[ ]"
-  VisSkipped    -> "[-]"
-  VisFolded     -> " > "
-  VisFailed     -> "[X]"
-  VisBlocked    -> "[#]"
+  VisDone -> "[O]"
+  VisCompiling -> "[>]"
+  VisOverrun -> "[!]"
+  VisNoHistory -> "[?]"
+  VisWaiting -> "[ ]"
+  VisSkipped -> "[-]"
+  VisFolded -> " > "
+  VisFailed -> "[X]"
+  VisBlocked -> "[#]"
   VisNotReached -> "[.]"
 
 -- | Canonical human-readable label for a visual state.
 stateName :: VisualState -> Text
 stateName = \case
-  VisDone       -> "done"
-  VisCompiling  -> "compiling"
-  VisOverrun    -> "overrun"
-  VisNoHistory  -> "no history"
-  VisWaiting    -> "waiting"
-  VisSkipped    -> "skipped"
-  VisFolded     -> "folded"
-  VisFailed     -> "failed"
-  VisBlocked    -> "blocked"
+  VisDone -> "done"
+  VisCompiling -> "compiling"
+  VisOverrun -> "overrun"
+  VisNoHistory -> "no history"
+  VisWaiting -> "waiting"
+  VisSkipped -> "skipped"
+  VisFolded -> "folded"
+  VisFailed -> "failed"
+  VisBlocked -> "blocked"
   VisNotReached -> "not reached"
 
 -- | Maps eighth-block remainder (1-7) to its unicode character totally.
@@ -222,26 +229,27 @@ renderBarWithSet GlyphRichUnicode width ratio
           fullBlocks = min width (totalEighths `div` 8)
           remEighth = totalEighths `mod` 8
           emptyBlocks = max 0 (width - fullBlocks - if remEighth > 0 then 1 else 0)
-          fractionChar = if remEighth > 0 && fullBlocks < width
-                           then [lookupEighth remEighth]
-                           else ""
+          fractionChar =
+            if remEighth > 0 && fullBlocks < width
+              then [lookupEighth remEighth]
+              else ""
           fullStr = replicate fullBlocks '█'
           emptyStr = replicate emptyBlocks ' '
-      in "[" <> T.pack (fullStr <> fractionChar <> emptyStr) <> "]"
+       in "[" <> T.pack (fullStr <> fractionChar <> emptyStr) <> "]"
 renderBarWithSet GlyphBasicUtf8 width ratio
   | width <= 0 = ""
   | otherwise =
       let clamped = max 0.0 (min 1.0 ratio)
           full = round (clamped * fromIntegral width) :: Int
           empty = max 0 (width - full)
-      in "[" <> T.replicate full "█" <> T.replicate empty " " <> "]"
+       in "[" <> T.replicate full "█" <> T.replicate empty " " <> "]"
 renderBarWithSet GlyphAscii7 width ratio
   | width <= 0 = ""
   | otherwise =
       let clamped = max 0.0 (min 1.0 ratio)
           full = round (clamped * fromIntegral width) :: Int
           empty = max 0 (width - full)
-      in "[" <> T.replicate full "=" <> T.replicate empty " " <> "]"
+       in "[" <> T.replicate full "=" <> T.replicate empty " " <> "]"
 
 -- | Renders a composite segmented bar showing completed, blocked, and remaining segments using Rich Unicode.
 renderSegmentedBar :: Int -> Int -> Int -> Int -> Text
@@ -255,18 +263,22 @@ renderSegmentedBarWithSet GlyphAscii7 width doneCount blockedCount totalCount
       let doneCells = (doneCount * width) `div` totalCount
           blockedCells = (blockedCount * width) `div` totalCount
           remCells = max 0 (width - doneCells - blockedCells)
-      in "[" <> T.replicate doneCells "="
-             <> T.replicate blockedCells "."
-             <> T.replicate remCells " " <> "]"
+       in "["
+            <> T.replicate doneCells "="
+            <> T.replicate blockedCells "."
+            <> T.replicate remCells " "
+            <> "]"
 renderSegmentedBarWithSet _ width doneCount blockedCount totalCount
   | totalCount <= 0 || width <= 0 = "[" <> T.replicate width " " <> "]"
   | otherwise =
       let doneCells = (doneCount * width) `div` totalCount
           blockedCells = (blockedCount * width) `div` totalCount
           remCells = max 0 (width - doneCells - blockedCells)
-      in "[" <> T.replicate doneCells "█"
-             <> T.replicate blockedCells "░"
-             <> T.replicate remCells " " <> "]"
+       in "["
+            <> T.replicate doneCells "█"
+            <> T.replicate blockedCells "░"
+            <> T.replicate remCells " "
+            <> "]"
 
 -- | Pure-ASCII rendering for terminals without UTF-8 (pending item 10).
 -- Every character maps to exactly one ASCII character, so a line keeps its
@@ -275,38 +287,37 @@ renderSegmentedBarWithSet _ width doneCount blockedCount totalCount
 -- that came from GHC) becomes @?@.
 asciiOnly :: Text -> Text
 asciiOnly = T.map toAscii
-  where
-    toAscii c
-      | c < '\x80' = c
-      | otherwise = case c of
-          '·' -> '.'
-          '…' -> '~'
-          '→' -> '>'
-          '▸' -> '>'
-          '▶' -> '>'
-          '×' -> 'x'
-          '≈' -> '~'
-          '↑' -> '^'
-          '↓' -> 'v'
-          '•' -> '*'
-          '─' -> '-'
-          '│' -> '|'
-          '┌' -> '+'
-          '└' -> '+'
-          '╳' -> 'X'
-          '░' -> '.'
-          '█' -> '#'
-          '§' -> 'S'
-          '‘' -> '\''
-          '’' -> '\''
-          '“' -> '"'
-          '”' -> '"'
-          '–' -> '-'
-          '—' -> '-'
-          _   -> '?'
+ where
+  toAscii c
+    | c < '\x80' = c
+    | otherwise = case c of
+        '·' -> '.'
+        '…' -> '~'
+        '→' -> '>'
+        '▸' -> '>'
+        '▶' -> '>'
+        '×' -> 'x'
+        '≈' -> '~'
+        '↑' -> '^'
+        '↓' -> 'v'
+        '•' -> '*'
+        '─' -> '-'
+        '│' -> '|'
+        '┌' -> '+'
+        '└' -> '+'
+        '╳' -> 'X'
+        '░' -> '.'
+        '█' -> '#'
+        '§' -> 'S'
+        '‘' -> '\''
+        '’' -> '\''
+        '“' -> '"'
+        '”' -> '"'
+        '–' -> '-'
+        '—' -> '-'
+        _ -> '?'
 
 -- | 'asciiOnly' when the glyph set is 'GlyphAscii7', unchanged otherwise.
 asciiFor :: GlyphSet -> Text -> Text
 asciiFor GlyphAscii7 = asciiOnly
-asciiFor _           = id
-
+asciiFor _ = id
