@@ -21,7 +21,10 @@ import Buildr.Core
 import Buildr.Exception ( ignoreSync, trySync )
 import Buildr.History
 import Buildr.Ipc
-import Buildr.Lock ( LockResult (..), withFileLockOrError, withFileLockTimeout )
+import Buildr.Lock ( withFileLockOrError )
+#if !defined(mingw32_HOST_OS)
+import Buildr.Lock ( LockResult (..), withFileLockTimeout )
+#endif
 import Buildr.Signal
 import Buildr.Cli.Build ( BuildRunResult (..), OutputPlan (..), makeOutputPlan, runBuildResultToExitCode )
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
@@ -49,6 +52,7 @@ import Control.Monad ( filterM, forM, forM_, replicateM, unless )
 import qualified Data.ByteString.Char8 as BSC8
 import Data.IORef
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import Data.Maybe ( isJust, isNothing, mapMaybe )
 import qualified Data.Map.Strict as Map
@@ -185,7 +189,7 @@ runJsonStdoutIsolationTests = do
       pure (ok1 && ok2 && ok3)
 
     validJsonlStream expectedOutcome rawOut =
-      let ls = filter (not . BSC8.null . BSC8.strip) (BSC8.lines (BSC8.pack rawOut))
+      let ls = filter (not . BSC8.null . BSC8.strip) (BSC8.lines (TE.encodeUtf8 (T.pack rawOut)))
           evs = mapMaybe decodeEventLine ls
           noEsc = not ('\ESC' `elem` rawOut)
           endsDone = case reverse evs of

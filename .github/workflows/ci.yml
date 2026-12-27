@@ -275,7 +275,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         with:
-          ghc-version: "9.10.3"
+          ghc-version: "9.12.5"
           cabal-version: "3.12.1.0"
       - name: Fetch latest Stackage LTS freeze config and build
         run: |

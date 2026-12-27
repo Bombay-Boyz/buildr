@@ -19,10 +19,13 @@ import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
 import Buildr.Core
 import Buildr.Exception (ignoreSync, trySync)
 import Buildr.Hinsight ( HoleFit (..), applyHoleFitToFileChecked )
-import Buildr.Ipc
-import Buildr.Utf8 ( readUtf8Strict, writeFileAtomic )
+import Buildr.Utf8 ( readUtf8Strict )
 import System.Environment ( getExecutablePath )
 #if !defined(mingw32_HOST_OS)
+import Buildr.Ipc
+import Buildr.Utf8 ( writeFileAtomic )
+import Control.Monad ( forM )
+import qualified Data.Set as Set
 import System.Environment ( lookupEnv, setEnv, unsetEnv )
 import System.Posix.Files ( createSymbolicLink, fileMode, getFileStatus, intersectFileModes, setFileMode )
 #endif
@@ -38,12 +41,11 @@ import Buildr.Terminal.Sanitize
   , unSafeText
   )
 import Control.Exception ( AsyncException (UserInterrupt), Exception (..), SomeAsyncException, SomeException, asyncExceptionFromException, asyncExceptionToException, bracket, throwIO, try )
-import Control.Monad ( forM, unless )
+import Control.Monad ( unless )
 import qualified Data.ByteString as BS
 import Data.Char ( isControl )
 import qualified Data.Map.Strict as Map
 import Data.Maybe ( mapMaybe )
-import qualified Data.Set as Set
 import Data.Text ( Text )
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
