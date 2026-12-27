@@ -39,7 +39,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
 import System.Directory (createDirectory, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
-import System.IO (hClose, hFlush)
+import System.IO (BufferMode (NoBuffering), hClose, hFlush, hSetBinaryMode, hSetBuffering)
 import System.IO.Error (isAlreadyExistsError, isEOFError)
 import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
@@ -100,7 +100,7 @@ createPrivateSessionDir = do
               attemptCreate base pid (attempts - 1)
           | otherwise -> throwIO ex
 
-recvPipe :: HANDLE -> IO BS.ByteString -> IO BS.ByteString
+recvPipe :: HANDLE -> (Int -> IO BS.ByteString) -> IO BS.ByteString
 recvPipe handle_ readAvail = alloca $ \(availPtr :: Ptr CULong) -> go (0 :: Int) availPtr
   where
     isPipeEof ex =
@@ -122,7 +122,8 @@ recvPipe handle_ readAvail = alloca $ \(availPtr :: Ptr CULong) -> go (0 :: Int)
           avail <- peek availPtr
           if avail > 0
             then do
-              eBs <- trySync readAvail
+              let want = min 4096 (fromIntegral avail)
+              eBs <- trySync (readAvail want)
               case eBs of
                 Right bs -> pure bs
                 Left ex
@@ -208,7 +209,9 @@ listenEndpoint name = do
               Left _ -> pure ()
       wrapAccepted handle_ = do
         hdl <- hANDLEToHandle handle_
-        pure (PlatformConn (recvPipe handle_ (BS.hGetSome hdl 4096)) (hClose hdl))
+        hSetBinaryMode hdl True
+        hSetBuffering hdl NoBuffering
+        pure (PlatformConn (recvPipe handle_ (BS.hGetSome hdl)) (hClose hdl))
       acceptOne = do
         stopping0 <- readIORef stoppingRef
         if stopping0
@@ -259,6 +262,7 @@ openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConnOnce name = do
   h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING 0 Nothing
   hdl <- hANDLEToHandle h
+  hSetBinaryMode hdl True
   pure (\bs -> BS.hPut hdl bs >> hFlush hdl, hClose hdl)
 
 -- | Connects to a Windows Named Pipe endpoint, retrying on ERROR_PIPE_BUSY
