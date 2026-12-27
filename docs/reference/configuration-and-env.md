@@ -7,7 +7,7 @@
 | `buildr build [TARGETS] [OPTIONS]` | Compile with live rendering (`cabal buildr` invokes the same command). |
 | `buildr watch [TARGETS]` | Continuous rebuilds on source change (`fsnotify` + polling fallback). |
 | `buildr why MODULE [--unit UNIT]` | Inspect `-ddump-hi-diffs` rebuild cause (3-state honest reporting). |
-| `buildr replay FILE.jsonl [OPTIONS]` | Replay a recorded Event Protocol v1 trace (`--view`, `--theme`, `--speed`, `--paused`, `--final`, `--sarif`, `--chrome-trace`). |
+| `buildr replay FILE.jsonl [OPTIONS]` | Replay a recorded Event Protocol v1 trace (`--view` incl. `lanes`, `--theme`, `--speed`, `--paused`, `--final`, `--sarif`, `--chrome-trace`). |
 | `buildr timeline FILE.jsonl [--width COLS] [--theme NAME]` | Render a slot-by-time lane timeline from a recorded trace. |
 | `buildr stats [DIR]` | Rolling-origin MAE/MAPE estimate quality, slowest and heaviest modules. |
 | `buildr theme <list\|preview\|check\|use> ...` | Inspect, verify WCAG/CVD contrast, and select themes. |

@@ -1,0 +1,132 @@
+.TH BUILDR 1 "2026-12-27" "buildr 0.1.0.0" "User Commands"
+.SH NAME
+buildr \- compilation renderer and build front-end for Haskell
+.SH SYNOPSIS
+.B buildr
+.I command
+.RI [ options ]
+.RI [ arguments ]
+.br
+.B cabal buildr
+.RI [ options ]
+.RI [ targets ]
+.SH DESCRIPTION
+.B buildr
+wraps
+.BR cabal (1)
+builds with a transparent GHC shim
+.RB ( buildr-ghc )
+to render live, height-bounded progress views, honest timing provenance,
+structured diagnostics, recorded trace replay, slot-by-time timelines, and
+CI-ready exporters.
+.SH COMMANDS
+.TP
+.B build \fR[\fITARGETS\fR] [\fIOPTIONS\fR]
+Compile Haskell targets with live rendering. Passing
+.B \-\-
+forwards all trailing arguments verbatim to
+.BR cabal\ build .
+.TP
+.B watch \fR[\fITARGETS\fR]
+Continuous rebuilds on file change using OS events
+.RB ( fsnotify )
+with automatic polling fallback and incremental single-path FNV-1a updates.
+.TP
+.B why \fIMODULE\fR \fR[\fB\-\-unit\fR \fIUNIT\fR]
+Inspect
+.B \-ddump\-hi\-diffs
+output and report one of three honest rebuild states.
+.TP
+.B replay \fIFILE.jsonl\fR \fR[\fIOPTIONS\fR]
+Replay a recorded Event Protocol v1 JSONL trace. Supports
+.BR \-\-view\ lanes
+for slot-by-time timeline rendering.
+.TP
+.B timeline \fIFILE.jsonl\fR \fR[\fB\-\-width\fR \fICOLS\fR] [\fB\-\-theme\fR \fINAME\fR]
+Render a slot-by-time lane timeline highlighting the weighted dependency
+critical path (falling back to the single longest span when no edges exist).
+.TP
+.B stats \fR[\fIDIR\fR]
+Display rolling-origin MAE/MAPE estimate accuracy, slowest modules with
+sparkline trends, and heaviest modules by allocation.
+.TP
+.B theme \fR(\fBlist\fR|\fBpreview\fR|\fBcheck\fR|\fBuse\fR) \fR[\fINAME\fR]
+Manage built-in or custom themes and check WCAG 2.1 AA / CVD contrast ratios.
+.TP
+.B doctor
+Probe
+.BR ghc\ \-\-info ,
+.BR cabal ,
+.BR buildr-ghc ,
+terminal capabilities, IPC transport, and the
+.B hinsight
+version gate.
+.TP
+.B completions \fR(\fBbash\fR|\fBzsh\fR|\fBfish\fR)
+Print a standalone shell completion script to standard output.
+.SH OPTIONS
+.TP
+.BR \-\-view " " \fIVIEW\fR
+Select view mode:
+.BR dashboard " (default), " graph ", " zen " (alias: " compact "), " mosaic ", " plain ", " linear .
+.B replay
+also accepts
+.BR lanes .
+.TP
+.BR \-\-errors " " \fISTYLE\fR
+Diagnostic layout:
+.BR friendly " (default) or " classic .
+.TP
+.BR \-k ", " \-\-keep\-going ", " \-\-no\-keep\-going
+Continue compiling unaffected modules after an error, or stop on first error.
+.TP
+.BR \-\-json " " \fIFILE\fR|\fB\-
+Stream Event Protocol v1 JSONL to a file or stdout (routing human output to
+stderr).
+.TP
+.BR \-\-record " " \fIFILE.jsonl\fR
+Record Event Protocol v1 trace to a per-run file.
+.TP
+.BR \-\-sarif " " \fIFILE.sarif\fR
+Write a SARIF 2.1.0 diagnostics report.
+.TP
+.BR \-\-chrome\-trace " " \fIFILE.json\fR
+Write a Chrome Trace / Perfetto timeline JSON file.
+.TP
+.BR \-\-theme " " \fINAME\fR
+Select colour palette (e.g.,
+.BR rasika ", " plain ).
+.TP
+.B \-\-summary
+Always print the full summary block even for no-op builds.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Disables ANSI colour output (takes precedence over
+.BR FORCE_COLOR " and " CLICOLOR_FORCE ).
+.TP
+.B FORCE_COLOR ", " CLICOLOR_FORCE
+Forces colour output even when stdout is not a TTY.
+.TP
+.B LC_ALL ", " LC_CTYPE ", " LANG
+Locale precedence for UTF-8 vs strict 7-bit ASCII glyph tier.
+.TP
+.B GITHUB_STEP_SUMMARY
+When set during
+.BR buildr\ build ,
+appends a Markdown build summary table.
+.TP
+.B BUILDR_SOCKET ", " BUILDR_GHC_PASSTHROUGH
+Internal wrapper IPC endpoint and explicit unmodified GHC passthrough switch.
+.SH EXIT STATUS
+.BR 0 " on success, " 1 " on build/blocker failure, " 2 " on invalid CLI/config input, " 130 " on user cancellation."
+.SH FILES
+.I buildr.toml
+(project config),
+.I $XDG_CONFIG_HOME/buildr/config.toml
+(user config),
+.I $XDG_CACHE_HOME/buildr/history.json
+(timing history).
+.SH SEE ALSO
+.BR cabal (1),
+.BR ghc (1)

@@ -40,16 +40,17 @@ jobs:
       - name: Build release binaries
         run: cabal build exe:buildr exe:buildr-ghc exe:cabal-buildr
 
-      - name: Package binaries and completions
+      - name: Package binaries, completions, and man page
         shell: bash
         run: |
-          mkdir -p dist-release/bin dist-release/completions
+          mkdir -p dist-release/bin dist-release/completions dist-release/share/man/man1
           for exe in buildr buildr-ghc cabal-buildr; do
             cp "$(cabal list-bin exe:${exe})" "dist-release/bin/${exe}${{ matrix.ext }}"
           done
           "dist-release/bin/buildr${{ matrix.ext }}" completions bash > dist-release/completions/buildr.bash
           "dist-release/bin/buildr${{ matrix.ext }}" completions zsh  > dist-release/completions/_buildr
           "dist-release/bin/buildr${{ matrix.ext }}" completions fish > dist-release/completions/buildr.fish
+          cp docs/man/buildr.1 dist-release/share/man/man1/buildr.1
           tar -czf "buildr-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" -C dist-release .
           sha256sum "buildr-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" > "buildr-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz.sha256"
 
@@ -59,6 +60,40 @@ jobs:
           path: |
             buildr-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
             buildr-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256
+
+  build-linux-static:
+    name: release / linux-x86_64-static (musl)
+    runs-on: ubuntu-latest
+    container: alpine:3.21
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Alpine static toolchain
+        run: |
+          apk add --no-cache bash coreutils curl tar gmp-dev gmp-static zlib-dev zlib-static libffi-dev gcc g++ musl-dev ncurses-dev ncurses-static xz make perl ghc cabal
+      - name: Build static binaries
+        run: |
+          cabal update
+          cabal build --enable-executable-static exe:buildr exe:buildr-ghc exe:cabal-buildr
+      - name: Package static binaries, completions, and man page
+        run: |
+          mkdir -p dist-release/bin dist-release/completions dist-release/share/man/man1
+          for exe in buildr buildr-ghc cabal-buildr; do
+            cp "$(cabal list-bin exe:${exe})" "dist-release/bin/${exe}"
+          done
+          dist-release/bin/buildr completions bash > dist-release/completions/buildr.bash
+          dist-release/bin/buildr completions zsh  > dist-release/completions/_buildr
+          dist-release/bin/buildr completions fish > dist-release/completions/buildr.fish
+          cp docs/man/buildr.1 dist-release/share/man/man1/buildr.1
+          tar -czf "buildr-${GITHUB_REF_NAME}-linux-x86_64-static.tar.gz" -C dist-release .
+          sha256sum "buildr-${GITHUB_REF_NAME}-linux-x86_64-static.tar.gz" > "buildr-${GITHUB_REF_NAME}-linux-x86_64-static.tar.gz.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux-x86_64-static
+          path: |
+            buildr-${{ github.ref_name }}-linux-x86_64-static.tar.gz
+            buildr-${{ github.ref_name }}-linux-x86_64-static.tar.gz.sha256
 
   publish:
     name: publish GitHub release
