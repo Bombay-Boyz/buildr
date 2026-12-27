@@ -30,7 +30,7 @@ import Buildr.Event
   , UnitId(..)
   , spanLocation
   )
-import Buildr.Grammar ( asciiFor )
+import Buildr.Grammar ( asciiFor, defaultBarWidth, renderSegmentedBarWithSet )
 import Buildr.Model
   ( BuildModel(bmAnomalies, bmDiagnostics, bmStoreLogs, bmUnitDeps, bmUnits)
   , ModuleInfo(miDependencies, miName, miPhases, miStatus, miUnit)
@@ -62,6 +62,7 @@ import qualified Data.Set as Set ( empty, fromList, insert, member, size, toList
 import Data.Text ( Text )
 import qualified Data.Text as T
   ( intercalate
+  , isPrefixOf
   , isSuffixOf
   , justifyRight
   , null
@@ -263,11 +264,31 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs = asciiFor (tcGlyphSet ca
 
       styledOutcome = paintBoldWithCaps caps theme outcomeRole outcomeLabel
 
-      countsLine = "Modules: " <> T.pack (show doneCount) <> " done, "
+      totalMods = doneCount + skippedCount + failedCount + blockedCount + notReached
+      countsTail = T.pack (show doneCount) <> " done, "
                               <> T.pack (show skippedCount) <> " skipped, "
                               <> T.pack (show failedCount) <> " failed, "
                               <> T.pack (show blockedCount) <> " blocked, "
                               <> T.pack (show notReached) <> " not reached"
+      isFailureLike = failedCount > 0 || blockedCount > 0 || bmOutcome model == Just BuildFailed
+      -- Audit §7-6: on failure/blocked summaries keep the segmented bar with a
+      -- single trailing count label and spend the freed line directly on the
+      -- first actionable error instead of repeating error totals.
+      countsLine
+        | isFailureLike =
+            renderSegmentedBarWithSet (tcGlyphSet caps) defaultBarWidth doneCount blockedCount totalMods
+              <> " " <> countsTail
+        | otherwise = "Modules: " <> countsTail
+      digestLines = diagnosticDigest model
+      (firstErrLines, restDigest)
+        | isFailureLike =
+            case [ l | l <- digestLines, "  Fix first: " `T.isPrefixOf` l ] of
+              (fe : _) ->
+                ( ["First error: " <> T.strip (T.replace "  Fix first: " "" fe)]
+                , [ l | l <- digestLines, not ("Errors: " `T.isPrefixOf` l), l /= fe ]
+                )
+              [] -> ([], digestLines)
+        | otherwise = ([], digestLines)
 
       heaviestInfo = case computeHeaviestModule model of
         Just (name, alloc, phase) ->
@@ -324,13 +345,15 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs = asciiFor (tcGlyphSet ca
        , "=== buildr Outcome: " <> styledOutcome <> " (Wall time: " <> formatDurationMs wallMs <> ") ==="
        , "================================================================================"
        , countsLine
-       , heaviestInfo
-       , slowestInfo
        ]
+       <> firstErrLines
+       <> [ heaviestInfo
+          , slowestInfo
+          ]
        <> [ critPathLine | not (T.null critPathLine) ]
        <> [ "Anomalies:       " <> T.pack (show (length (bmAnomalies model))) <> " (check --record trace / buildr doctor)"
           | not (null (bmAnomalies model)) ]
-       <> diagnosticDigest model
+       <> restDigest
        <> [ nextStep ]
        <> storeLogSections
        <> [ "================================================================================" ]

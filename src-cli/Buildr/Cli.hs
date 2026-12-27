@@ -125,7 +125,8 @@ import Buildr.History
       getSlowestModules,
       loadHistoryCache,
       HistoryCache(hcEntries),
-      HistoryKey(hkModule) )
+      HistoryKey(hkModule),
+      ModuleTimingHistory(mthDurationsMs) )
 import Buildr.Ipc
     ( detectIpcTransport,
       resolveIpcPath,
@@ -136,7 +137,7 @@ import Buildr.Terminal
     ( detectTerminalCaps,
       effectiveViewMode,
       getTerminalDimensions,
-      TerminalCaps(tcUndercurl, tcColorDepth, tcOsc8Hyperlinks,
+      TerminalCaps(tcGlyphSet, tcUndercurl, tcColorDepth, tcOsc8Hyperlinks,
                    tcOsc9Progress),
       TerminalDimensions(tdRows, tdCols) )
 import Buildr.Theme
@@ -148,7 +149,7 @@ import Buildr.Theme
       parseThemeToml,
       previewTheme,
       rasikaTheme )
-import Buildr.View ( ViewMode (ViewDashboard), renderTimeline, renderViewWithDimsAndCaps )
+import Buildr.View ( ViewMode (ViewDashboard), renderSparkline, renderTimeline, renderViewWithDimsAndCaps )
 import Data.Char ( isDigit )
 import Data.List ( intercalate )
 import Data.Maybe ( fromMaybe )
@@ -171,7 +172,7 @@ import qualified Data.ByteString as BS ( getContents, readFile )
 import qualified Data.ByteString.Lazy as BSL ( fromStrict, writeFile )
 import qualified Data.ByteString.Char8 as BSC8 ( lines )
 import Control.Monad ( when )
-import qualified Data.Map.Strict as Map ( toList )
+import qualified Data.Map.Strict as Map ( lookup, toList )
 import Data.Text ( Text )
 import qualified Data.Text as T ( breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines )
 import qualified Data.Text.Encoding as TE ( encodeUtf8 )
@@ -464,7 +465,9 @@ runReplay = runReplayWith ioConsole
 
 -- | Replays a recorded Event Protocol v1 JSON log file using the provided 'Console' sink.
 runReplayWith :: Console -> ReplayOpts -> IO ()
-runReplayWith con (ReplayOpts filePath viewMode cliTheme speed startPaused finalOnly sarifOut chromeOut) = do
+runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaused finalOnly sarifOut chromeOut)
+  | isLanes = runTimelineWith con (TimelineOpts filePath Nothing cliTheme) >> exitSuccess
+  | otherwise = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
   let rawLines = BSC8.lines content
       vr = validateEventLines rawLines
@@ -566,10 +569,19 @@ runStatsWith con maybeDir = do
   conOutLn con ("History file: " <> T.pack histPath)
   conOutLn con ("Total recorded modules: " <> T.pack (show (length entries)))
   conOutLn con "\n--- Top Slowest Modules (by median compile time) ---"
+  caps <- detectTerminalCaps
   let slowest = take 5 (getSlowestModules cache)
   if null slowest
     then conOutLn con "  No module timings recorded yet."
-    else mapM_ (\(k, dur) -> conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show dur) <> " ms")) slowest
+    else mapM_ (\(k, dur) -> do
+      let trend = case Map.lookup k (hcEntries cache) of
+            Just entry | not (null (mthDurationsMs entry)) ->
+              let samples = reverse (mthDurationsMs entry)
+              in "  " <> renderSparkline (tcGlyphSet caps) samples
+                   <> " (" <> T.pack (show (length samples)) <> (if length samples == 1 then " run)" else " runs)")
+            _ -> ""
+      conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show dur) <> " ms" <> trend)
+      ) slowest
   conOutLn con "\n--- Top Heaviest Modules (by peak allocation) ---"
   let heaviest = take 5 (getHeaviestModules cache)
   if null heaviest

@@ -144,6 +144,7 @@ data WhyOpts = WhyOpts !String !(Maybe String) deriving stock (Eq, Show)
 data ReplayOpts = ReplayOpts
   { roFile   :: !FilePath
   , roView   :: !ViewMode
+  , roLanes  :: !Bool     -- ^ render slot-by-time timeline (@--view lanes@, audit §7-4)
   , roTheme  :: !(Maybe String)
   , roSpeed  :: !Double   -- ^ trace seconds per wall second (default 1)
   , roPaused :: !Bool     -- ^ start paused, for stepping
@@ -246,11 +247,17 @@ buildOptsParser =
   where
     viewList = T.unpack (T.intercalate ", " (map viewModeName allViewModes))
 
+replayViewReader :: ReadM (ViewMode, Bool)
+replayViewReader = eitherReader $ \raw ->
+  case T.unpack (T.pack raw) of
+    "lanes" -> Right (ViewDashboard, True)
+    _       -> either (Left . T.unpack) (\vm -> Right (vm, False)) (parseViewModeText (T.pack raw))
+
 replayOptsParser :: Parser ReplayOpts
 replayOptsParser =
-  ReplayOpts
+  (\f (vm, lanes) th sp pa fi sr ct -> ReplayOpts f vm lanes th sp pa fi sr ct)
     <$> strArgument (metavar "FILE.jsonl")
-    <*> option viewModeReader (long "view" <> metavar "VIEW" <> value ViewDashboard <> help "Select view (default: dashboard)")
+    <*> option replayViewReader (long "view" <> metavar "VIEW" <> value (ViewDashboard, False) <> help "Select view (default: dashboard; also supports: lanes)")
     <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette"))
     <*> option auto (long "speed" <> metavar "N" <> value 1.0 <> help "Trace seconds per wall second (default: 1)")
     <*> switch (long "paused" <> help "Start paused for stepping")

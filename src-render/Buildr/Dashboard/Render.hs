@@ -35,6 +35,7 @@ import Buildr.Event (ModuleName (..))
 import Buildr.Grammar (GlyphSet (..), VisualState (..), asciiFor, stateGlyphForSet)
 import Buildr.Model (BuildFinality (..), BuildModel (..), BuildStartedMeta (..), countModulesByStatus)
 import Buildr.Theme (SemanticRole (..), Theme (..))
+import Buildr.View.Common (renderWeightedOverallBar)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes)
 import Data.Text (Text)
@@ -70,7 +71,7 @@ renderDashboard caps theme dims opts finality model
           -- Section 1: identity / status (never dropped)
           headerLine = clipLine gs cols (renderIdentityLine caps theme proj model)
           -- Section 2: duration / warnings / history (suppressed only if extreme height squeeze)
-          metaLine = clipLine gs cols (renderMetricsLine caps theme proj opts)
+          metaLine = clipLine gs cols (renderMetricsLine caps theme proj opts model)
           -- Section 3: tree header (never dropped)
           treeHeader = clipLine gs cols (renderTreeHeader caps theme hierW)
           -- Section 6: legend/footer (dropped after analytics when tight)
@@ -136,8 +137,8 @@ renderIdentityLine caps theme proj model =
        <> " · " <> paintBoldDash caps theme role status
        <> " · " <> modLabel <> meta
 
-renderMetricsLine :: TerminalCaps -> Theme -> DashboardProjection -> DashboardOptions -> Text
-renderMetricsLine caps theme proj opts =
+renderMetricsLine :: TerminalCaps -> Theme -> DashboardProjection -> DashboardOptions -> BuildModel -> Text
+renderMetricsLine caps theme proj opts model =
   let durPart = case (dpDurationLabel proj, dpDurationMs proj, dpDurationKind proj) of
         (Just lbl, Just ms, Just kind) ->
           [lbl <> ": " <> fmtDurMs ms <> " (" <> kind <> ")"]
@@ -147,13 +148,17 @@ renderMetricsLine caps theme proj opts =
         Nothing  -> []
       errPart = [T.pack (show (dpErrors proj)) <> " errors" | dpErrors proj > 0]
       warnPart = [T.pack (show (dpWarnings proj)) <> " warnings" | dpWarnings proj > 0]
+      progressPart =
+        if dpKnownModules proj > 0 && not (Map.null (doHistoryLoaded opts))
+          then [renderWeightedOverallBar caps theme 10 (\uid mn -> Map.lookup (uid, mn) (doHistoryLoaded opts)) model]
+          else []
       etaPart = case dpOverallEtaMs proj of
         Just eta -> ["~" <> fmtDurMs eta <> " est. remaining (" <> T.pack (show (doUsualSamples opts)) <> " samples)"]
         Nothing
           | dpRemainingTimed proj + dpRemainingUntimed proj > 0 ->
               [T.pack (show (dpRemainingTimed proj)) <> " timed · " <> T.pack (show (dpRemainingUntimed proj)) <> " untimed"]
           | otherwise -> []
-      parts = durPart <> overrunPart <> errPart <> warnPart <> etaPart
+      parts = progressPart <> durPart <> overrunPart <> errPart <> warnPart <> etaPart
   in if null parts then "awaiting observed timings" else T.intercalate " · " parts
 
 renderTreeHeader :: TerminalCaps -> Theme -> Int -> Text

@@ -28,6 +28,7 @@ module Buildr.View
   , renderGraphViewWithDims
   , renderGraphViewWithDimsThemed
   , renderGraphViewWithDimsAndCaps
+  , renderGraphViewWithHistory
   , renderUnitSummary
   , renderUnitSummaryThemed
   , renderUnitSummaryWithWidth

@@ -51,12 +51,13 @@ import Buildr.Hinsight
       parseHoleFits,
       requestExplanation,
       HoleFit(hfExpr, hfIndex) )
+import Buildr.Dashboard ( DashboardOptions (doHistoryLoaded), defaultDashboardOptions, renderDashboard )
 import Buildr.Model
-    ( bmCompleted, countModulesByStatus, BuildModel(bmDiagnostics) )
+    ( bmCompleted, bmFinality, countModulesByStatus, BuildModel(bmDiagnostics, bmUnits), ModuleInfo(miName), UnitInfo(uiId, uiModules) )
 import Buildr.Terminal
     ( paintFrame, truncateToCols, getTerminalDimensions )
 import Buildr.Theme ( ColorDepth(DepthMonochrome), Theme )
-import Buildr.View ( renderViewWithDimsAndCaps )
+import Buildr.View ( renderGraphViewWithHistory, renderViewWithDimsAndCaps )
 import Control.Concurrent ( threadDelay )
 import Control.Concurrent.MVar
     ( MVar,
@@ -77,7 +78,7 @@ import System.Environment ( lookupEnv )
 import System.IO ( Handle, stdin, hFlush, hReady )
 import System.Timeout ( timeout )
 import qualified Data.ByteString.Char8 as BSC8 ()
-import qualified Data.Map.Strict as Map ( elems, findWithDefault )
+import qualified Data.Map.Strict as Map ( elems, findWithDefault, fromList )
 import qualified Data.Text as T
     ( pack, intercalate, isSuffixOf, null )
 import qualified Data.Text.IO as TIO ( hPutStr )
@@ -323,7 +324,21 @@ liveRenderLoop (LiveConsole h linesVar dirty) usual caps theme modelVar tuiVar =
         -- so the view is given one row less to keep the frame in the window
         estLine = if bmCompleted m then Nothing else renderEstimate (estimateRemaining usual m)
         viewDims = maybe dims (const dims { tdRows = tdRows dims - 1 }) estLine
-        body = renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
+        histMap = Map.fromList
+          [ ((uiId u, miName mi), est)
+          | u <- Map.elems (bmUnits m)
+          , mi <- Map.elems (uiModules u)
+          , Just est <- [usual (uiId u) (miName mi)]
+          , est > 0
+          ]
+        body = case effMode of
+          ViewDashboard ->
+            asciiFor (tcGlyphSet caps) $
+              renderDashboard caps theme viewDims (defaultDashboardOptions { doHistoryLoaded = histMap }) (bmFinality m) m
+          ViewGraph ->
+            asciiFor (tcGlyphSet caps) $
+              renderGraphViewWithHistory caps theme viewDims histMap mSel m
+          _ -> renderViewWithDimsAndCaps caps theme viewDims effMode mSel m
         frame = asciiFor (tcGlyphSet caps) $ body <> (if T.null body || "\n" `T.isSuffixOf` body then "" else "\n")
                   <> maybe "" (\l -> truncateToCols (tdCols dims) ("  " <> l) <> "\n") estLine
 

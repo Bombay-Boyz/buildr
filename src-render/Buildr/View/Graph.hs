@@ -13,6 +13,7 @@ module Buildr.View.Graph
   , renderGraphViewWithDims
   , renderGraphViewWithDimsThemed
   , renderGraphViewWithDimsAndCaps
+  , renderGraphViewWithHistory
   ) where
 
 import Buildr.Caps
@@ -22,7 +23,7 @@ import Buildr.Caps
   , defaultCaps
   , defaultDimensions
   )
-import Buildr.Event ( ModuleName(..) )
+import Buildr.Event ( ModuleName(..), UnitId )
 import Buildr.Grammar ( VisualState(VisFolded), stateGlyphForSet, stateName )
 import Buildr.Model
   ( BuildModel(bmBusySlots, bmClockNs, bmLastPhase, bmLocalUnits, bmRecentDone, bmTotalSlots, bmUnits)
@@ -39,13 +40,15 @@ import Buildr.View.Common
   , paintBoldWithCaps
   , paintRoleWithCaps
   , renderColoredBarWithCaps
-  , renderOverallBarWithWidthAndCaps
   , renderUnitSummaryWithWidthAndCaps
+  , renderWeightedOverallBar
   , roleForVisual
   , statusToVisual
   )
 import Buildr.Width ( truncateToCols )
+import Data.Int ( Int64 )
 import Data.List ( maximumBy, partition, sortOn )
+import Data.Map.Strict ( Map )
 import qualified Data.Map.Strict as Map ( elems, empty, findWithDefault, insertWith, lookup, null )
 import Data.Ord ( comparing )
 import qualified Data.Set as Set ( empty, foldl', fromList, insert, member, null, size )
@@ -70,7 +73,20 @@ renderGraphViewWithDimsThemed = renderGraphViewWithDimsAndCaps defaultCaps
 
 -- | Formats the Graph Frontier view with explicit theme, dynamic scaling, capabilities, and truncation.
 renderGraphViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> Maybe Int -> BuildModel -> Text
-renderGraphViewWithDimsAndCaps caps theme dims mSel model =
+renderGraphViewWithDimsAndCaps caps theme dims = renderGraphViewWithHistory caps theme dims Map.empty
+
+-- | Formats the Graph Frontier view using an optional map of historical module
+-- durations so the overall progress bar is weighted by expected time when every
+-- module has history, falling back honestly to @(by count)@ otherwise (audit §7-1).
+renderGraphViewWithHistory
+  :: TerminalCaps
+  -> Theme
+  -> TerminalDimensions
+  -> Map (UnitId, ModuleName) Int64
+  -> Maybe Int
+  -> BuildModel
+  -> Text
+renderGraphViewWithHistory caps theme dims historyMap mSel model =
   let units = Map.elems (bmUnits model)
       totalUnits = length units
       isActive u = case uiStatus u of
@@ -81,7 +97,9 @@ renderGraphViewWithDimsAndCaps caps theme dims mSel model =
       foldedLine = if null inactiveUnits
                      then []
                      else [truncateToCols cols ("  " <> paintRoleWithCaps caps theme RoleChromeAccent (foldedGlyph <> " ") <> T.pack (show (length inactiveUnits)) <> " dependencies planned/waiting")]
-      footer = truncateToCols cols (paintBoldWithCaps caps theme RoleChromeTextStrong "Overall: " <> renderOverallBarWithWidthAndCaps caps theme dynBarWidth model)
+      footer = truncateToCols cols
+        (paintBoldWithCaps caps theme RoleChromeTextStrong "Overall: "
+          <> renderWeightedOverallBar caps theme dynBarWidth (\uid mn -> Map.lookup (uid, mn) historyMap) model)
       helpLine = case mSel of
         Just idx -> [truncateToCols cols (paintRoleWithCaps caps theme RoleChromeMutedStrong ("  [Keys: ↑/↓ select (row " <> T.pack (show idx) <> ") | g/m/z view | t warnings | x explain | 1-9 fits | e edit | q detach]"))]
         Nothing  -> [truncateToCols cols (paintRoleWithCaps caps theme RoleChromeMutedStrong "  [Keys: g/m/z view | t warnings | x explain | 1-9 fits | ↑/↓ select | q detach]")]

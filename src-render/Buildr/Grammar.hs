@@ -256,7 +256,7 @@ renderSegmentedBarWithSet GlyphAscii7 width doneCount blockedCount totalCount
           blockedCells = (blockedCount * width) `div` totalCount
           remCells = max 0 (width - doneCells - blockedCells)
       in "[" <> T.replicate doneCells "="
-             <> T.replicate blockedCells "X"
+             <> T.replicate blockedCells "."
              <> T.replicate remCells " " <> "]"
 renderSegmentedBarWithSet _ width doneCount blockedCount totalCount
   | totalCount <= 0 || width <= 0 = "[" <> T.replicate width " " <> "]"
@@ -265,7 +265,7 @@ renderSegmentedBarWithSet _ width doneCount blockedCount totalCount
           blockedCells = (blockedCount * width) `div` totalCount
           remCells = max 0 (width - doneCells - blockedCells)
       in "[" <> T.replicate doneCells "█"
-             <> T.replicate blockedCells "╳"
+             <> T.replicate blockedCells "░"
              <> T.replicate remCells " " <> "]"
 
 -- | Pure-ASCII rendering for terminals without UTF-8 (pending item 10).
@@ -294,6 +294,7 @@ asciiOnly = T.map toAscii
           '┌' -> '+'
           '└' -> '+'
           '╳' -> 'X'
+          '░' -> '.'
           '█' -> '#'
           '§' -> 'S'
           '‘' -> '\''

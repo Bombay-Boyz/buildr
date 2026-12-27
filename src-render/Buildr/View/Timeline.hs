@@ -13,18 +13,27 @@ module Buildr.View.Timeline
   ) where
 
 import Buildr.Caps (TerminalCaps (tcGlyphSet))
+import Buildr.Dashboard.Projection (Topo (topoOrder, topoPreds), mkTopo)
 import Buildr.Event
   ( Event (eventPayload, eventTimestamp)
   , EventPayload (..)
-  , ModuleName (unModuleName)
+  , ModuleName
   , UnitId
   )
 import Buildr.Grammar (GlyphSet (GlyphAscii7), asciiFor)
+import Buildr.Model
+  ( BuildModel (bmUnits)
+  , ModuleInfo (miDependencies, miName)
+  , UnitInfo (uiId, uiModules)
+  , foldEvents
+  , initialModel
+  )
 import Buildr.Theme (SemanticRole (RoleChromeAccent, RoleStateCompiling, RoleStateDone), Theme)
 import Buildr.View.Common (formatDurationMs, paintBoldWithCaps, paintRoleWithCaps)
 import Data.Int (Int64)
-import Data.List (sortOn)
+import Data.List (maximumBy, sortOn)
 import qualified Data.Map.Strict as Map
+import Data.Ord (comparing)
 import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -39,14 +48,19 @@ data TimelineSpan = TimelineSpan
   } deriving stock (Eq, Show)
 
 -- | Extracts module start/finish intervals and flags modules on the heaviest
--- dependency chain as critical (pure, total).
+-- dependency chain as critical (falling back to the single longest measured
+-- span when no dependency edges are present or the graph is cyclic).
 extractTimelineSpans :: [Event] -> [TimelineSpan]
 extractTimelineSpans events =
+  let allSpans = rawTimelineSpans events
+      (_, critSet) = criticalChain events allSpans
+  in [ sp { tsCritical = Set.member (tsUnit sp, tsModule sp) critSet } | sp <- allSpans ]
+
+rawTimelineSpans :: [Event] -> [TimelineSpan]
+rawTimelineSpans events =
   let (openMap, finished, maxT) = foldl' step (Map.empty, [], 0 :: Int64) events
       stillOpen = [ TimelineSpan uid m s (max s maxT) False | ((uid, m), s) <- Map.toList openMap ]
-      allSpans = sortOn tsStartNs (finished <> stillOpen)
-      critSet = criticalModules events
-  in [ sp { tsCritical = Set.member (unModuleName (tsModule sp)) critSet } | sp <- allSpans ]
+  in sortOn tsStartNs (finished <> stillOpen)
   where
     step (openM, doneAcc, maxT) ev =
       let t = max 0 (eventTimestamp ev)
@@ -60,16 +74,45 @@ extractTimelineSpans events =
                Nothing -> (openM, doneAcc, maxT')
            _ -> (openM, doneAcc, maxT')
 
--- | Identifies module names belonging to the longest measured span.
-criticalModules :: [Event] -> Set.Set Text
-criticalModules events =
-  let rawSpans = foldl' (\acc ev -> case eventPayload ev of
-          PayloadModuleStarted uid m _ _ _ _ _ -> Map.insertWith (\_ old -> old) (uid, m) (eventTimestamp ev, eventTimestamp ev) acc
-          PayloadModuleFinished uid m -> Map.adjust (\(s, _) -> (s, max s (eventTimestamp ev))) (uid, m) acc
-          _ -> acc) Map.empty events
-  in case sortOn (\(_, (s, e)) -> negate (e - s)) (Map.toList rawSpans) of
-       ((_, m), _) : _ -> Set.singleton (unModuleName m)
-       []              -> Set.empty
+-- | Computes @(isDependencyChain, criticalKeys)@ from the event stream and
+-- extracted spans using 'Buildr.Dashboard.Projection.mkTopo' longest-path DP.
+criticalChain :: [Event] -> [TimelineSpan] -> (Bool, Set.Set (UnitId, ModuleName))
+criticalChain events spans =
+  let durMap = Map.fromListWith max [ ((tsUnit sp, tsModule sp), max 0 (tsEndNs sp - tsStartNs sp)) | sp <- spans ]
+      nodes = Map.keys durMap
+      model = foldEvents initialModel events
+      rawEdges =
+        [ ((uiId u, d), (uiId u, miName mi))
+        | u <- Map.elems (bmUnits model)
+        , mi <- Map.elems (uiModules u)
+        , Map.member (uiId u, miName mi) durMap
+        , d <- Set.toList (miDependencies mi)
+        , Map.member (uiId u, d) durMap
+        ]
+      longestSingle = case sortOn (negate . snd) (Map.toList durMap) of
+        (k, _) : _ -> Set.singleton k
+        []         -> Set.empty
+  in if null rawEdges
+       then (False, longestSingle)
+       else case mkTopo nodes rawEdges of
+         Left _cyclic -> (False, longestSingle)
+         Right topo ->
+           let step acc k =
+                 let w = Map.findWithDefault 0 k durMap
+                     cands = [ (t, Just d) | d <- Map.findWithDefault [] k (topoPreds topo), Just (t, _) <- [Map.lookup d acc] ]
+                     (pre, from) = case cands of
+                       [] -> (0, Nothing)
+                       _  -> maximumBy (comparing fst) cands
+                 in Map.insert k (pre + w, from) acc
+               best = foldl' step Map.empty (topoOrder topo)
+               walk k acc = case Map.lookup k best of
+                 Just (_, Just p) -> walk p (k : acc)
+                 _                -> k : acc
+           in case Map.toList best of
+                [] -> (False, longestSingle)
+                xs -> let (endK, _) = maximumBy (comparing (fst . snd)) xs
+                          chain = walk endK []
+                      in (length chain > 1, Set.fromList chain)
 
 -- | Greedily packs intervals into the minimum number of non-overlapping lanes.
 assignLanes :: [TimelineSpan] -> [[TimelineSpan]]
@@ -84,7 +127,9 @@ assignLanes spans = map reverse (foldl' place [] (sortOn tsStartNs spans))
 renderTimeline :: TerminalCaps -> Theme -> Int -> [Event] -> Text
 renderTimeline caps theme totalCols events =
   let gs = tcGlyphSet caps
-      spans = extractTimelineSpans events
+      rawSpans = rawTimelineSpans events
+      (isChain, critSet) = criticalChain events rawSpans
+      spans = [ sp { tsCritical = Set.member (tsUnit sp, tsModule sp) critSet } | sp <- rawSpans ]
       lanes = assignLanes spans
       chartW = max 20 (totalCols - 10)
       maxEndNs = foldl' (\acc sp -> max acc (tsEndNs sp)) 0 spans
@@ -112,6 +157,7 @@ renderTimeline caps theme totalCols events =
              axisEnd = formatDurationMs (maxEndNs `div` 1_000_000)
              gap = max 1 (chartW - T.length axisStart - T.length axisEnd)
              axis = T.replicate 9 " " <> axisStart <> T.replicate gap " " <> axisEnd
-             legend = T.replicate 9 " " <> T.singleton critCh <> " longest span   " <> T.singleton normCh <> " compiling"
+             critLbl = if isChain then " critical path   " else " longest span   "
+             legend = T.replicate 9 " " <> T.singleton critCh <> critLbl <> T.singleton normCh <> " compiling"
              linesOut = [header] <> zipWith renderLane [1 ..] lanes <> [axis, legend]
          in asciiFor gs (T.unlines linesOut)
