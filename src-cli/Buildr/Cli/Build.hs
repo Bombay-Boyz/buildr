@@ -257,6 +257,12 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
               absWrapperPath <- resolveCompanionBinary "buildr-ghc"
               let ghcLink = wrapBinDir </> ("ghc" <> exeExtension)
               ensureShim absWrapperPath ghcLink
+              mRealGhcPath <- findExecutable "ghc"
+              realGhcEnv <- case mRealGhcPath of
+                Just p  -> do
+                  absReal <- canonicalizePath p
+                  pure [("BUILDR_REAL_GHC", absReal)]
+                Nothing -> pure []
 
               mGhcPkgPath <- findExecutable "ghc-pkg"
               case mGhcPkgPath of
@@ -335,8 +341,9 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                         curEnv <- getEnvironment
                         let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
                             buildrEnv = ("BUILDR_SOCKET", sockPath) : ("BUILDR_ERROR_STYLE", styleName)
-                                        : passthroughEnv
-                                        <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON"]) . fst) curEnv
+                                        : realGhcEnv
+                                        <> passthroughEnv
+                                        <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON", "BUILDR_REAL_GHC"]) . fst) curEnv
                             cabalArgsAll = [ "build", "-w", ghcLink ]
                                         <> [ "--keep-going" | keepGoing ]
                                         <> targets

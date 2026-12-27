@@ -139,10 +139,21 @@ main = do
                 runGhcObserved c glyphs sanPol style (extractUnitId args) args extraFlags
               exitWith code
 
+-- | Resolves the underlying real GHC executable, preferring @BUILDR_REAL_GHC@
+-- so Windows @CreateProcess@ never searches the wrapper's own directory and
+-- recursively invokes @ghc.exe@ (buildr-ghc).
+resolveRealGhc :: IO FilePath
+resolveRealGhc = do
+  m <- lookupEnv "BUILDR_REAL_GHC"
+  pure $ case m of
+    Just p | not (null p) -> p
+    _                     -> "ghc"
+
 -- | Executes real GHC directly.
 runGhc :: [String] -> IO ()
 runGhc args = do
-  (_, _, _, ph) <- createProcess (proc "ghc" args)
+  realGhc <- resolveRealGhc
+  (_, _, _, ph) <- createProcess (proc realGhc args)
   code <- waitForProcess ph
   exitWith code
 
@@ -165,7 +176,8 @@ resolveModule p name
 -- | Runs GHC with stdout and stderr piped, translating both into events.
 runGhcObserved :: IpcClient -> GlyphSet -> SanitizePolicy -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
 runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
-  handles <- createProcess (proc "ghc" (userArgs <> extraFlags))
+  realGhc <- resolveRealGhc
+  handles <- createProcess (proc realGhc (userArgs <> extraFlags))
     { std_in  = Inherit
     , std_out = CreatePipe
     , std_err = CreatePipe

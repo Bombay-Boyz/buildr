@@ -148,6 +148,7 @@ listenEndpoint name = do
             case e of
               535 -> pure (Right True)   -- ERROR_PIPE_CONNECTED
               232 -> pure (Right True)   -- ERROR_NO_DATA (client sent & closed)
+              109 -> pure (Right True)   -- ERROR_BROKEN_PIPE (client wrote & closed before connect poll)
               536 -> pure (Right False)  -- ERROR_PIPE_LISTENING
               _   -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
       -- Round-robin poll across pooled pipe handles until one connects or stopping.
@@ -188,7 +189,8 @@ listenEndpoint name = do
                             if spins < 200
                               then yield >> findConnected poolSize (spins + 1)
                               else threadDelay 1000 >> findConnected poolSize spins
-                  Left _ -> do
+                  Left err -> do
+                    putStrLn ("buildr-ipc: " <> displayException err)
                     ignoreSync (closeHandle h)
                     findConnected (max 1 (remainingInRound - 1)) spins
       ensurePool = do
@@ -230,7 +232,11 @@ listenEndpoint name = do
                     atomicModifyIORef' pendingRef (\q -> (rest <> q, ()))
                     pure (Just c)
                   Left _ -> ignoreSync (closeHandle h) >> drainScan rest
-              _ -> do
+              Right False -> do
+                ignoreSync (closeHandle h)
+                drainScan rest
+              Left err -> do
+                putStrLn ("buildr-ipc: drain " <> displayException err)
                 ignoreSync (closeHandle h)
                 drainScan rest
       wakeL = writeIORef stoppingRef True
