@@ -226,6 +226,25 @@ jobs:
           cabal --project-file=cabal.project.ci build all --enable-tests
           cabal --project-file=cabal.project.ci test --test-show-details=direct
 
+  ghc-lts:
+    name: GHC ${{ matrix.ghc }} (LTS)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        ghc: ["9.14.1", "9.14.2"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-version: "3.16.1.0"
+      - name: Build and test
+        run: |
+          cabal --project-file=cabal.project.ci build all --enable-tests
+          cabal --project-file=cabal.project.ci test --test-show-details=direct
+
   ghc-lts-experimental:
     name: experimental (${{ matrix.label }})
     runs-on: ubuntu-latest
@@ -235,14 +254,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: GHC 9.14.1 (LTS)
-            ghc: "9.14.1"
-            cabal: "3.16.1.0"
-            extra_flags: ""
-          - label: GHC 9.14.2 (LTS)
-            ghc: "9.14.2"
-            cabal: "3.16.1.0"
-            extra_flags: ""
           - label: prefer-oldest (GHC 9.10.1)
             ghc: "9.10.1"
             cabal: "3.12.1.0"
@@ -266,7 +277,6 @@ jobs:
     name: Stackage LTS resolver check
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2

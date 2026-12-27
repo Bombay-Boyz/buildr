@@ -10,9 +10,9 @@ Only versions verified in CI are listed in `tested-with` inside [`buildr.cabal`]
 |---|---|---|---|
 | **GHC 9.10** | `4.20` | Supported (floor: `9.10.1`) | First series with `-fdiagnostics-as-json`. Tested on `9.10.1` and `9.10.3`. |
 | **GHC 9.12** | `4.21` | Supported | Tested on `9.12.2` (Linux & macOS). |
-| **GHC 9.14 (LTS)** | `4.22` | Experimental CI leg (`continue-on-error` until confirmed green) | First GHC LTS series; will move to `tested-with` once CI passes. |
+| **GHC 9.14 (LTS)** | `4.22` | Supported (`9.14.1`, `9.14.2`) | Promoted to `tested-with` and blocking CI (`ghc-lts` job) after 24/24 green run [`52133906646`](https://github.com/Bombay-Boyz/buildr/actions/runs/52133906646). |
 | **Future GHC LTS** | next | Standing commitment | Add a matrix leg within 30 days of its first patch release; retain until end of upstream LTS support. |
-| **Stackage LTS** | snapshot | Experimental CI leg (`stackage-lts`, non-blocking) | Fetches `https://www.stackage.org/lts/cabal.config` against GHC `9.10.3`. |
+| **Stackage LTS** | snapshot | Blocking CI leg (`stackage-lts`) | Fetches `https://www.stackage.org/lts/cabal.config` against GHC `9.12.5` (Cabal `3.16.1.0`), verified green on [`52133906646`](https://github.com/Bombay-Boyz/buildr/actions/runs/52133906646). |
 | **GHC HEAD / alpha** | n/a | Non-blocking canary | Nightly early-warning leg in `.github/workflows/nightly.yml` (not a release blocker). |
 
 `cabal-install`: `3.12.1.0` (main CI matrix), `3.14.1.1`, and `3.16.1.0` (`cabal-versions` matrix).

@@ -40,13 +40,46 @@ jobs:
         run: python3 -m pip install pyte
       - name: Build executables
         run: cabal --project-file=cabal.project.ci build exe:buildr exe:buildr-ghc
-      - name: Run escape-injection E2E, fault injection, back-pressure, and 1000-resize PTY chaos
+      - name: Run escape-injection E2E, fault injection, Linux faults, wrapper storms, back-pressure, replay soak, and 1000-resize PTY chaos
         run: |
           export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
           python3 scripts/test-escape-injection.py
           python3 scripts/test-fault-injection.py
+          bash scripts/test-linux-faults.sh
+          python3 scripts/test-wrapper-storm.py --procs 64 --events 50000 --kill-frac 0.2
+          python3 scripts/test-wrapper-storm.py --procs 256 --events 50000 --kill-frac 0.2
           python3 scripts/test-backpressure-storm.py --pause-secs 30 --soak-iters 100
+          python3 scripts/test-replay-soak.py --duration-secs 60
           python3 scripts/test-resize.py --chaos 1000 buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
+
+  hackage-corpus:
+    name: Hackage corpus build (GHC ${{ matrix.ghc }}, §10.5)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ghc: ["9.10.3", "9.14.2"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-version: "3.16.1.0"
+      - name: Build buildr and run pinned Hackage packages through it
+        run: |
+          cabal --project-file=cabal.project.ci build exe:buildr exe:buildr-ghc
+          export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
+          cabal update
+          WORK="$(mktemp -d)"
+          for pkg in dlist-1.0 tagged-0.8.11 OneTuple-0.4.3; do
+            cabal get "$pkg" -d "$WORK"
+            (
+              cd "$WORK/$pkg"
+              buildr build --view plain --record trace.jsonl
+              grep -q '"kind":"BuildDone"' trace.jsonl
+            )
+          done
 
   clang-producer:
     name: non-Haskell clang-producer check (§10)

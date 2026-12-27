@@ -62,10 +62,10 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 |---|---|---|
 | GHC `9.10.1` / `9.10.3` | **Supported** | Linux aarch64/x86_64, macOS arm64; real `9.10.3` contract fixtures in `fixtures/ghc/9.10.3/` |
 | GHC `9.12.2` | **Supported** | Built (`-Werror`) and tested in CI (Linux & macOS) |
-| GHC `9.14.1` / `9.14.2` (LTS) | Experimental CI | `continue-on-error` leg in CI; promoted to `tested-with` once green |
+| GHC `9.14.1` / `9.14.2` (LTS) | **Supported** | Promoted to `tested-with` & blocking CI after 24/24 green run [`52133906646`](https://github.com/Bombay-Boyz/buildr/actions/runs/52133906646) |
 | cabal-install `3.12`–`3.16` | **Supported** | `3.12.1.0` in main CI matrix; `3.14.1.1` & `3.16.1.0` in `cabal-versions` |
 | Linux / macOS | **Supported** | Tested locally and in CI |
-| Windows | Partial | Named Pipe IPC (owner-only SDDL DACL, fail-closed), `.exe` copy shim, kill-on-close Job Object, VT init (`Buildr.Platform.Win32`, `CApiFFI`); runtime CI pass pending |
+| Windows | **Supported (CI)** | Overlapped Named Pipe IPC (owner-only SDDL DACL, fail-closed, 0% idle polling), `BUILDR_REAL_GHC` / `--with-ghc-pkg`, kill-on-close Job Object, VT init (`Buildr.Platform.Win32`, `CApiFFI`); 168/168 tests + E2E smoke green on [`52133906646`](https://github.com/Bombay-Boyz/buildr/actions/runs/52133906646) (manual second-user ACL check pending) |
 | Terminals | `pyte` emulator | `iTerm2`, `Terminal.app`, `Ghostty`, `tmux` manual verification pending |
 
 ---
