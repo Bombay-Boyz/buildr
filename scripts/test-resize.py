@@ -4,14 +4,23 @@
 # into a terminal emulator (pyte) resized at the same byte offsets, and checks:
 #   * no live-frame remnants are left anywhere in scrollback at the end;
 #   * every frame fits the window size in force when it was drawn.
-# usage (from a project dir): scripts/test-resize.py buildr build
+# usage (from a project dir): scripts/test-resize.py [--chaos N] buildr build
 # Needs: pip install pyte. Test harness only; not part of buildr.
-import os, pty, sys, time, select, fcntl, termios, struct, re
+import os, pty, sys, time, select, fcntl, termios, struct, re, random
 import pyte
-sizes = [(1.2, 18, 70), (2.6, 30, 120)]          # (seconds, rows, cols)
+args = sys.argv[1:]
+chaos_n = 0
+if len(args) >= 2 and args[0] == '--chaos':
+    chaos_n = int(args[1])
+    args = args[2:]
+if chaos_n > 0:
+    rng = random.Random(42)
+    sizes = [((i + 1) * 0.004, rng.randint(10, 50), rng.randint(40, 160)) for i in range(chaos_n)]
+else:
+    sizes = [(1.2, 18, 70), (2.6, 30, 120)]          # (seconds, rows, cols)
 pid, fd = pty.fork()
 if pid == 0:
-    os.environ['TERM'] = 'xterm-256color'; os.execvp(sys.argv[1], sys.argv[1:])
+    os.environ['TERM'] = 'xterm-256color'; os.execvp(args[0], args)
 setsz = lambda r, c: fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', r, c, 0, 0))
 setsz(30, 120)
 start = time.time(); out = bytearray(); marks = []; pending = list(sizes)

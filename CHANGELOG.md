@@ -36,6 +36,9 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
   - Added `renderSparkline` (`▁▂▃▄▅▆▇█` / `._-=+*#%`), `renderWeightedOverallBar` (weights by expected duration when all modules have history, honestly labelling `(by time)` vs `(by count)`), and `renderMosaicViewWithDuration` (block-height duration channel relative to median).
   - Replaced diagonal crosshatch `╳` with quiet stipple `░` in `renderOverallBarThemed`, and added left-margin critical-path markers (`▎` / `│` / `>`) in `Buildr.Dashboard.Layout`.
   - Added `test/Audit/Tufte.hs` (suite now 162 passing tests).
+- **Hardening, fault injection & nightly CI (`M-13` / `§6`):**
+  - Expanded `H-02` lock contention test in `test/Audit/Runtime.hs` from 24 to **32 concurrent OS processes** while a separate lock holder is `SIGKILL`ed mid-flight, and added read-only cache directory fault-injection proving `writeFileAtomic` preserves existing valid files intact.
+  - Added live end-to-end `scripts/test-escape-injection.py` (`H-01`: OSC 52 / OSC 0 / CSI 2J / CSI 1A / `U+009B` inside a real GHC `{-# WARNING #-}`, wired into CI), added `--chaos N` randomized resize mode to `scripts/test-resize.py`, and added scheduled `.github/workflows/nightly.yml` (high-count `QC_MAX_SUCCESS=10000`, escape E2E + 1,000-resize PTY chaos, `clang-producer`, and non-blocking GHC HEAD canary; all actions SHA-pinned).
 
 ### Packaging, CI & Governance
 - Removed `flags: +dev` (`-Werror`) from `cabal.project` so end-user installs stay resilient across GHC versions; moved strict `-Werror`, tests, benchmarks, and pinned `index-state` into `cabal.project.ci`.

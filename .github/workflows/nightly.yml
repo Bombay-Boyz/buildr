@@ -1,0 +1,77 @@
+name: nightly
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  fuzz-high-count:
+    name: high-count QuickCheck fuzz & stress
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.16.1.0"
+      - name: Run test suite with QC_MAX_SUCCESS=10000
+        env:
+          QC_MAX_SUCCESS: "10000"
+        run: |
+          cabal --project-file=cabal.project.ci build all --enable-tests
+          cabal --project-file=cabal.project.ci test --test-show-details=direct
+
+  escape-and-pty-chaos:
+    name: escape-injection E2E & PTY resize chaos
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.16.1.0"
+      - name: Install pyte
+        run: python3 -m pip install pyte
+      - name: Build executables
+        run: cabal --project-file=cabal.project.ci build exe:buildr exe:buildr-ghc
+      - name: Run escape-injection E2E and 1000-resize PTY chaos
+        run: |
+          export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
+          python3 scripts/test-escape-injection.py
+          python3 scripts/test-resize.py --chaos 1000 buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
+
+  clang-producer:
+    name: non-Haskell clang-producer check (§10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.16.1.0"
+      - name: Run clang-producer integration test
+        run: |
+          cabal --project-file=cabal.project.ci test --test-show-details=direct -p '/non-Haskell producer/'
+
+  ghc-head-canary:
+    name: GHC HEAD canary (non-blocking, §10)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "head"
+          cabal-version: "3.16.1.0"
+      - name: Build and test (allow-newer)
+        run: |
+          cabal --project-file=cabal.project.ci build all --enable-tests --allow-newer
+          cabal --project-file=cabal.project.ci test --test-show-details=direct --allow-newer

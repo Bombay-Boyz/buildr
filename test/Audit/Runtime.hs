@@ -18,7 +18,7 @@ module Audit.Runtime
 import Buildr.Cli
 import Buildr.Compare
 import Buildr.Core
-import Buildr.Exception ( ignoreSync )
+import Buildr.Exception ( ignoreSync, trySync )
 import Buildr.History
 import Buildr.Ipc
 import Buildr.Lock ( LockResult (..), withFileLockOrError, withFileLockTimeout )
@@ -69,10 +69,12 @@ import System.IO ( IOMode (..), hClose, hFlush, openFile, stderr, stdout )
 import System.Process ( CreateProcess (..), proc, readCreateProcessWithExitCode )
 #if !defined(mingw32_HOST_OS)
 import System.IO ( hGetLine )
+import System.Posix.Files ( ownerExecuteMode, ownerModes, ownerReadMode, setFileMode, unionFileModes )
 import System.Posix.Signals ( sigKILL, signalProcess )
+import System.Posix.User ( getRealUserID )
 import System.Process ( StdStream (..), createProcess, getPid, waitForProcess )
+import qualified Data.ByteString.Lazy.Char8 as BSLC8
 #else
-import Buildr.Exception ( trySync )
 import Buildr.Terminal ( enableVirtualTerminalProcessing )
 import System.Process ( createProcess, waitForProcess )
 #endif
@@ -467,17 +469,39 @@ runAtomicPersistenceTests = do
         _ <- waitForProcess ph
         rAfter <- withFileLockTimeout 1_000_000 lockTarget (pure (42 :: Int))
         let skOk = rAfter == Acquired 42
-        -- 24 concurrent OS processes doing locked read-modify-write on a counter
+        -- 32 concurrent OS processes doing locked read-modify-write on a counter
+        -- while a separate holder is SIGKILLed while owning the flock (§6.3 / H-02)
         let ctrPath = d </> "counter.txt"
             ctrLock = ctrPath <> ".lock"
             incScript = "import fcntl, os, sys\np, lp = sys.argv[1], sys.argv[2]\nwith open(lp, 'a+') as lf:\n  fcntl.flock(lf, fcntl.LOCK_EX)\n  n = int(open(p).read()) if os.path.exists(p) else 0\n  with open(p, 'w') as f: f.write(str(n+1))\n"
-        procs <- forM [1 :: Int .. 24] $ \_ -> do
+        (_, Just kOut, _, kPh) <- createProcess (proc py ["-c", holdScript, ctrLock])
+          { std_in = CreatePipe, std_out = CreatePipe }
+        kReady <- hGetLine kOut
+        procs <- forM [1 :: Int .. 32] $ \_ -> do
           (_, _, _, cph) <- createProcess (proc py ["-c", incScript, ctrPath, ctrLock])
           pure cph
+        threadDelay 20_000
+        mKPid <- getPid kPh
+        mapM_ (signalProcess sigKILL) mKPid
+        _ <- waitForProcess kPh
         codes <- mapM waitForProcess procs
         finalTxt <- TIO.readFile ctrPath
-        let mpOk = all (== ExitSuccess) codes && T.strip finalTxt == "24"
-        pure (t0Ok, skOk, mpOk)
+        let mpOk = kReady == "LOCKED" && all (== ExitSuccess) codes && T.strip finalTxt == "32"
+        -- Fault injection (§6.3): read-only directory must preserve existing good file
+        uid <- getRealUserID
+        roOk <- if uid == 0
+          then pure True
+          else do
+            let roDir = d </> "ro-cache"
+                roTarget = roDir </> "good.json"
+            createDirectoryIfMissing True roDir
+            BSLC8.writeFile roTarget "{\"ok\":true}\n"
+            setFileMode roDir (ownerReadMode `unionFileModes` ownerExecuteMode)
+            eWrite <- trySync (writeFileAtomic roTarget "{\"corrupt\":true}\n")
+            setFileMode roDir ownerModes
+            preserved <- BSLC8.readFile roTarget
+            pure (either (const True) (const False) eWrite && preserved == "{\"ok\":true}\n")
+        pure (t0Ok, skOk, mpOk && roOk)
 #else
     let (okTimeout0, okSigkill, okMultiProc) = (True, True, True)
 #endif

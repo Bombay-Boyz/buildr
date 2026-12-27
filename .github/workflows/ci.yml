@@ -113,6 +113,7 @@ jobs:
         run: |
           export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
           python3 scripts/test-differential.py
+          python3 scripts/test-escape-injection.py
 
   sdist-check:
     name: cabal check & sdist test (${{ matrix.os }} / GHC ${{ matrix.ghc }})
