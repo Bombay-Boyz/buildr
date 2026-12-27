@@ -43,6 +43,10 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
   - Added `docs/index.md`, `docs/book.toml`, `docs/SUMMARY.md` (`mdBook`-ready), 4 tutorials (`docs/tutorials/`), 3 how-to guides (`docs/how-to/`), CLI/config/env reference (`docs/reference/configuration-and-env.md`), and architecture/security/Tufte explanation (`docs/explanation/architecture-and-security.md`).
   - Restructured `README.md` into value statement, install, 60-second quickstart, highlights, compatibility, verified benchmarks, and Diataxis links (67/67 relative links verified offline).
   - Fixed `scripts/validate-schema.py` to skip raw GHC JSON fixtures under `fixtures/ghc/`.
+- **CI quality gates & supply-chain automation (`M-15`):**
+  - Added `.github/dependabot.yml` for weekly grouped `github-actions` SHA updates.
+  - Added `scripts/haddock-coverage.sh` (verified **94.0%**, 408/434 across 30 core/protocol/render modules, wired as a 90% blocking threshold in CI).
+  - Added `scripts/check-api-surface.sh` + checked-in baseline `schema/public-api-v0.1.txt` guarding public `lib:buildr` and `buildr-protocol` module exports in CI.
 
 ### Packaging, CI & Governance
 - Removed `flags: +dev` (`-Werror`) from `cabal.project` so end-user installs stay resilient across GHC versions; moved strict `-Werror`, tests, benchmarks, and pinned `index-state` into `cabal.project.ci`.
