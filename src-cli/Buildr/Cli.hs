@@ -76,6 +76,7 @@ import Buildr.Cli.Args
       ThemeOpts(..),
       StatsOpts(..),
       ReplayOpts(..),
+      TimelineOpts(..),
       WhyOpts(..),
       WatchOpts(..),
       CliBuildOpts(..),
@@ -147,7 +148,7 @@ import Buildr.Theme
       parseThemeToml,
       previewTheme,
       rasikaTheme )
-import Buildr.View ( ViewMode (ViewDashboard), renderViewWithDimsAndCaps )
+import Buildr.View ( ViewMode (ViewDashboard), renderTimeline, renderViewWithDimsAndCaps )
 import Data.Char ( isDigit )
 import Data.List ( intercalate )
 import Data.Maybe ( fromMaybe )
@@ -252,6 +253,7 @@ runCommandWith con = \case
       exitWith (ExitFailure 2)
     Right shell -> conOut con (renderShellCompletion shell)
   CmdReplay opts -> runReplayWith con opts
+  CmdTimeline opts -> runTimelineWith con opts
   CmdBuild cliOpts -> do
     let cliConfig = BuildConfig
           { cfgViewMode     = cboViewMode cliOpts
@@ -439,6 +441,22 @@ runDoctorWith con = do
     else if warnings > 0
       then conOutLn con ("Environment usable with " <> T.pack (show warnings) <> " warning(s).")
       else conOutLn con "Environment is ready for buildr."
+
+-- | Renders a slot-by-time lane timeline from a recorded Event Protocol v1 trace (audit §7-4).
+runTimelineWith :: Console -> TimelineOpts -> IO ()
+runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
+  content <- if filePath == "-" then BS.getContents else BS.readFile filePath
+  let vr = validateEventLines (BSC8.lines content)
+      events = svrAcceptedEvents vr
+  mapM_ (\a -> conErrLn con ("buildr timeline: " <> a)) (take 10 (svrAnomalies vr))
+  if null events
+    then conErrLn con "buildr timeline: no valid Event Protocol v1 events decoded." >> exitFailure
+    else do
+      dims <- getTerminalDimensions
+      caps <- detectTerminalCaps
+      let theme = maybe rasikaTheme (fromMaybe rasikaTheme . getThemeByName . T.pack) cliTheme
+          cols  = max 30 (fromMaybe (tdCols dims) mWidth)
+      conOut con (renderTimeline caps theme cols events)
 
 -- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
 runReplay :: ReplayOpts -> IO ()

@@ -21,7 +21,9 @@ module Buildr.Dashboard.Layout
 
 import Buildr.Caps (TerminalCaps (..))
 import Buildr.Dashboard.Projection
-  ( DashboardOptions (..)
+  ( CriticalPathInfo (cpNodes)
+  , CriticalPathResult (CpPath)
+  , DashboardOptions (..)
   , DashboardProjection (..)
   , moduleMeasuredMs
   , roundTo10ms
@@ -50,6 +52,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe)
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -170,7 +173,7 @@ buildHierarchyRows
   -> Int
   -> Bool
   -> [HierRow]
-buildHierarchyRows caps theme opts _proj model hierW showVersion =
+buildHierarchyRows caps theme opts proj model hierW showVersion =
   let gs = tcGlyphSet caps
       recentRank = Map.fromList (zip (bmRecentDone model) [0 :: Int ..])
       unitList = Map.elems (bmUnits model)
@@ -230,10 +233,22 @@ buildHierarchyRows caps theme opts _proj model hierW showVersion =
             foldRow = renderFoldSummary gs foldedMods
         in uRow : modRows <> foldRow
 
+      critSet = case dpCriticalPath proj of
+        CpPath info -> Set.fromList (cpNodes info)
+        _           -> Set.empty
+
+      cpMark gset onCp
+        | not onCp = " "
+        | otherwise = case gset of
+            GlyphRichUnicode -> "▎"
+            GlyphBasicUtf8   -> "│"
+            GlyphAscii7      -> ">"
+
       renderMod uid gset mi =
         let (vis, stageTxt, pinned) = modVisualAndStage model uid mi
             glyph = stateGlyphForSet gset vis
-            nameTxt = "    " <> glyph <> " " <> sanPlain (unModuleName (miName mi))
+            mark = cpMark gset (Set.member (uid, miName mi) critSet)
+            nameTxt = "  " <> mark <> " " <> glyph <> " " <> sanPlain (unModuleName (miName mi))
             (mMs, _) = moduleMeasuredMs (bmClockNs model) mi
             tTxt = maybe "" fmtDurMs mMs
         in HierRow pinned (formatColumns hierW nameTxt stageTxt tTxt)

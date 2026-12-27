@@ -15,6 +15,7 @@ import Audit.Hardening
 import Audit.Runtime
 import Audit.Steps
 import Audit.Stress
+import Audit.Tufte
 import Test.QuickCheck (Testable)
 import Test.Tasty (TestTree, localOption, mkTimeout, testGroup)
 import Test.Tasty.HUnit (assertBool, testCase)
@@ -105,5 +106,6 @@ auditTestTree qcOverride =
            ]
        , ghcContractTestTree
        , exportTestTree
+       , tufteTestTree
        , stressTestTree qcOverride
        ]

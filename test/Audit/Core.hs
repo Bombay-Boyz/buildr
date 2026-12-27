@@ -871,7 +871,7 @@ runArchitectureTest = do
   let pureMods =
         [ "Event", "Event/Protocol", "Event/GhcParse", "Event/Validate", "Ghc/Output"
         , "Error", "Grammar", "Theme", "Model", "Replay", "Estimate", "Export"
-        , "View", "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen"
+        , "View", "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Timeline", "View/Zen"
         , "Dashboard", "Dashboard/Layout", "Dashboard/Projection", "Dashboard/Render"
         , "Render/Diagnostic", "Editor", "Caps"
         , "Width", "Compare", "Terminal/Sanitize"
@@ -890,7 +890,7 @@ runArchitectureTest = do
         , ("Buildr.Dashboard", 3), ("Buildr.View", 3), ("Buildr.Core", 3)
         , ("Buildr.Dashboard.Layout", 3), ("Buildr.Dashboard.Projection", 3), ("Buildr.Dashboard.Render", 3)
         , ("Buildr.View.Common", 3), ("Buildr.View.Graph", 3), ("Buildr.View.Mosaic", 3)
-        , ("Buildr.View.Plain", 3), ("Buildr.View.Summary", 3), ("Buildr.View.Zen", 3)
+        , ("Buildr.View.Plain", 3), ("Buildr.View.Summary", 3), ("Buildr.View.Timeline", 3), ("Buildr.View.Zen", 3)
         , ("Buildr.Utf8", 4), ("Buildr.Lock", 4), ("Buildr.History", 4)
         , ("Buildr.Compare", 4), ("Buildr.Config", 4), ("Buildr.Graph", 4)
         , ("Buildr.Hinsight", 4), ("Buildr.Ipc", 4), ("Buildr.Plan", 4)
@@ -907,7 +907,7 @@ runArchitectureTest = do
         , "Event/Protocol", "Event/GhcParse", "Event/Validate", "Event", "Ghc/Output"
         , "Model", "Editor", "Estimate", "Export", "Replay", "Caps", "Render/Diagnostic"
         , "Dashboard/Projection", "Dashboard/Layout", "Dashboard/Render", "Dashboard"
-        , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Zen", "View", "Core"
+        , "View/Common", "View/Graph", "View/Mosaic", "View/Plain", "View/Summary", "View/Timeline", "View/Zen", "View", "Core"
         , "Utf8", "Lock", "History", "Compare", "Config", "Graph", "Hinsight"
         , "Platform/Fs", "Platform/Ipc", "Platform/Shim", "Platform/Signal", "Platform/Terminal"
         , "Ipc", "Plan", "Signal", "Terminal"

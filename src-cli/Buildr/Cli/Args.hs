@@ -17,6 +17,7 @@ module Buildr.Cli.Args
   , WatchOpts (..)
   , WhyOpts (..)
   , ReplayOpts (..)
+  , TimelineOpts (..)
   , StatsOpts (..)
   , ThemeOpts (..)
   , Command (..)
@@ -151,6 +152,12 @@ data ReplayOpts = ReplayOpts
   , roChromeTraceFile :: !(Maybe FilePath)
   } deriving stock (Eq, Show)
 
+data TimelineOpts = TimelineOpts
+  { toFile  :: !FilePath
+  , toWidth :: !(Maybe Int)
+  , toTheme :: !(Maybe String)
+  } deriving stock (Eq, Show)
+
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving stock (Eq, Show)
 newtype ThemeOpts = ThemeOpts [String] deriving stock (Eq, Show)
 
@@ -160,6 +167,7 @@ data Command
   | CmdWatch !WatchOpts
   | CmdWhy !WhyOpts
   | CmdReplay !ReplayOpts
+  | CmdTimeline !TimelineOpts
   | CmdStats !StatsOpts
   | CmdTheme !ThemeOpts
   | CmdDoctor
@@ -250,6 +258,13 @@ replayOptsParser =
     <*> optional (strOption (long "sarif" <> metavar "FILE.sarif" <> help "Write SARIF 2.1.0 diagnostics report"))
     <*> optional (strOption (long "chrome-trace" <> metavar "FILE.json" <> help "Write Chrome Trace / Perfetto timeline JSON"))
 
+timelineOptsParser :: Parser TimelineOpts
+timelineOptsParser =
+  TimelineOpts
+    <$> strArgument (metavar "FILE.jsonl")
+    <*> optional (option auto (long "width" <> metavar "COLS" <> help "Timeline width in columns (default: terminal width)"))
+    <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette"))
+
 whyOptsParser :: Parser WhyOpts
 whyOptsParser =
   WhyOpts
@@ -270,6 +285,7 @@ commandParser = hsubparser subcmds
         , command "watch"  (info ((CmdWatch . WatchOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Continuous rebuild on file modification (zen view by default)"))
         , command "why"    (info ((CmdWhy <$> whyOptsParser) <**> helper)       (progDesc "Explain rebuild reasons and inspect interface diffs"))
         , command "replay" (info ((CmdReplay <$> replayOptsParser) <**> helper) (progDesc "Replay a recorded Event Protocol v1 JSON log trace"))
+        , command "timeline" (info ((CmdTimeline <$> timelineOptsParser) <**> helper) (progDesc "Render a slot-by-time lane timeline from a recorded trace"))
         , command "stats"  (info ((CmdStats <$> statsOptsParser) <**> helper)   (progDesc "Display estimate accuracy, slowest and heaviest module metrics"))
         , command "theme"  (info ((CmdTheme . ThemeOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Manage, preview, and verify WCAG 2.1 contrast for terminal themes"))
         , command "doctor" (info (pure CmdDoctor <**> helper)                 (progDesc "Verify environment, compiler, terminal features, and hinsight gate"))
@@ -336,6 +352,7 @@ partitionCliArgs isPlugin args = case args of
     "doctor" -> InvokeCommand CmdDoctor
     "why"         -> runSubparser args
     "replay"      -> runSubparser args
+    "timeline"    -> runSubparser args
     "stats"       -> runSubparser args
     "completions" -> runSubparser args
     _        -> case findQueryArg args of

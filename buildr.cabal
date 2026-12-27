@@ -133,6 +133,7 @@ library buildr-render
         Buildr.View.Mosaic
         Buildr.View.Plain
         Buildr.View.Summary
+        Buildr.View.Timeline
         Buildr.View.Zen
         Buildr.Width
     hs-source-dirs:   src-render
@@ -318,6 +319,7 @@ test-suite buildr-test
         Audit.Runtime
         Audit.Steps
         Audit.Stress
+        Audit.Tufte
         TestPaths
     hs-source-dirs:   test
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"

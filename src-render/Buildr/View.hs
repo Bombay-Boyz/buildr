@@ -38,6 +38,8 @@ module Buildr.View
   , renderOverallBarWithWidth
   , renderOverallBarWithWidthThemed
   , renderOverallBarWithWidthAndCaps
+  , renderWeightedOverallBar
+  , renderSparkline
   , renderZenView
   , renderZenViewThemed
   , renderZenViewWithCaps
@@ -46,9 +48,11 @@ module Buildr.View
   , renderMosaicViewWithDims
   , renderMosaicViewWithDimsThemed
   , renderMosaicViewWithDimsAndCaps
+  , renderMosaicViewWithDuration
   , renderPlainView
   , renderPlainViewCi
   , renderLinearView
+  , renderTimeline
     -- * Summary Block (§16)
   , renderSummaryBlock
   , renderSummaryBlockThemed
@@ -88,6 +92,7 @@ import Buildr.View.Graph
 import Buildr.View.Mosaic
 import Buildr.View.Plain
 import Buildr.View.Summary
+import Buildr.View.Timeline ( renderTimeline )
 import Buildr.View.Zen
 import Buildr.Width ( truncateToCols )
 import Data.Text ( Text )

@@ -31,6 +31,11 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
 - **Distribution, exporters & shell completions (`M-16`):**
   - Added pure `Buildr.Export` (`buildr-core`) implementing **SARIF 2.1.0** (`--sarif`), **Chrome Trace / Perfetto** JSON (`--chrome-trace`), **`$GITHUB_STEP_SUMMARY`** Markdown output (auto-appended when env var is set), and **shell completions** (`buildr completions bash|zsh|fish`).
   - Added `test/Audit/Export.hs` (suite now 156 passing tests), tag-triggered `.github/workflows/release.yml` (all actions SHA-pinned; builds Linux/macOS/Windows binaries, completions, `sdist`, SHA-256 checksums), and `flake.nix`.
+- **Tufte visualisation improvements (`§7`):**
+  - Added `buildr timeline FILE.jsonl [--width COLS] [--theme NAME]` backed by pure `Buildr.View.Timeline` (slot-by-time lanes, longest-span highlight, ASCII fallback, shell completions updated).
+  - Added `renderSparkline` (`▁▂▃▄▅▆▇█` / `._-=+*#%`), `renderWeightedOverallBar` (weights by expected duration when all modules have history, honestly labelling `(by time)` vs `(by count)`), and `renderMosaicViewWithDuration` (block-height duration channel relative to median).
+  - Replaced diagonal crosshatch `╳` with quiet stipple `░` in `renderOverallBarThemed`, and added left-margin critical-path markers (`▎` / `│` / `>`) in `Buildr.Dashboard.Layout`.
+  - Added `test/Audit/Tufte.hs` (suite now 162 passing tests).
 
 ### Packaging, CI & Governance
 - Removed `flags: +dev` (`-Werror`) from `cabal.project` so end-user installs stay resilient across GHC versions; moved strict `-Werror`, tests, benchmarks, and pinned `index-state` into `cabal.project.ci`.

@@ -19,6 +19,8 @@ module Buildr.View.Common
   , renderOverallBarWithWidth
   , renderOverallBarWithWidthThemed
   , renderOverallBarWithWidthAndCaps
+  , renderWeightedOverallBar
+  , renderSparkline
   , renderUnitSummary
   , renderUnitSummaryThemed
   , renderUnitSummaryWithWidth
@@ -29,7 +31,7 @@ module Buildr.View.Common
   ) where
 
 import Buildr.Caps ( TerminalCaps(..), defaultCaps )
-import Buildr.Event ( PackageName(..) )
+import Buildr.Event ( ModuleName, PackageName(..), UnitId )
 import Buildr.Grammar
   ( GlyphSet(GlyphAscii7, GlyphBasicUtf8, GlyphRichUnicode)
   , VisualState(..)
@@ -40,8 +42,9 @@ import Buildr.Grammar
   )
 import Buildr.Model
   ( BuildModel(bmUnits)
+  , ModuleInfo(miName)
   , ModuleStatus(..)
-  , UnitInfo(uiModules, uiPackage, uiStatus)
+  , UnitInfo(uiId, uiModules, uiPackage, uiStatus)
   , UnitStatus(UnitBuilding, UnitCompleted, UnitFailed, UnitPlanned, UnitStopped)
   , countModulesByStatus
   , isModuleDone
@@ -239,9 +242,60 @@ renderOverallBarThemed theme model =
              blockedCells = if totalMods > 0 then (blockedCount * width) `div` totalMods else 0
              remCells = max 0 (width - doneCells - blockedCells)
              donePart = if doneCells > 0 then paintRole theme RoleStateDone (T.replicate doneCells "█") else ""
-             blockedPart = if blockedCells > 0 then paintRole theme RoleStateBlocked (T.replicate blockedCells "╳") else ""
+             blockedPart = if blockedCells > 0 then paintRole theme RoleStateBlocked (T.replicate blockedCells "░") else ""
              remPart = T.replicate remCells " "
          in "[" <> donePart <> blockedPart <> remPart <> "]"
+
+-- | Word-sized trend sparkline (@▁▂▃▄▅▆▇█@ in UTF-8, @._-=+*#%@ in ASCII; audit §7-3).
+-- Returns empty text for empty input; flat values render cleanly without division by zero.
+renderSparkline :: GlyphSet -> [Int64] -> Text
+renderSparkline _ [] = ""
+renderSparkline gs samples@(x0 : _) =
+  let levels = case gs of
+        GlyphAscii7 -> "._-=+*#%" :: String
+        _           -> "▁▂▃▄▅▆▇█"
+      maxIdx = length levels - 1
+      lo = foldl' min x0 samples
+      hi = foldl' max x0 samples
+      spanVal = hi - lo
+      charAt i = case drop (max 0 (min maxIdx i)) levels of
+        (c : _) -> c
+        []      -> ' '
+      toGlyph v
+        | spanVal <= 0 = charAt 0
+        | otherwise =
+            let scaled = fromIntegral (v - lo) * fromIntegral maxIdx / fromIntegral spanVal :: Double
+            in charAt (round scaled)
+  in T.pack (map toGlyph samples)
+
+-- | Time-weighted overall progress bar when EVERY module has a positive
+-- historical duration; otherwise falls back honestly to module count,
+-- always labelling the basis (@by time@ vs @by count@; audit §7-1).
+renderWeightedOverallBar
+  :: TerminalCaps
+  -> Theme
+  -> Int
+  -> (UnitId -> ModuleName -> Maybe Int64)
+  -> BuildModel
+  -> Text
+renderWeightedOverallBar caps theme barW estimateOf model =
+  let mods = [ (uiId u, mi) | u <- Map.elems (bmUnits model), mi <- Map.elems (uiModules u) ]
+      totalMods = length mods
+      doneMods  = length [ () | (_, mi) <- mods, isModuleDone mi ]
+      mEstimates = traverse (\(uid, mi) -> do
+                               est <- estimateOf uid (miName mi)
+                               if est > 0 then Just (est, isModuleDone mi) else Nothing) mods
+  in case mEstimates of
+       Just ests | not (null ests) ->
+         let totalW = sum (map fst ests)
+             doneW  = sum [ w | (w, True) <- ests ]
+             ratio  = if totalW > 0 then fromIntegral doneW / fromIntegral totalW else 0.0
+             bar    = renderColoredBarWithCaps caps theme RoleStateDone barW ratio
+         in bar <> " " <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods) <> " (by time)"
+       _ ->
+         let ratio = if totalMods > 0 then fromIntegral doneMods / fromIntegral totalMods else 0.0
+             bar   = renderColoredBarWithCaps caps theme RoleStateDone barW ratio
+         in bar <> " " <> T.pack (show doneMods) <> "/" <> T.pack (show totalMods) <> " (by count)"
 
 -- | Formats a human-readable duration in milliseconds to seconds / minutes.
 formatDurationMs :: Int64 -> Text
