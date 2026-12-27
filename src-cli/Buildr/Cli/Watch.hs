@@ -21,6 +21,7 @@ module Buildr.Cli.Watch
   , SnapshotResult (..)
   , fnv1a64
   , fingerprintFile
+  , applyPathUpdate
   , scanSourceSnapshot
   , hasSnapshotChanges
     -- * Watch Backends (audit M-10)
@@ -44,26 +45,29 @@ module Buildr.Cli.Watch
   ) where
 
 import Buildr.Exception (tryIO, trySync)
-import Control.Concurrent (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar, takeMVar, threadDelay, tryPutMVar)
+import Control.Concurrent (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, readMVar, swapMVar, takeMVar, threadDelay, tryPutMVar)
 import Control.Concurrent.Async (withAsync)
 import Control.Exception (displayException)
 import Control.Monad (foldM, forever, unless, void, when)
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
+import Data.IORef (newIORef, readIORef, writeIORef)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Clock (UTCTime)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory
-  ( doesDirectoryExist
+  ( canonicalizePath
+  , doesDirectoryExist
   , getFileSize
   , getModificationTime
   , listDirectory
   )
 import System.Exit (ExitCode (..))
-import System.FilePath (splitDirectories, takeExtension, takeFileName, (</>))
+import System.FilePath (makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import qualified System.FSNotify as FSN
 import System.IO.Error (isDoesNotExistError)
 
@@ -191,6 +195,23 @@ scanSourceSnapshot root = do
                 Right Nothing  -> Right curAcc
                 Right (Just f) -> Right (Map.insert fullPath f curAcc)
 
+-- | Incrementally refreshes a single changed path inside an existing snapshot
+-- (audit M-10), avoiding a full recursive tree scan on every OS file event.
+-- Handles creations, edits (including same-mtime edits via FNV-1a), and deletions.
+applyPathUpdate :: Map.Map FilePath FileFingerprint -> FilePath -> IO SnapshotResult
+applyPathUpdate prev fp
+  | not (isSourceFile fp) = pure (SnapshotComplete prev)
+  | otherwise = do
+      eIsDir <- tryIO (doesDirectoryExist fp)
+      case eIsDir of
+        Right True -> pure (SnapshotComplete (Map.delete fp prev))
+        _ -> do
+          efp <- fingerprintFile fp
+          pure $ case efp of
+            Left err       -> SnapshotIncomplete err
+            Right Nothing  -> SnapshotComplete (Map.delete fp prev)
+            Right (Just f) -> SnapshotComplete (Map.insert fp f prev)
+
 -- | True when two content-aware snapshots differ (additions, deletions, renames, or edits).
 hasSnapshotChanges :: Map.Map FilePath FileFingerprint -> Map.Map FilePath FileFingerprint -> Bool
 hasSnapshotChanges a b = a /= b
@@ -216,24 +237,62 @@ pollingBackend = WatchBackend
       threadDelay (max 1_000 (wcPollIntervalUs cfg))
   }
 
--- | OS event-driven backend using @System.FSNotify@ (kqueue / inotify / ReadDirectoryChangesW),
--- re-scanning with the content-aware FNV-1a snapshot on relevant file events.
+-- | OS event-driven backend using @System.FSNotify@ (kqueue / inotify / ReadDirectoryChangesW).
+-- Takes one full baseline scan on startup, then incrementally re-fingerprints
+-- only the changed paths (audit M-10) so 50k-file trees stay O(changed files)
+-- per event; falls back to a full rescan only if an incremental update fails.
 fsnotifyBackend :: FilePath -> WatchBackend
 fsnotifyBackend root = WatchBackend
   { wbKind = WatchBackendFsNotify
   , wbRun  = \_cfg scanner emit -> do
       trigger <- newEmptyMVar
-      let relevant ev =
+      pendingVar <- newMVar Set.empty
+      curSnapRef <- newIORef Nothing
+      eCanonRoot <- tryIO (canonicalizePath root)
+      let normalizeEvPath rawPath = do
+            -- Canonicalize parent dir so deleted files still resolve symlinks (e.g., /var -> /private/var on macOS).
+            eCanonDir <- tryIO (canonicalizePath (takeDirectory rawPath))
+            pure $ case (eCanonRoot, eCanonDir) of
+              (Right cr, Right cd) -> normalise (root </> makeRelative cr (cd </> takeFileName rawPath))
+              _                    -> normalise rawPath
+          relevant ev =
             let p = FSN.eventPath ev
                 inIgnored = any shouldIgnoreDirectory (splitDirectories p)
             in isSourceFile p && not inIgnored
+          recordAndEmitFull = do
+            snap <- scanner
+            case snap of
+              SnapshotComplete m   -> writeIORef curSnapRef (Just m)
+              SnapshotIncomplete _ -> writeIORef curSnapRef Nothing
+            emit snap
+          applyBatch cur [] = pure (SnapshotComplete cur)
+          applyBatch cur (p : ps) = do
+            res <- applyPathUpdate cur p
+            case res of
+              SnapshotComplete next -> applyBatch next ps
+              SnapshotIncomplete e  -> pure (SnapshotIncomplete e)
       FSN.withManager $ \mgr -> do
-        _ <- FSN.watchTree mgr root relevant (\_ -> void (tryPutMVar trigger ()))
+        _ <- FSN.watchTree mgr root relevant $ \ev -> do
+          normP <- normalizeEvPath (FSN.eventPath ev)
+          modifyMVar_ pendingVar (\s -> pure $! Set.insert normP s)
+          void (tryPutMVar trigger ())
         -- Take initial baseline after installing the watch so no edits are missed.
-        scanner >>= emit
+        recordAndEmitFull
         forever $ do
           takeMVar trigger
-          scanner >>= emit
+          changed <- swapMVar pendingVar Set.empty
+          mCur <- readIORef curSnapRef
+          case mCur of
+            Nothing -> recordAndEmitFull
+            Just cur -> do
+              upd <- applyBatch cur (Set.toList changed)
+              case upd of
+                SnapshotComplete next -> do
+                  writeIORef curSnapRef (Just next)
+                  emit (SnapshotComplete next)
+                SnapshotIncomplete _ ->
+                  -- Recover cleanly if an event raced with a delete/dir move.
+                  recordAndEmitFull
   }
 
 -- | Capability-probes @fsnotify@ on @root@ and falls back cleanly to

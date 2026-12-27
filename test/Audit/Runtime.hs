@@ -34,6 +34,7 @@ import Buildr.Cli.Watch
   , WatchBuildResult (..)
   , WatcherConfig (..)
   , WatcherState (..)
+  , applyPathUpdate
   , readWatcherState
   , runWatchLoop
   , runWatchLoopWith
@@ -61,6 +62,7 @@ import System.Directory
       getTemporaryDirectory,
       listDirectory,
       removeDirectoryRecursive,
+      removeFile,
       setModificationTime )
 import System.Environment ( getExecutablePath, getEnvironment )
 import System.Exit ( ExitCode (..) )
@@ -620,13 +622,40 @@ runWatchRaceTests = do
   builds <- readIORef buildCountRef
   let okLoop = builds == 3 && exitC == ExitFailure 130
 
-  -- 4. M-10: Exercise selectWatchBackend + fsnotifyBackend on real file edits
+  -- 4. M-10: Exercise selectWatchBackend + incremental single-path updates on real file edits
   fsnRoot <- (</> "buildr-fsn-test") <$> getTemporaryDirectory
   createDirectoryIfMissing True fsnRoot
   let fsnFile = fsnRoot </> "Mod.hs"
+      fsnAdded = fsnRoot </> "Added.hs"
   okFsn <- bracket (pure fsnRoot) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
     TIO.writeFile fsnFile "module Mod where\nx = 1\n"
-    (backend, _) <- selectWatchBackend fsnRoot
+    -- 4a. Direct incremental create -> same-mtime edit -> delete check
+    r0 <- scanSourceSnapshot fsnRoot
+    okInc <- case r0 of
+      SnapshotIncomplete _ -> pure False
+      SnapshotComplete s0 -> do
+        TIO.writeFile fsnAdded "module Added where\ny = 1\n"
+        r1 <- applyPathUpdate s0 fsnAdded
+        t0 <- getModificationTime fsnAdded
+        TIO.writeFile fsnAdded "module Added where\ny = 2\n"
+        setModificationTime fsnAdded t0
+        r2 <- case r1 of
+          SnapshotComplete s1 -> applyPathUpdate s1 fsnAdded
+          e                   -> pure e
+        removeFile fsnAdded
+        r3 <- case r2 of
+          SnapshotComplete s2 -> applyPathUpdate s2 fsnAdded
+          e                   -> pure e
+        pure $ case (r1, r2, r3) of
+          (SnapshotComplete s1, SnapshotComplete s2, SnapshotComplete s3) ->
+            Map.member fsnAdded s1 && s1 /= s2 && not (Map.member fsnAdded s3) && s3 == s0
+          _ -> False
+    -- 4b. Live fsnotifyBackend must actually run when probe succeeds, and must NOT re-scan the whole tree on edit
+    (backend, mFallback) <- selectWatchBackend fsnRoot
+    scanCountRef <- newIORef (0 :: Int)
+    let countedScan = do
+          atomicModifyIORef' scanCountRef (\k -> (k + 1, ()))
+          scanSourceSnapshot fsnRoot
     fsnBuilds <- newIORef (0 :: Int)
     let fsnBuild = do
           n <- atomicModifyIORef' fsnBuilds (\k -> (k + 1, k + 1))
@@ -637,11 +666,13 @@ runWatchRaceTests = do
                 TIO.writeFile fsnFile "module Mod where\nx = 2\n"
               pure (WatchBuildCompleted ExitSuccess)
             _ -> pure WatchBuildCancelled
-    mRes <- timeout 5_000_000 (runWatchLoopWith backend cfg (scanSourceSnapshot fsnRoot) fsnBuild (\_ -> pure ()))
+    mRes <- timeout 5_000_000 (runWatchLoopWith backend cfg countedScan fsnBuild (\_ -> pure ()))
     nb <- readIORef fsnBuilds
-    pure (wbKind backend `elem` [WatchBackendFsNotify, WatchBackendPolling]
-          && mRes == Just (ExitFailure 130)
-          && nb == 2)
+    nScans <- readIORef scanCountRef
+    let kindOk = case mFallback of
+          Nothing -> wbKind backend == WatchBackendFsNotify && nScans == 1
+          Just _  -> wbKind backend == WatchBackendPolling
+    pure (okInc && kindOk && mRes == Just (ExitFailure 130) && nb == 2)
 
   let ok = okPred && okSameMtime && okRecover && okLoop && okFsn
   unless ok $
