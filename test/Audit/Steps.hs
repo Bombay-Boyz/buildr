@@ -384,10 +384,10 @@ runStep4DashboardTests = do
         _ -> False
       cliReplayRejects = all (\bad -> case partitionCliArgs True ["replay", "a.jsonl", "--view", bad] of
         InvokeFailure _ -> True; _ -> False) ["default", "mockup", "bogus"]
-      cfgOk = case parseTomlLine "view" "\"dashboard\"" of
-        Right f -> cfgViewMode (f (BuildConfig Nothing Nothing Nothing Nothing Nothing)) == Just ViewDashboard
+      cfgOk = case parseTomlConfig "view = \"dashboard\"" of
+        Right c -> cfgViewMode c == Just ViewDashboard
         Left _  -> False
-      cfgRejects = all (\bad -> case parseTomlLine "view" bad of
+      cfgRejects = all (\bad -> case parseTomlConfig ("view = " <> bad) of
         Left _ -> True; Right _ -> False) ["\"default\"", "\"mockup\"", "\"unknown\""]
 
       -- DASH-02: Zero excluded mockup fields in Dashboard output
@@ -666,11 +666,11 @@ runStep5Tests = do
       ghcOk = all (isRightE . checkGhcVersionRange) ["9.10.1", "9.10.3", "9.12.2", "10.0.1"]
         && all (isLeftE . checkGhcVersionRange) ["9.8.4", "9.6.7", "not found"]
 
-      -- F-23: parseTomlLine rejects unknown theme and generates accepted list from builtinThemes
-      cfgThemeOk = case parseTomlLine "theme" "\"rasika\"" of
-        Right f -> cfgThemeName (f (BuildConfig Nothing Nothing Nothing Nothing Nothing)) == Just "rasika"
+      -- F-23: parseTomlConfig rejects unknown theme and generates accepted list from builtinThemes
+      cfgThemeOk = case parseTomlConfig "theme = \"rasika\"" of
+        Right c -> cfgThemeName c == Just "rasika"
         Left _  -> False
-      cfgThemeReject = case parseTomlLine "theme" "\"nonexistent-theme\"" of
+      cfgThemeReject = case parseTomlConfig "theme = \"nonexistent-theme\"" of
         Left msg -> all (\t -> themeName t `T.isInfixOf` msg) builtinThemes
         Right _  -> False
 

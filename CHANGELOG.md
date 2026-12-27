@@ -41,7 +41,7 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
   - Expanded `H-02` lock contention test in `test/Audit/Runtime.hs` from 24 to **32 concurrent OS processes** while a separate lock holder is `SIGKILL`ed mid-flight, and added read-only cache directory fault-injection proving `writeFileAtomic` preserves existing valid files intact.
   - Added live end-to-end `scripts/test-escape-injection.py` (`H-01`: OSC 52 / OSC 0 / CSI 2J / CSI 1A / `U+009B` inside a real GHC `{-# WARNING #-}`, wired into CI), added `--chaos N` randomized resize mode to `scripts/test-resize.py`, and added scheduled `.github/workflows/nightly.yml` (high-count `QC_MAX_SUCCESS=10000`, escape E2E + fault injection + 1,000-resize PTY chaos, `clang-producer`, and non-blocking GHC HEAD canary; all actions SHA-pinned).
   - Expanded `test/Audit/Stress.hs` with a **64-client abrupt-disconnect storm** (32 valid × 50 events + 32 immediate disconnects, zero valid loss) and **55k-entry history pruning** cap verification (suite now **167 passing tests**).
-  - Added `scripts/test-fault-injection.py` testing `EMFILE` (`ulimit -n 32`) on `replay`, **10 MB corrupt history cache** warning/recovery on `stats`, and read-only `--record` sink rejection; wired into `.github/workflows/nightly.yml`.
+  - Added `scripts/test-fault-injection.py` testing `EMFILE` (`ulimit -n 32`) on `replay`, **10 MB corrupt history cache** warning/recovery on `stats`, and read-only `--record` sink rejection; and `scripts/test-backpressure-storm.py` testing **paused-PTY back-pressure** (5 s local / 30 s nightly) and repeated replay soak; both wired into `.github/workflows/nightly.yml`.
 - **Diataxis documentation & README restructure (`M-18` / `§8`):**
   - Added `docs/index.md`, `docs/book.toml`, `docs/SUMMARY.md` (`mdBook`-ready), 4 tutorials (`docs/tutorials/`), 3 how-to guides (`docs/how-to/`), CLI/config/env reference (`docs/reference/configuration-and-env.md`), and architecture/security/Tufte explanation (`docs/explanation/architecture-and-security.md`).
   - Added `scripts/render-terminal-svg.py` and generated real SVG screenshots (`docs/assets/dashboard-demo.svg`, `docs/assets/timeline-demo.svg`) embedded in `README.md` and `docs/tutorials/reading-the-dashboard.md`, added `scripts/update-readme-benchmarks.py` for CI `bench-results.csv` updates, and added an `mdbook` build job to `.github/workflows/ci.yml`.
@@ -50,6 +50,7 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
 - **CI quality gates & supply-chain automation (`M-15`):**
   - Added `.github/dependabot.yml` for weekly grouped `github-actions` SHA updates.
   - Added `scripts/haddock-coverage.sh` (verified **97.0%**, 424/437 across 30 core/protocol/render modules with zero modules below 70%, wired as a **95%** blocking threshold in CI).
+  - Removed legacy unused `Buildr.Config.parseTomlLine` helper (migrated remaining tests in `test/Audit/Steps.hs` to `parseTomlConfig`) and added `fourmolu.yaml` matching repository style (`indentation: 2`, `haddock-style: single-line`).
   - Added `scripts/check-api-surface.sh` + checked-in baseline `schema/public-api-v0.1.txt` guarding public `lib:buildr` and `buildr-protocol` module exports in CI.
 
 ### Packaging, CI & Governance

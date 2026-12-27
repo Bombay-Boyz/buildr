@@ -40,11 +40,12 @@ jobs:
         run: python3 -m pip install pyte
       - name: Build executables
         run: cabal --project-file=cabal.project.ci build exe:buildr exe:buildr-ghc
-      - name: Run escape-injection E2E, fault injection, and 1000-resize PTY chaos
+      - name: Run escape-injection E2E, fault injection, back-pressure, and 1000-resize PTY chaos
         run: |
           export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr-ghc)"):$PATH"
           python3 scripts/test-escape-injection.py
           python3 scripts/test-fault-injection.py
+          python3 scripts/test-backpressure-storm.py --pause-secs 30 --soak-iters 100
           python3 scripts/test-resize.py --chaos 1000 buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
 
   clang-producer:

@@ -19,7 +19,6 @@ module Buildr.Config
   , resolveBuildConfig
     -- * TOML Parsing
   , parseTomlConfig
-  , parseTomlLine
     -- * Configuration Discovery & Loading
   , loadConfigFile
   , findProjectConfigFile
@@ -153,15 +152,6 @@ applyTomlEntry rawKey val = case normalizeKey rawKey of
     expectString k v = Left ("Expected string for '" <> k <> "', got: " <> TOML.renderValue v)
     expectBool _ (TOML.Boolean b) = Right b
     expectBool k v = Left ("Expected boolean for '" <> k <> "', got: " <> TOML.renderValue v)
-
--- | Parses a single TOML @key = value@ assignment via @toml-reader@.
-parseTomlLine :: Text -> Text -> Either Text (BuildConfig -> BuildConfig)
-parseTomlLine rawKey rawVal =
-  case TOML.decode (rawKey <> " = " <> rawVal) of
-    Left err -> Left (TOML.renderTOMLError err)
-    Right tbl -> case Map.toList tbl of
-      [(k, v)] -> applyTomlEntry k v
-      _        -> Left ("Expected a single TOML key/value assignment, got: " <> rawKey <> " = " <> rawVal)
 
 -- | Strict TOML 1.0 parser converting configuration text into 'BuildConfig'.
 -- Accepts top-level keys and tables named @[build]@, @[buildr]@, or @[defaults]@.
