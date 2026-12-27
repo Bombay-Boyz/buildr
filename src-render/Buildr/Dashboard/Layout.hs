@@ -16,7 +16,9 @@ module Buildr.Dashboard.Layout
   , padLeftCells
   , formatColumns
   , sanPlain
-  , buildHierarchyRows
+  , -- | Builds the grouped @Package -> Component -> Module@ hierarchy rows with
+-- pinning, folding, and left-margin critical-path markers (audit §7-7).
+buildHierarchyRows
   ) where
 
 import Buildr.Caps (TerminalCaps (..))
@@ -56,11 +58,17 @@ import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 
+-- | One formatted row in the Dashboard hierarchy tree.
 data HierRow = HierRow
   { hrPinned :: !Bool
+    -- ^ Whether the row must stay visible when vertical height is tight.
   , hrText   :: !Text
+    -- ^ Pre-formatted, column-aligned line text.
   }
 
+-- | Fits hierarchy rows, analytics lines, and the footer into @availAfterTop@
+-- rows using the Rev 1.2 graceful-degradation order: analytics drop first,
+-- then the footer, then non-pinned hierarchy rows, preserving pinned rows.
 fitBudget
   :: [HierRow]
   -> [HierRow]
@@ -99,9 +107,11 @@ fitBudget allRows pinned other analytics footer availAfterTop
       | budgetOther > 0 = r : keepInOrder (budgetOther - 1) rs
       | otherwise       = keepInOrder 0 rs
 
+-- | Clips a line to @cols@ terminal cells while obeying the active 'GlyphSet'.
 clipLine :: GlyphSet -> Int -> Text -> Text
 clipLine gs cols txt = asciiFor gs (truncateToCols cols (asciiFor gs txt))
 
+-- | Styles text using a 'SemanticRole' resolved against theme and colour depth.
 paintRoleDash :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
 paintRoleDash caps theme role txt
   | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = txt
@@ -115,6 +125,7 @@ paintRoleDash caps theme role txt
              let esc = semanticRoleToAnsi16 role
              in if T.null esc then txt else esc <> txt <> "\ESC[0m"
 
+-- | Styles bold text using a 'SemanticRole' resolved against theme and colour depth.
 paintBoldDash :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
 paintBoldDash caps theme role txt
   | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = "\ESC[1m" <> txt <> "\ESC[0m"
@@ -124,6 +135,7 @@ paintBoldDash caps theme role txt
            Just col -> "\ESC[1m" <> renderColorByDepth depth col role <> txt <> "\ESC[0m"
            Nothing  -> "\ESC[1m" <> semanticRoleToAnsi16 role <> txt <> "\ESC[0m"
 
+-- | Formats a duration in milliseconds as @Nms@ or rounded @X.Ys@.
 fmtDurMs :: Int64 -> Text
 fmtDurMs ms
   | ms < 1000 = T.pack (show ms) <> "ms"
@@ -132,16 +144,19 @@ fmtDurMs ms
           rounded = (fromIntegral (round (secs * 10.0) :: Int) / 10.0) :: Double
       in T.pack (show rounded) <> "s"
 
+-- | Pads text with trailing spaces to reach @target@ display cells.
 padRightCells :: Int -> Text -> Text
 padRightCells target txt =
   let w = visibleWidth txt
   in if w >= target then txt else txt <> T.replicate (target - w) " "
 
+-- | Pads text with leading spaces to reach @target@ display cells.
 padLeftCells :: Int -> Text -> Text
 padLeftCells target txt =
   let w = visibleWidth txt
   in if w >= target then txt else T.replicate (target - w) " " <> txt
 
+-- | Formats the fixed three-column Dashboard layout (@hierarchy@, @stage@, @time@).
 formatColumns :: Int -> Text -> Text -> Text -> Text
 formatColumns hierW left stage time =
   let l = truncateToCols hierW left
@@ -164,6 +179,8 @@ unitDurationMs u = case (uiStartedNs u, uiFinishedNs u) of
   (Just s, Just f) | f >= s -> Just (roundTo10ms (f - s))
   _ -> Nothing
 
+-- | Builds the grouped @Package -> Component -> Module@ hierarchy rows with
+-- pinning, folding, and left-margin critical-path markers (audit §7-7).
 buildHierarchyRows
   :: TerminalCaps
   -> Theme
@@ -173,6 +190,8 @@ buildHierarchyRows
   -> Int
   -> Bool
   -> [HierRow]
+-- | Builds the grouped @Package -> Component -> Module@ hierarchy rows with
+-- pinning, folding, and left-margin critical-path markers (audit §7-7).
 buildHierarchyRows caps theme opts proj model hierW showVersion =
   let gs = tcGlyphSet caps
       recentRank = Map.fromList (zip (bmRecentDone model) [0 :: Int ..])
@@ -319,5 +338,6 @@ modVisualAndStage model uid mi = case miStatus mi of
   ModNotReached ->
     (VisNotReached, "not reached", False)
 
+-- | Sanitizes untrusted text with 'StripAll' for plain Dashboard labels.
 sanPlain :: Text -> Text
 sanPlain = unSafeText . sanitize StripAll

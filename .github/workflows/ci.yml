@@ -175,7 +175,7 @@ jobs:
       - name: Build Haddock documentation
         run: cabal --project-file=cabal.project.ci haddock lib:buildr
       - name: Check Haddock coverage threshold (audit M-15)
-        run: scripts/haddock-coverage.sh 90
+        run: scripts/haddock-coverage.sh 95
       - name: Upload Haddock artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

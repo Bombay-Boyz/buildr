@@ -23,15 +23,19 @@ import qualified Data.Map.Strict as Map
 import Data.Text (Text)
 import qualified Data.Text as T
 
+-- | Remaining compile-work estimate derived strictly from observed history.
 data Estimate
   = NothingLeft
-  | NoHistory !Int                  -- ^ modules left, none with history
+    -- ^ No pending or compiling modules remain.
+  | NoHistory !Int
+    -- ^ Remaining modules count, none of which have timing history.
   | Estimate !Int64 !Int !Int !Int
-    -- ^ work ms (median of covered modules, minus elapsed), remaining modules
-    --   with history, remaining modules, concurrency slots
+    -- ^ Work ms (median of covered modules, minus elapsed), remaining modules
+    --   with history, remaining modules, concurrency slots.
   deriving stock (Eq, Show)
 
--- | @usual unit module@ is the median duration from history, if any.
+-- | Estimates remaining serial compile work from a history lookup
+-- @usual unit module@ returning the median duration in milliseconds, if any.
 estimateRemaining :: (UnitId -> ModuleName -> Maybe Int64) -> BuildModel -> Estimate
 estimateRemaining usual m =
   let remaining = [ (uiId u, mi) | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u), isLeft (miStatus mi) ]
@@ -49,6 +53,8 @@ estimateRemaining usual m =
       ModCompiling _ -> True
       _              -> False
 
+-- | Renders a human-readable, honestly labelled estimate line, or 'Nothing'
+-- when no modules remain.
 renderEstimate :: Estimate -> Maybe Text
 renderEstimate e = case e of
   NothingLeft -> Nothing

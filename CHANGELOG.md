@@ -46,7 +46,7 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
   - Fixed `scripts/validate-schema.py` to skip raw GHC JSON fixtures under `fixtures/ghc/`.
 - **CI quality gates & supply-chain automation (`M-15`):**
   - Added `.github/dependabot.yml` for weekly grouped `github-actions` SHA updates.
-  - Added `scripts/haddock-coverage.sh` (verified **94.0%**, 408/434 across 30 core/protocol/render modules, wired as a 90% blocking threshold in CI).
+  - Added `scripts/haddock-coverage.sh` (verified **97.0%**, 424/437 across 30 core/protocol/render modules with zero modules below 70%, wired as a **95%** blocking threshold in CI).
   - Added `scripts/check-api-surface.sh` + checked-in baseline `schema/public-api-v0.1.txt` guarding public `lib:buildr` and `buildr-protocol` module exports in CI.
 
 ### Packaging, CI & Governance
