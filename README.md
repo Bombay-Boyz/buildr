@@ -4,13 +4,11 @@
 
 `buildr` replaces wall-of-text compiler output with a live, height-bounded **Dashboard**, honest timing and estimate provenance, structured diagnostics, trace replay, slot timelines, and CI-ready exporters (SARIF 2.1.0, Chrome Trace/Perfetto, `$GITHUB_STEP_SUMMARY`).
 
-```text
-buildr timeline (slots over time):
- slot 1                         #=        ==       ==       = =      =
- slot 2                                   ==
-         0s                                                        3.4s
-         # longest span   = compiling
-```
+![buildr Dashboard rendering a multi-package trace](docs/assets/dashboard-demo.svg)
+
+![buildr slot-by-time timeline rendering critical path](docs/assets/timeline-demo.svg)
+
+*(Both SVGs are generated directly from real `buildr replay` runs on `examples/demo/multi/events/multi-clean.jsonl` via `scripts/render-terminal-svg.py`.)*
 
 ---
 
@@ -74,7 +72,7 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 
 ## Verification & Benchmarks
 
-The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **162 tests** covering invariants, audit regressions, GHC contract fixtures, exporters, Tufte renderers, fast fuzz/stress checks, and `B4` transparency. Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
+The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **165 tests** covering invariants, audit regressions, GHC contract fixtures, exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
 
 | Metric | Target | Reference Run |
 |---|---|---|
@@ -83,7 +81,7 @@ The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **162
 | **B4** Transparency | Byte-identical `.o`, 0 rebuilds | PASS (in `buildr-test`) |
 | **B8** Render cost (1,000 modules) | Derived `< 3%` CPU at 15 fps | macOS arm64 / GHC 9.10.3: `graph 130 μs`, `zen 32.5 μs`, `mosaic 349 μs`, `linear 13.2 μs` (`~0.52%`) |
 
-*(Figures above are reference runs; re-run `scripts/bench-overhead.sh <project>` and `cabal --project-file=cabal.project.ci bench` on your machine.)*
+*(Figures above are reference runs; re-run `scripts/bench-overhead.sh <project>` and `cabal --project-file=cabal.project.ci bench` on your machine. Update a machine-generated benchmark section from CI `bench-results.csv` with `scripts/update-readme-benchmarks.py`.)*
 
 ---
 

@@ -42,7 +42,8 @@ All notable changes to `buildr` are documented here. Format loosely follows [Kee
   - Added live end-to-end `scripts/test-escape-injection.py` (`H-01`: OSC 52 / OSC 0 / CSI 2J / CSI 1A / `U+009B` inside a real GHC `{-# WARNING #-}`, wired into CI), added `--chaos N` randomized resize mode to `scripts/test-resize.py`, and added scheduled `.github/workflows/nightly.yml` (high-count `QC_MAX_SUCCESS=10000`, escape E2E + 1,000-resize PTY chaos, `clang-producer`, and non-blocking GHC HEAD canary; all actions SHA-pinned).
 - **Diataxis documentation & README restructure (`M-18` / `§8`):**
   - Added `docs/index.md`, `docs/book.toml`, `docs/SUMMARY.md` (`mdBook`-ready), 4 tutorials (`docs/tutorials/`), 3 how-to guides (`docs/how-to/`), CLI/config/env reference (`docs/reference/configuration-and-env.md`), and architecture/security/Tufte explanation (`docs/explanation/architecture-and-security.md`).
-  - Restructured `README.md` into value statement, install, 60-second quickstart, highlights, compatibility, verified benchmarks, and Diataxis links (67/67 relative links verified offline).
+  - Added `scripts/render-terminal-svg.py` and generated real SVG screenshots (`docs/assets/dashboard-demo.svg`, `docs/assets/timeline-demo.svg`) embedded in `README.md` and `docs/tutorials/reading-the-dashboard.md`, added `scripts/update-readme-benchmarks.py` for CI `bench-results.csv` updates, and added an `mdbook` build job to `.github/workflows/ci.yml`.
+  - Restructured `README.md` into value statement, install, 60-second quickstart, highlights, compatibility, verified benchmarks, and Diataxis links (relative links verified offline).
   - Fixed `scripts/validate-schema.py` to skip raw GHC JSON fixtures under `fixtures/ghc/`.
 - **CI quality gates & supply-chain automation (`M-15`):**
   - Added `.github/dependabot.yml` for weekly grouped `github-actions` SHA updates.

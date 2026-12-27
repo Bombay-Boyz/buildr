@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="876" height="693" viewBox="0 0 876 693" role="img" aria-label="buildr replay — dashboard (multi-clean.jsonl)">
+  <rect x="0.5" y="0.5" width="875" height="692" rx="10" fill="#14161b" stroke="#2c313c"/>
+  <path d="M1 11a10 10 0 0 1 10-10h854a10 10 0 0 1 10 10v25H1z" fill="#1e2129"/>
+  <circle cx="20" cy="18" r="5" fill="#ff5f56"/>
+  <circle cx="38" cy="18" r="5" fill="#ffbd2e"/>
+  <circle cx="56" cy="18" r="5" fill="#27c93f"/>
+  <text x="438.0" y="22" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">buildr replay — dashboard (multi-clean.jsonl)</text>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13.5" xml:space="preserve">
+    <text x="18" y="61.0"><tspan fill="#87afff" font-weight="700">buildr</tspan><tspan fill="#e6e1dc"> · </tspan><tspan fill="#afd787" font-weight="700">SUCCESS</tspan><tspan fill="#e6e1dc"> · 12 known modules (partial) · GHC 9.10.1 · cabal-default</tspan></text>
+    <text x="18" y="80.0"><tspan fill="#e6e1dc">wall time: 3.7s (observed)</tspan></text>
+    <text x="18" y="99.0"><tspan fill="#ffffff" font-weight="700">Package / Component / Module                                           Stage                    Time</tspan></text>
+    <text x="18" y="118.0"><tspan fill="#ffffff" font-weight="700">api-gateway-0.1.0.0</tspan><tspan fill="#e6e1dc">                                                    building                     </tspan></text>
+    <text x="18" y="137.0"><tspan fill="#e6e1dc">  lib                                                                  building                     </tspan></text>
+    <text x="18" y="156.0"><tspan fill="#e6e1dc">  ▎ ● Api.Handler                                                      done                     46ms</tspan></text>
+    <text x="18" y="175.0"><tspan fill="#e6e1dc">  ▎ ● Api.Router                                                       done                     89ms</tspan></text>
+    <text x="18" y="194.0"><tspan fill="#ffffff" font-weight="700">app-cli-0.1.0.0</tspan><tspan fill="#e6e1dc">                                                        building                     </tspan></text>
+    <text x="18" y="213.0"><tspan fill="#e6e1dc">  exe:app-cli                                                          building                     </tspan></text>
+    <text x="18" y="232.0"><tspan fill="#e6e1dc">    ● Main                                                             done                     83ms</tspan></text>
+    <text x="18" y="251.0"><tspan fill="#ffffff" font-weight="700">compute-engine-0.1.0.0</tspan><tspan fill="#e6e1dc">                                                 building                     </tspan></text>
+    <text x="18" y="270.0"><tspan fill="#e6e1dc">  lib                                                                  building                     </tspan></text>
+    <text x="18" y="289.0"><tspan fill="#e6e1dc">    ● Compute.Pipeline                                                 done                     90ms</tspan></text>
+    <text x="18" y="308.0"><tspan fill="#e6e1dc">    ● Compute.Worker                                                   done                     44ms</tspan></text>
+    <text x="18" y="327.0"><tspan fill="#ffffff" font-weight="700">core-types-0.1.0.0</tspan><tspan fill="#e6e1dc">                                                     building                     </tspan></text>
+    <text x="18" y="346.0"><tspan fill="#e6e1dc">  lib                                                                  building                     </tspan></text>
+    <text x="18" y="365.0"><tspan fill="#e6e1dc">    ● Core.Clock                                                       done                     62ms</tspan></text>
+    <text x="18" y="384.0"><tspan fill="#e6e1dc">    ● Core.Id                                                          done                     54ms</tspan></text>
+    <text x="18" y="403.0"><tspan fill="#e6e1dc">    ● Core.Types                                                       done                     72ms</tspan></text>
+    <text x="18" y="422.0"><tspan fill="#ffffff" font-weight="700">crypto-util-0.1.0.0</tspan><tspan fill="#e6e1dc">                                                    building                     </tspan></text>
+    <text x="18" y="441.0"><tspan fill="#e6e1dc">  lib                                                                  building                     </tspan></text>
+    <text x="18" y="460.0"><tspan fill="#e6e1dc">    ● Crypto.Hash                                                      done                     69ms</tspan></text>
+    <text x="18" y="479.0"><tspan fill="#e6e1dc">    ● Crypto.Token                                                     done                     42ms</tspan></text>
+    <text x="18" y="498.0"><tspan fill="#ffffff" font-weight="700">storage-db-0.1.0.0</tspan><tspan fill="#e6e1dc">                                                     building                     </tspan></text>
+    <text x="18" y="517.0"><tspan fill="#e6e1dc">  lib                                                                  building                     </tspan></text>
+    <text x="18" y="536.0"><tspan fill="#e6e1dc">    ● Storage.Kv                                                       done                     35ms</tspan></text>
+    <text x="18" y="555.0"><tspan fill="#e6e1dc">    ● Storage.Memory                                                   done                     87ms</tspan></text>
+    <text x="18" y="574.0"><tspan fill="#afafaf">▸ 14 dependencies planned/waiting</tspan><tspan fill="#e6e1dc">                                                                   </tspan></text>
+    <text x="18" y="593.0"><tspan fill="#e6e1dc">top timings: Compute.Pipeline 90ms · Api.Router 89ms · Storage.Memory 87ms · Main 83ms · +8 others</tspan></text>
+    <text x="18" y="612.0"><tspan fill="#e6e1dc">reported compiler phase work: Simplifier 26% · Renamer/typechecker 23% · CodeGen 16% · Demand analy…</tspan></text>
+    <text x="18" y="631.0"><tspan fill="#e6e1dc">known dependency path &gt;= 135ms (partial graph)</tspan></text>
+    <text x="18" y="650.0"><tspan fill="#e6e1dc">slots: 0/1 (observed)</tspan></text>
+    <text x="18" y="669.0"><tspan fill="#afafaf">● done  ◐ compiling  ✖ failed  ⊘ blocked  ◇ skipped  ○ waiting  ◌ not reached</tspan></text>
+  </g>
+</svg>

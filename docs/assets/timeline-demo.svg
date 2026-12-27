@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="876" height="161" viewBox="0 0 876 161" role="img" aria-label="buildr replay --view lanes (multi-clean.jsonl)">
+  <rect x="0.5" y="0.5" width="875" height="160" rx="10" fill="#14161b" stroke="#2c313c"/>
+  <path d="M1 11a10 10 0 0 1 10-10h854a10 10 0 0 1 10 10v25H1z" fill="#1e2129"/>
+  <circle cx="20" cy="18" r="5" fill="#ff5f56"/>
+  <circle cx="38" cy="18" r="5" fill="#ffbd2e"/>
+  <circle cx="56" cy="18" r="5" fill="#27c93f"/>
+  <text x="438.0" y="22" text-anchor="middle" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12">buildr replay --view lanes (multi-clean.jsonl)</text>
+  <g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13.5" xml:space="preserve">
+    <text x="18" y="61.0"><tspan fill="#87afff" font-weight="700">buildr timeline (slots over time):</tspan></text>
+    <text x="18" y="80.0"><tspan fill="#e6e1dc"> slot 1  </tspan><tspan fill="#afd787">                                 ░░░            ░░           ███           ░ ░          ░ </tspan></text>
+    <text x="18" y="99.0"><tspan fill="#e6e1dc"> slot 2  </tspan><tspan fill="#87afff">                                                ░ ░                                       </tspan></text>
+    <text x="18" y="118.0"><tspan fill="#e6e1dc">         0s                                                                                    3.4s</tspan></text>
+    <text x="18" y="137.0"><tspan fill="#e6e1dc">         █ critical path   ░ compiling</tspan></text>
+  </g>
+</svg>

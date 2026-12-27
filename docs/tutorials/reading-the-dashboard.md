@@ -2,6 +2,12 @@
 
 `buildr` opens in **`Dashboard`** mode by default (`--view dashboard`). Every displayed number traces directly to GHC, Cabal, the monotonic clock, or your timing history cache — missing data is omitted rather than guessed.
 
+![buildr Dashboard rendered from multi-clean.jsonl](../assets/dashboard-demo.svg)
+
+To inspect parallelism over time, run `buildr timeline trace.jsonl` or `buildr replay trace.jsonl --view lanes`:
+
+![buildr slot-by-time timeline rendered from multi-clean.jsonl](../assets/timeline-demo.svg)
+
 ## Layout regions (top to bottom)
 
 1. **Identity & finality line:** Shows `buildr`, the build finality (`RUNNING`, `SUCCESS`, `FAILED`, `CANCELLED`, `INTERRUPTED / INCOMPLETE`, or `BUILDR ERROR`), known module count (qualified with `(partial)` when the module graph came from a source scan), GHC version, and optimisation profile.
