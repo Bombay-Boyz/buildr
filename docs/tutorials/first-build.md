@@ -68,10 +68,10 @@ buildr timeline trace.jsonl --width 80
 
 ```text
 buildr timeline (slots over time):
- slot 1                         #=        ==       ==       = =      =
- slot 2                                   ==
-         0s                                                        3.4s
-         # longest span   = compiling
+ slot 1                           ===         ==        ###        ==        =
+ slot 2                                       ==
+         0s                                                                3.4s
+         # critical path   = compiling
 ```
 
 ## 5. Run a no-op build
