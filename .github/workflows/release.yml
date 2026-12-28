@@ -72,7 +72,6 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:3.21
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Install Alpine static toolchain and official GHC 9.10.3 / cabal 3.16.1.0 musl bindists
