@@ -1,7 +1,7 @@
 # buildr Event Protocol v1 Specification
 
 **Specification Version**: 1.0  
-**Status**: Canonical Standard & Published Specification (§9, §23)  
+**Status**: Canonical Standard & Published Specification  
 **Reference Implementation**: [buildr](https://github.com/Bombay-Boyz/buildr)  
 
 ---

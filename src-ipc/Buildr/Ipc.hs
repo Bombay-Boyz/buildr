@@ -9,13 +9,13 @@
 -- Stability   : experimental
 --
 -- IPC transport linking buildr-ghc compiler wrappers to the buildr parent process:
---   * Asynchronous server accepting parallel compiler wrapper connections (§8.2).
+--   * Asynchronous server accepting parallel compiler wrapper connections.
 --   * Streaming newline-delimited JSON Lines event decoding.
 --   * POSIX: Unix domain sockets in a private per-session directory (mode 0700).
 --     Windows: local-only Named Pipes (@\\\\.\\pipe\\buildr-<session>@),
 --     compiled on CI with runtime test verification pending (see README
 --     "Platform support").
---   * Bounded framing (audit R-11): frames over 'maxIpcFrameBytes' are
+--   * Bounded framing: frames over 'maxIpcFrameBytes' are
 --     discarded without buffering; malformed and version-mismatched frames
 --     are counted, not silently dropped ('ipcServerStats').
 --   * Per-user private runtime directory (mode 0700) and per-session,
@@ -52,7 +52,7 @@ module Buildr.Ipc
   , sendIpcClient
   , closeIpcClient
 
-    -- * Transport Abstraction & Windows Named Pipes (§7, §23)
+    -- * Transport Abstraction & Windows Named Pipes
   , IpcTransportKind (..)
   , resolveIpcPath
   , detectIpcTransport
@@ -117,7 +117,7 @@ detectIpcTransport p
   | "\\\\.\\pipe\\" `isPrefixOf` p = TransportWindowsNamedPipe
   | otherwise = TransportUnixSocket
 
--- | Structured exit classification for an IPC client worker thread (audit F-04).
+-- | Structured exit classification for an IPC client worker thread.
 data WorkerExit
   = WorkerNormalEof
   | WorkerTransportFailed !T.Text
@@ -125,7 +125,7 @@ data WorkerExit
   | WorkerCancelled
   deriving stock (Eq, Show)
 
--- | Summary returned when stopping the IPC server (audit F-03 / F-04).
+-- | Summary returned when stopping the IPC server.
 data IpcStopReport = IpcStopReport
   { isrStats :: !IpcStats
   , isrWorkerFailures :: ![WorkerExit]
@@ -134,7 +134,7 @@ data IpcStopReport = IpcStopReport
   deriving stock (Eq, Show)
 
 -- | Default bounded drain timeout (2 seconds) waiting for active wrapper
--- connections to reach EOF and finish callbacks on shutdown (audit F-03).
+-- connections to reach EOF and finish callbacks on shutdown.
 defaultIpcDrainTimeoutUs :: Int
 defaultIpcDrainTimeoutUs = 2_000_000
 
@@ -191,7 +191,7 @@ data IpcReader = IpcReader
   }
   deriving stock (Eq, Show)
 
--- | Ordering policy (audit R-11): sequence numbers are scoped to one
+-- | Ordering policy: sequence numbers are scoped to one
 -- connection. Each wrapper process holds one connection ('openIpcClient') and
 -- numbers its events 1, 2, 3, ...; the server accepts a frame only if its seq
 -- is strictly greater than the last accepted seq on that connection, so a
@@ -256,7 +256,7 @@ startIpcServer path onEvent = do
 -- serving one at a time would queue a parallel wrapper behind it until its
 -- buffer filled and GHC stalled writing output. Workers are registered in
 -- @workers@ and record synchronous failures into @failures@ so shutdown can
--- drain active connections cleanly and observe all exceptions (audit F-03/F-04).
+-- drain active connections cleanly and observe all exceptions.
 spawnWorker ::
   MVar (Map Word64 (Async WorkerExit)) ->
   IORef Word64 ->
@@ -336,7 +336,7 @@ readClientStream c stats st onEvent = do
             else readClientStream c stats st' onEvent
 
 -- | Gracefully drains active IPC workers up to @drainTimeoutUs@ microseconds
--- before cancelling remaining hung connections (audit F-03 / F-04).
+-- before cancelling remaining hung connections.
 -- Idempotent: repeated calls return the first shutdown report immediately.
 stopIpcServerWithTimeout :: Int -> IpcServerHandle -> IO IpcStopReport
 stopIpcServerWithTimeout drainTimeoutUs h = modifyMVar (ishStopReport h) $ \case

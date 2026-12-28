@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Shim
--- Description : Windows atomic copy wrapper shim placement (audit M-05).
+-- Description : Windows atomic copy wrapper shim placement ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

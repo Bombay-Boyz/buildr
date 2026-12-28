@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Terminal
--- Description : POSIX terminal platform hooks (audit M-05).
+-- Description : POSIX terminal platform hooks ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

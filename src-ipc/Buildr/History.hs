@@ -8,7 +8,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Pure history cache and estimate calculation engine satisfying §10.3:
+-- Pure history cache and estimate calculation engine:
 --   * Median calculation over last 10 builds (total and sort-based).
 --   * Overrun threshold detection (1.5x usual time).
 --   * Honest labeling: always tagged as estimate (~ / est.).
@@ -68,7 +68,7 @@ import System.IO (hPutStrLn, stderr)
 historyCacheFormatVersion :: Int
 historyCacheFormatVersion = 2
 
--- | Composite key uniquely indexing build history per §10.3 & Dashboard Rev 1.2.
+-- | Composite key uniquely indexing build history.
 -- 'hkJobs' isolates concurrency contexts; 'Nothing' never matches 'Just'.
 data HistoryKey = HistoryKey
   { hkProjectPath :: !FilePath
@@ -132,7 +132,7 @@ insertTiming key durationMs allocBytes (HistoryCache m) =
            in Just (ModuleTimingHistory newDs newAs)
    in HistoryCache (Map.alter updateHistory key m)
 
--- | Keeps the history bounded (audit E3, F-21). For the project and toolchain
+-- | Keeps the history bounded (audit E3). For the project and toolchain
 -- just built, entries for modules that no longer exist are dropped; then, if
 -- the cache still holds more than 'maxHistoryEntries' keys, @sameBuild@ entries
 -- are prioritized and the total is strictly capped at 'maxHistoryEntries'.
@@ -216,7 +216,7 @@ medianOf xs =
         [] -> Nothing
 
 -- | Computes out-of-sample rolling-origin Median Absolute Error (MAE in ms)
--- across all modules with at least 2 recorded runs (audit F-07, §5 B6, §10.3).
+-- across all modules with at least 2 recorded runs ( B6).
 computeMedianAbsoluteError :: HistoryCache -> Maybe Double
 computeMedianAbsoluteError (HistoryCache m) =
   medianOf
@@ -226,7 +226,7 @@ computeMedianAbsoluteError (HistoryCache m) =
     ]
 
 -- | Computes out-of-sample rolling-origin Median Absolute Percentage Error
--- (MAPE, 0.0% to 100+%) across all modules with >= 2 runs (audit F-07, §5 B6).
+-- (MAPE, 0.0% to 100+%) across all modules with >= 2 runs ( B6).
 computeMedianAbsolutePercentageError :: HistoryCache -> Maybe Double
 computeMedianAbsolutePercentageError (HistoryCache m) =
   medianOf
@@ -235,7 +235,7 @@ computeMedianAbsolutePercentageError (HistoryCache m) =
     , (actual, predMs) <- rollingOriginPairs entry
     ]
 
--- | Counts the total number of historical module runs exceeding the 1.5x usual time overrun threshold (§10.3).
+-- | Counts the total number of historical module runs exceeding the 1.5x usual time overrun threshold.
 countHistoricalOverruns :: HistoryCache -> Int
 countHistoricalOverruns cache@(HistoryCache m) =
   length
@@ -268,7 +268,7 @@ mergeHistoryCaches (HistoryCache base) (HistoryCache delta) =
    in HistoryCache (Map.unionWith combine delta base)
 
 -- | Loads the history cache from disk, returning any corruption/read warning
--- explicitly so callers never silently discard corrupt caches (audit F-21).
+-- explicitly so callers never silently discard corrupt caches.
 loadHistoryCacheReport :: FilePath -> IO (HistoryCache, Maybe Text)
 loadHistoryCacheReport path = do
   exists <- doesFileExist path
@@ -294,7 +294,7 @@ loadHistoryCache path = do
     Nothing -> pure ()
   pure cache
 
--- | Persists the history cache atomically under a cross-process lock (audit F-21).
+-- | Persists the history cache atomically under a cross-process lock.
 saveHistoryCache :: FilePath -> HistoryCache -> IO (Either Text ())
 saveHistoryCache path cache = do
   res <- withFileLockOrError defaultLockBudgetUs path (writeFileAtomic path (encode cache))
@@ -304,7 +304,7 @@ saveHistoryCache path cache = do
 
 -- | Atomically reads the latest history cache from disk, applies @transform@,
 -- and writes the result back under a cross-process lock so concurrent builds
--- never clobber each other's timings (audit F-21).
+-- never clobber each other's timings.
 updateHistoryCache :: FilePath -> (HistoryCache -> HistoryCache) -> IO (Either Text ())
 updateHistoryCache path transform = do
   res <- withFileLockOrError defaultLockBudgetUs path $ do

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Lightweight PVP/API-surface guard for public lib:buildr and buildr-protocol
-# (audit M-04 / M-15). Compares current public module & export inventory against
+#Compares current public module & export inventory against
 # schema/public-api-v0.1.txt.
 #
 # usage:

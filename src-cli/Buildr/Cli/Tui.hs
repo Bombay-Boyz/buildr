@@ -6,10 +6,10 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- TUI state machine (§12.6), raw key reading, the interactive input loop and
--- the in-place live frame renderer (audit R-01).
+-- TUI state machine, raw key reading, the interactive input loop and
+-- the in-place live frame renderer.
 --
--- Split out of "Buildr.Cli" by responsibility (audit R-10).
+-- Split out of "Buildr.Cli" by responsibility.
 module Buildr.Cli.Tui
   ( TuiState (..)
   , defaultTuiState
@@ -134,7 +134,7 @@ data KeyEvent
   | KeyOther
   deriving stock (Eq, Show)
 
--- | Pure state transition for interactive key events (§12.6).
+-- | Pure state transition for interactive key events.
 handleTuiKey :: KeyEvent -> TuiState -> TuiState
 handleTuiKey ev s = case ev of
   KeyChar 'g' -> s{tsViewMode = ViewGraph}
@@ -180,7 +180,7 @@ readKeyNonBlocking = do
                     else pure (Just KeyOther)
             else pure (Just (KeyChar c))
 
--- | Interactive keyboard control loop for TTY sessions (§12.6, §14, §15, audit F-16).
+-- | Interactive keyboard control loop for TTY sessions.
 -- Routes all output through 'LiveConsole' so the live frame is never corrupted,
 -- and resolves Enter/x/e/1-9 against the selected diagnostic (respecting 'tsShowWarnings').
 interactiveInputLoop :: LiveConsole -> TerminalCaps -> MVar TuiState -> MVar BuildModel -> IO ()
@@ -247,8 +247,8 @@ interactiveInputLoop console caps tuiVar modelVar = forever $ do
           gate <- toolVersion "ghc" >>= checkHinsightGate
           res <- requestExplanation gate d
           case res of
-            Left err -> say ("--- On-Demand Error Explanation (§14, §15) ---\n  " <> err)
-            Right expl -> say ("--- On-Demand Error Explanation (§14, §15) ---\n" <> formatExplanation expl)
+            Left err -> say ("--- On-Demand Error Explanation ---\n  " <> err)
+            Right expl -> say ("--- On-Demand Error Explanation ---\n" <> formatExplanation expl)
         Nothing ->
           say "buildr: no compiler errors or typed holes to explain."
     KeyChar c | c >= '1' && c <= '9' -> do
@@ -291,7 +291,7 @@ interactiveInputLoop console caps tuiVar modelVar = forever $ do
           mEd <- lookupEnv "EDITOR"
           let editor = T.pack (fromMaybe "nano" mEd)
           -- Print command via LiveConsole instead of spawning a raw editor
-          -- competing with buildr's stdin/stdout (audit F-16).
+          -- competing with buildr's stdin/stdout.
           say ("buildr: open in editor: " <> editor <> " +" <> T.pack (show (spanStartLine sp)) <> " " <> T.pack (spanFile sp))
         Nothing -> pure ()
     _ -> pure ()
@@ -301,7 +301,7 @@ interactiveInputLoop console caps tuiVar modelVar = forever $ do
 -- renderer. Every write to the terminal during a live build goes through it,
 -- so permanent output (diagnostics) is printed /above/ the frame instead of
 -- being painted over, and the frame can be erased before the summary (VIS-5,
--- Rule 7; audit F-01).
+-- Rule 7).
 data LiveConsole = LiveConsole !Handle !(MVar Int) !(MVar ())
 
 newLiveConsole :: Handle -> IO LiveConsole

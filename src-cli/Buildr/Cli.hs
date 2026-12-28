@@ -7,7 +7,7 @@
 -- Stability   : experimental
 --
 -- Pure CLI argument partitioning, native Cabal external command discovery (@cabal buildr@),
--- pass-through query handling (§18), and orchestration routines for all execution modes.
+-- pass-through query handling, and orchestration routines for all execution modes.
 module Buildr.Cli
   ( -- * Invocation & Query Types
     CabalQueryType (..)
@@ -22,19 +22,19 @@ module Buildr.Cli
   , ThemeOpts (..)
   , CliInvocation (..)
 
-    -- * Interactive TUI State & Keyboard Controls (§12.6)
+    -- * Interactive TUI State & Keyboard Controls
   , TuiState (..)
   , KeyEvent (..)
   , defaultTuiState
   , handleTuiKey
 
-    -- * Pure Argument Partitioning (§18)
+    -- * Pure Argument Partitioning
   , partitionCliArgs
   , isCabalQueryArg
   , parseJobSlots
   , validateTraceTargets
 
-    -- * Console Effect (audit M-03)
+    -- * Console Effect
   , Console (..)
   , ioConsole
 
@@ -60,7 +60,7 @@ module Buildr.Cli
   , runDoctorWith
   , resolveCompanionBinary
 
-    -- * Watch Mode Helpers (§18)
+    -- * Watch Mode Helpers
   , isSourceFile
   , shouldIgnoreDirectory
   , scanSourceModTimes
@@ -209,7 +209,7 @@ import System.Process
   )
 import Text.Read (readMaybe)
 
--- | Console output sink record for testable CLI command execution (audit M-03).
+-- | Console output sink record for testable CLI command execution.
 data Console = Console
   { conOut :: Text -> IO ()
   , conOutLn :: Text -> IO ()
@@ -235,7 +235,7 @@ runCabalBuildrCli :: [String] -> IO ()
 runCabalBuildrCli args =
   executeInvocation True (partitionCliArgs True args)
 
--- | Executes a parsed invocation according to CLI dispatch rules (§18).
+-- | Executes a parsed invocation according to CLI dispatch rules.
 executeInvocation :: Bool -> CliInvocation -> IO ()
 executeInvocation = executeInvocationWith ioConsole
 
@@ -256,7 +256,7 @@ executeInvocationWith con isPlugin = \case
     conErrLn con errText
     exitWith (ExitFailure 2)
 
--- | Executes informational and query operations directly through Cabal (§18).
+-- | Executes informational and query operations directly through Cabal.
 executeCabalQuery :: CabalQueryType -> [String] -> IO ()
 executeCabalQuery qtype args = do
   let cabalArgs = case qtype of
@@ -324,7 +324,7 @@ runCommandWith con = \case
   CmdStats (StatsOpts maybeDir) -> runStatsWith con maybeDir
   CmdTheme (ThemeOpts subargs) -> runThemeWith con subargs
 
--- | Severity for an individual @buildr doctor@ environment check (audit F-22).
+-- | Severity for an individual @buildr doctor@ environment check.
 data DoctorStatus
   = DocPass
   | DocWarning
@@ -342,20 +342,20 @@ parseMajorMinor str =
         (Just maj, _) -> Just (maj, 0)
         _ -> Nothing
 
--- | Validate Cabal version falls in supported range @3.12@ through @3.16@ (audit F-22).
+-- | Validate Cabal version falls in supported range @3.12@ through @3.16@.
 checkCabalVersionRange :: String -> Either ConfigError Text
 checkCabalVersionRange verStr = case parseMajorMinor verStr of
   Just (3, mn) | mn >= 12 && mn <= 16 -> Right (T.pack verStr)
   _ -> Left (ConfigUnsupportedCabalVersion (T.pack verStr))
 
--- | Validate GHC version is @>= 9.10@ (audit F-22).
+-- | Validate GHC version is @>= 9.10@.
 checkGhcVersionRange :: String -> Either ConfigError Text
 checkGhcVersionRange verStr = case parseMajorMinor verStr of
   Just (maj, mn) | maj > 9 || (maj == 9 && mn >= 10) -> Right (T.pack verStr)
   _ -> Left (ConfigUnsupportedGhcVersion (T.pack verStr))
 
 -- | Updates or inserts top-level @theme = "<name>"@ in a TOML file without
--- appending inside an unrelated @[section]@ (audit F-23).
+-- appending inside an unrelated @[section]@.
 updateThemeInToml :: Text -> Text -> Text
 updateThemeInToml newTheme content =
   let rawLines = T.lines content
@@ -380,7 +380,7 @@ updateThemeInToml newTheme content =
 roundTo1dp :: Double -> Double
 roundTo1dp x = fromIntegral (round (x * 10.0) :: Int) / 10.0
 
--- | Environment diagnostic and compatibility validator per §7, §8.3, §15, §18, and §19.
+-- | Environment diagnostic and compatibility validator.
 runDoctor :: IO ()
 runDoctor = runDoctorWith ioConsole
 
@@ -418,7 +418,7 @@ runDoctorWith con = do
           SupportUnknown reason -> (DocWarning, "GHC", reason <> "; passthrough fallback active")
         _ -> (DocBlocker, "GHC", "not found on PATH (required: >= 9.10)")
 
-  -- Check cabal-buildr discovery on PATH or companion directory (§18)
+  -- Check cabal-buildr discovery on PATH or companion directory
   cabalBuildrCandidate <- resolveCompanionBinary "cabal-buildr"
   cabalBuildrExists <- doesFileExist cabalBuildrCandidate
   let pluginCheck =
@@ -426,7 +426,7 @@ runDoctorWith con = do
           then (DocPass, "cabal-buildr", T.pack cabalBuildrCandidate <> " ('cabal buildr' ready)")
           else (DocWarning, "cabal-buildr", "not found on PATH (run 'cabal install' to enable 'cabal buildr')")
 
-  -- Check buildr-ghc transparent compiler wrapper on PATH or companion directory (§8.1)
+  -- Check buildr-ghc transparent compiler wrapper on PATH or companion directory
   wrapperPath <- resolveCompanionBinary "buildr-ghc"
   wrapperExists <- doesFileExist wrapperPath
   let wrapperCheck =
@@ -445,7 +445,7 @@ runDoctorWith con = do
     )
     checks
 
-  -- Check IPC transport abstraction (§7, §23, §24)
+  -- Check IPC transport abstraction
   let sampleIpcPath = resolveIpcPath "health-check"
       ipcTransport = detectIpcTransport sampleIpcPath
       ipcDesc = case ipcTransport of
@@ -453,7 +453,7 @@ runDoctorWith con = do
         TransportUnixSocket -> "Unix domain socket per session, in a private (0700) per-user directory"
   conOutLn con ("  IPC transport: " <> ipcDesc)
 
-  -- Check Terminal Dimensions and VT Sequence Capabilities (§7, §17, §19)
+  -- Check Terminal Dimensions and VT Sequence Capabilities
   dims <- getTerminalDimensions
   caps <- detectTerminalCaps
   conOutLn con ("  Terminal size: " <> T.pack (show (tdCols dims)) <> " cols x " <> T.pack (show (tdRows dims)) <> " rows")
@@ -473,7 +473,7 @@ runDoctorWith con = do
       vtDesc = if null vtFeatures then "standard ANSI escapes" else intercalate ", " vtFeatures
   conOutLn con ("  VT features:   " <> T.pack vtDesc)
 
-  -- §15 hinsight exact version gate verification
+  -- hinsight exact version gate verification
   gate <- checkHinsightGate (T.pack ghcVer)
   conOutLn con ("  hinsight:      " <> formatGateNote gate)
 
@@ -488,7 +488,7 @@ runDoctorWith con = do
         then conOutLn con ("Environment usable with " <> T.pack (show warnings) <> " warning(s).")
         else conOutLn con "Environment is ready for buildr."
 
--- | Renders a slot-by-time lane timeline from a recorded Event Protocol v1 trace (audit §7-4).
+-- | Renders a slot-by-time lane timeline from a recorded Event Protocol v1 trace.
 runTimelineWith :: Console -> TimelineOpts -> IO ()
 runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
   content <- if filePath == "-" then BS.getContents else BS.readFile filePath
@@ -517,7 +517,7 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
       let rawLines = BSC8.lines content
           vr = validateEventLines rawLines
           events = svrAcceptedEvents vr
-      -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies (audit F-18)
+      -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies
       mapM_ (\a -> conErrLn con ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
       when (length (svrAnomalies vr) > 10) $
         conErrLn con ("buildr replay: ... and " <> T.pack (show (length (svrAnomalies vr) - 10)) <> " more protocol anomaly(ies)")
@@ -579,7 +579,7 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
             else runTimedReplay caps theme viewMode speed startPaused events
           exitSuccess
 
--- | Why mode showing rebuild reasons and interface diffs (§14, §18).
+-- | Why mode showing rebuild reasons and interface diffs.
 runWhy :: String -> Maybe String -> IO ()
 runWhy = runWhyWith ioConsole
 
@@ -601,7 +601,7 @@ runWhyWith con modName maybeUnit = do
   conOutLn con "================================================================================"
   exitWith exitCode
 
--- | Stats mode displaying estimate accuracy and timing statistics (§10.3, §18).
+-- | Stats mode displaying estimate accuracy and timing statistics.
 runStats :: Maybe FilePath -> IO ()
 runStats = runStatsWith ioConsole
 
@@ -645,7 +645,7 @@ runStatsWith con maybeDir = do
     then conOutLn con "  No module allocations recorded yet."
     else mapM_ (\(k, bytes) -> conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show (bytes `div` 1048576)) <> " MB")) heaviest
 
-  conOutLn con "\n--- Estimate Quality & Accuracy Metrics (§5 B6, §10.3) ---"
+  conOutLn con "\n--- Estimate Quality & Accuracy Metrics ---"
   let mMae = computeMedianAbsoluteError cache
       mMape = computeMedianAbsolutePercentageError cache
       overruns = countHistoricalOverruns cache
@@ -664,7 +664,7 @@ runStatsWith con maybeDir = do
   conOutLn con ("  Historical Overruns (> 1.5x usual): " <> T.pack (show overruns) <> " occurrences recorded")
   conOutLn con "================================================================================"
 
--- | Theme management subcommand router (§17, §18).
+-- | Theme management subcommand router.
 runTheme :: [String] -> IO ()
 runTheme = runThemeWith ioConsole
 

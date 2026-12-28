@@ -30,7 +30,7 @@ import Data.Text qualified as T
   , unpack
   )
 
--- | Terminal display width of a single code point, in cells (audit R-06).
+-- | Terminal display width of a single code point, in cells.
 --
 -- Policy (documented in README "Unicode width"):
 --
@@ -231,7 +231,7 @@ truncateToCols cols txt
   spanOsc (c : cs) = let (s, r) = spanOsc cs in (c : s, r)
 
 -- | Builds the byte stream that replaces the previously painted live frame
--- with @frame@ in place (audit R-01).
+-- with @frame@ in place.
 --
 -- @paintFrame prevLines rows cols frame@ returns the text to write and the
 -- number of lines now occupied. The sequence is:

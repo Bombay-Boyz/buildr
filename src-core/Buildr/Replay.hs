@@ -6,7 +6,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- The state machine behind @buildr replay@ (report §12.3, "replay / time
+-- The state machine behind @buildr replay@ (time
 -- travel"). It uses the existing trace format: a list of 'Event's as written
 -- by @--record@. All functions are pure; the terminal loop lives in
 -- "Buildr.Cli.Replay".

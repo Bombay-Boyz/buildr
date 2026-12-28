@@ -1,13 +1,13 @@
 -- |
 -- Module      : Buildr.Cli.Watch
--- Description : Watch-mode content-aware source scanning and WatchBackend abstraction (audit F-05 / M-10).
+-- Description : Watch-mode content-aware source scanning and WatchBackend abstraction ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
 -- Content-aware snapshots and a generation-tracked watch coordinator for
--- @buildr watch@ (§18, audit F-05 / M-10). Supports an OS event backend via
+-- @buildr watch@. Supports an OS event backend via
 -- @System.FSNotify@ with automatic capability-probed fallback to polling.
 module Buildr.Cli.Watch
   ( -- * Source & Ignore Predicates
@@ -18,7 +18,7 @@ module Buildr.Cli.Watch
   , scanSourceModTimes
   , hasFileChanges
 
-    -- * Content-Aware Snapshots (audit F-05)
+    -- * Content-Aware Snapshots
   , FileFingerprint (..)
   , SnapshotResult (..)
   , fnv1a64
@@ -27,14 +27,14 @@ module Buildr.Cli.Watch
   , scanSourceSnapshot
   , hasSnapshotChanges
 
-    -- * Watch Backends (audit M-10)
+    -- * Watch Backends
   , WatchBackendKind (..)
   , WatchBackend (..)
   , pollingBackend
   , fsnotifyBackend
   , selectWatchBackend
 
-    -- * Generation-Tracked Watch Coordinator (audit F-05)
+    -- * Generation-Tracked Watch Coordinator
   , WatcherConfig (..)
   , defaultWatcherConfig
   , WatcherState (..)
@@ -75,8 +75,8 @@ import System.FSNotify qualified as FSN
 import System.FilePath (makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Error (isDoesNotExistError)
 
--- | Purely checks if a file is a source or project configuration file watched by buildr (§18).
--- Includes @.hs-boot@ and @cabal.project.freeze@ (audit F-05).
+-- | Purely checks if a file is a source or project configuration file watched by buildr.
+-- Includes @.hs-boot@ and @cabal.project.freeze@.
 isSourceFile :: FilePath -> Bool
 isSourceFile fp =
   let ext = takeExtension fp
@@ -84,13 +84,13 @@ isSourceFile fp =
    in (ext `elem` [".hs", ".lhs", ".hs-boot", ".lhs-boot", ".cabal", ".toml"])
         || (base `elem` ["cabal.project", "cabal.project.local", "cabal.project.freeze", "buildr.toml"])
 
--- | Purely checks if a directory should be skipped during file watching (§18).
+-- | Purely checks if a directory should be skipped during file watching.
 shouldIgnoreDirectory :: FilePath -> Bool
 shouldIgnoreDirectory dir =
   let name = takeFileName dir
    in name `elem` [".git", "dist-newstyle", ".gemini", ".bgo", "_build", "dist", ".stack-work", "tmp"]
 
--- | Recursively scans for source files in a directory and records their modification timestamps (§18).
+-- | Recursively scans for source files in a directory and records their modification timestamps.
 scanSourceModTimes :: FilePath -> IO (Map.Map FilePath UTCTime)
 scanSourceModTimes root = do
   exists <- doesDirectoryExist root
@@ -119,12 +119,12 @@ scanSourceModTimes root = do
       acc
       entries
 
--- | Purely checks if two file modification maps differ (§18).
+-- | Purely checks if two file modification maps differ.
 hasFileChanges :: Map.Map FilePath UTCTime -> Map.Map FilePath UTCTime -> Bool
 hasFileChanges oldMap newMap = oldMap /= newMap
 
 -- | Content-aware fingerprint combining file size, modification time, and a
--- 64-bit FNV-1a digest so same-mtime edits are always detected (audit F-05).
+-- 64-bit FNV-1a digest so same-mtime edits are always detected.
 data FileFingerprint = FileFingerprint
   { ffSize :: !Integer
   , ffModTime :: !UTCTime
@@ -133,7 +133,7 @@ data FileFingerprint = FileFingerprint
   deriving stock (Eq, Show)
 
 -- | Explicit snapshot outcome: transient read/race errors never collapse into
--- an empty map that would corrupt the watch baseline (audit F-05).
+-- an empty map that would corrupt the watch baseline.
 data SnapshotResult
   = SnapshotComplete !(Map.Map FilePath FileFingerprint)
   | SnapshotIncomplete !Text
@@ -205,8 +205,8 @@ scanSourceSnapshot root = do
               Right Nothing -> Right curAcc
               Right (Just f) -> Right (Map.insert fullPath f curAcc)
 
--- | Incrementally refreshes a single changed path inside an existing snapshot
--- (audit M-10), avoiding a full recursive tree scan on every OS file event.
+-- | Incrementally refreshes a single changed path inside an existing snapshot,
+-- avoiding a full recursive tree scan on every OS file event.
 -- Handles creations, edits (including same-mtime edits via FNV-1a), and deletions.
 applyPathUpdate :: Map.Map FilePath FileFingerprint -> FilePath -> IO SnapshotResult
 applyPathUpdate prev fp
@@ -226,7 +226,7 @@ applyPathUpdate prev fp
 hasSnapshotChanges :: Map.Map FilePath FileFingerprint -> Map.Map FilePath FileFingerprint -> Bool
 hasSnapshotChanges a b = a /= b
 
--- | Active file-watching backend selected at runtime (audit M-10).
+-- | Active file-watching backend selected at runtime.
 data WatchBackendKind
   = WatchBackendFsNotify
   | WatchBackendPolling
@@ -250,7 +250,7 @@ pollingBackend =
 
 -- | OS event-driven backend using @System.FSNotify@ (kqueue / inotify / ReadDirectoryChangesW).
 -- Takes one full baseline scan on startup, then incrementally re-fingerprints
--- only the changed paths (audit M-10) so 50k-file trees stay O(changed files)
+-- only the changed paths so 50k-file trees stay O(changed files)
 -- per event; falls back to a full rescan only if an incremental update fails.
 fsnotifyBackend :: FilePath -> WatchBackend
 fsnotifyBackend root =

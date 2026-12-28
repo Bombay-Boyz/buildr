@@ -78,7 +78,7 @@ import System.Directory (doesFileExist)
 import System.Exit (ExitCode (ExitFailure, ExitSuccess))
 import System.IO (Handle, hFlush, hPutStrLn, stderr)
 
--- | Typed outcome of a single build invocation (audit F-05).
+-- | Typed outcome of a single build invocation.
 -- Callers translate this to process exit codes at the CLI boundary so
 -- library/watch orchestration never calls 'exitWith' directly.
 data BuildRunResult
@@ -97,7 +97,7 @@ runBuildResultToExitCode = \case
 
 -- | Closes the build in the model and in the trace: a 'PayloadBuildDone'
 -- derived from cancellation or Cabal's real exit code and the model's own
--- module counts (audit F-06).
+-- module counts.
 finishBuild :: (Event -> IO ()) -> MVar BuildModel -> Bool -> ExitCode -> Int64 -> BuildModel -> IO BuildModel
 finishBuild logEvent modelVar wasCancelled code wallNs m0 = do
   nowNs <- getMonotonicTimeNSec
@@ -162,7 +162,7 @@ pruneFor hctx m = pruneHistory same exists
     Nothing -> True
     Just u -> Map.member (ModuleName (hkModule k)) (uiModules u)
 
--- | Surfaces IPC frames that did not become events (audit R-11: no silent loss).
+-- | Surfaces IPC frames that did not become events (no silent loss).
 reportIpcStats :: IpcServerHandle -> IO ()
 reportIpcStats h = ipcServerStats h >>= reportStats
 
@@ -183,7 +183,7 @@ reportStats st =
       )
 
 -- | Surfaces IPC shutdown statistics, forced worker cancellations, and worker
--- transport/callback errors to @stderr@ (audit F-03 / F-04).
+-- transport/callback errors to @stderr@.
 reportIpcStopReport :: IpcStopReport -> IO ()
 reportIpcStopReport = reportIpcStopReportWith False
 
@@ -215,7 +215,7 @@ reportIpcStopReportWith wasCancelled rep = do
           || "connection reset" `T.isInfixOf` low
           || "broken pipe" `T.isInfixOf` low
 
--- | Automatically inspects failed store units and attaches the last 20 lines of their log files (§16).
+-- | Automatically inspects failed store units and attaches the last 20 lines of their log files.
 attachFailedStoreLogs :: BuildModel -> IO BuildModel
 attachFailedStoreLogs model = do
   let candidates =

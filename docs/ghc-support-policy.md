@@ -1,6 +1,6 @@
 # GHC & Cabal Support Policy
 
-This document states the standing compiler and build-tool support policy for `buildr` (audit §10).
+This document states the standing compiler and build-tool support policy for `buildr`.
 
 ## 1. Support Tiers
 

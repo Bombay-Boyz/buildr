@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Export
--- Description : Pure SARIF 2.1.0, Chrome Trace (Perfetto), GitHub step summary, and shell-completion exporters (audit M-16).
+-- Description : Pure SARIF 2.1.0, Chrome Trace (Perfetto), GitHub step summary, and shell-completion exporters ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

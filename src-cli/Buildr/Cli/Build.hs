@@ -10,7 +10,7 @@
 -- shims, Cabal child process, live view, summary and history; @buildr watch@.
 --
 -- Plan, streaming, and finalization helpers live in "Buildr.Cli.Build.Plan",
--- "Buildr.Cli.Build.Stream", and "Buildr.Cli.Build.Finalize" (audit M-03).
+-- "Buildr.Cli.Build.Stream", and "Buildr.Cli.Build.Finalize".
 module Buildr.Cli.Build
   ( OutputPlan (..)
   , makeOutputPlan
@@ -206,7 +206,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           planEvent = mkEvent 1 planT SrcPlan ValueReported (PayloadPlanReady units)
           m0 = foldEvents initialModel ([planEvent | isJust upfront] <> [slotsEvent])
 
-      -- Discover upfront module dependency graph for local units (§8.2, §10, §14)
+      -- Discover upfront module dependency graph for local units
       graphEvents <- if isJust upfront then discoverLocalUnitGraphs units else pure []
       let m1 = foldEvents m0 graphEvents
 
@@ -228,7 +228,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
       initialCache <- loadHistoryCache histPath
       cacheVar <- newMVar emptyHistoryCache
 
-      -- 2. Private per-session IPC runtime directory (audit R-11).
+      -- 2. Private per-session IPC runtime directory.
       eSessDir <- createPrivateSessionDir
       case eSessDir of
         Left ipcErr -> do
@@ -509,7 +509,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                               noopWorker <- async (pure ())
                               finalizeAndReport loader errWorker noopWorker ph
 
--- | Watch mode rebuilding targets continuously on change (§18, audit F-05).
+-- | Watch mode rebuilding targets continuously on change.
 runWatch :: [String] -> IO ()
 runWatch targets = do
   putStrLn "=== buildr watch: continuous rebuild mode (default: zen view) ==="

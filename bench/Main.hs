@@ -1,6 +1,6 @@
 -- |
 -- Module      : Main
--- Description : tasty-bench entrypoint for B1, B2, and B8 performance benchmarks (audit M-14).
+-- Description : tasty-bench entrypoint for B1, B2, and B8 performance benchmarks ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -8,7 +8,7 @@
 --
 -- Measures buildr's own performance using @tasty-bench@ instead of pass/fail
 -- millisecond thresholds inside @cabal test@. CI uploads CSV results as
--- artifacts for regression tracking (audit M-14).
+-- artifacts for regression tracking.
 --
 -- The B4 transparency correctness invariant (byte-identical artifacts and zero
 -- rebuilds) lives in @buildr-test@ so it stays a hard correctness gate.

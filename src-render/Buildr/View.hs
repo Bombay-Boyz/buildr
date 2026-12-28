@@ -57,7 +57,7 @@ module Buildr.View
   , renderLinearView
   , renderTimeline
 
-    -- * Summary Block (§16)
+    -- * Summary Block
   , renderSummaryBlock
   , renderSummaryBlockThemed
   , renderSummaryBlockWithCaps
@@ -122,7 +122,7 @@ renderViewSelectedThemed theme = renderViewWithDimsThemed theme defaultDimension
 renderViewWithDims :: TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
 renderViewWithDims = renderViewWithDimsThemed rasikaTheme
 
--- | Formats view with dynamic terminal dimensions and specified theme (§7, §17, §19, §20):
+-- | Formats view with dynamic terminal dimensions and specified theme:
 renderViewWithDimsThemed :: Theme -> TerminalDimensions -> ViewMode -> Maybe Int -> BuildModel -> Text
 renderViewWithDimsThemed = renderViewWithDimsAndCaps defaultCaps
 
@@ -133,7 +133,7 @@ renderViewWithDimsAndCaps caps theme dims mode mSel model =
       cut t = if tdCols dims > 0 then asciiFor gs (truncateToCols (tdCols dims) (asciiFor gs t)) else asciiFor gs t
    in case effectiveViewMode mode dims of
         -- Apply asciiFor both before truncateToCols (so expanded ASCII widths are respected)
-        -- and after (so truncateToCols's ellipsis '…' stays pure ASCII under GlyphAscii7; audit F-17)
+        -- and after (so truncateToCols's ellipsis '…' stays pure ASCII under GlyphAscii7)
         ViewZen -> cut (renderZenViewWithCaps caps theme model)
         ViewGraph -> asciiFor gs (renderGraphViewWithDimsAndCaps caps theme dims mSel model)
         ViewDashboard -> asciiFor gs (renderDashboard caps theme dims defaultDashboardOptions (bmFinality model) model)

@@ -10,7 +10,7 @@
 --
 -- > cabal buildr [TARGETS] [--options...]
 --
--- Passes informational and query flags directly through to Cabal (§18).
+-- Passes informational and query flags directly through to Cabal.
 module Main (main) where
 
 import Buildr.Cli (runCabalBuildrCli)

@@ -137,7 +137,7 @@ demo_tour() {
 }
 
 demo_fallbacks() {
-    banner "Option E: Automatic Colour & Font Fallback Architecture (§11, §17, §19)"
+    banner "Option E: Automatic Colour & Font Fallback Architecture"
     echo "Demonstrating 100% automatic colour depth downgrade and font glyph adaptation:"
     echo ""
     echo -e "${BOLD}1. 24-bit TrueColor Tier (Modern Terminals: Ghostty, iTerm2, WezTerm, VSCode):${RESET}"

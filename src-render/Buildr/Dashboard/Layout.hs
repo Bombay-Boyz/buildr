@@ -17,7 +17,7 @@ module Buildr.Dashboard.Layout
   , formatColumns
   , sanPlain
     -- | Builds the grouped @Package -> Component -> Module@ hierarchy rows with
-    -- pinning, folding, and left-margin critical-path markers (audit §7-7).
+    -- pinning, folding, and left-margin critical-path markers.
   , buildHierarchyRows
   ) where
 
@@ -180,7 +180,7 @@ unitDurationMs u = case (uiStartedNs u, uiFinishedNs u) of
   _ -> Nothing
 
 -- | Builds the grouped @Package -> Component -> Module@ hierarchy rows with
--- pinning, folding, and left-margin critical-path markers (audit §7-7).
+-- pinning, folding, and left-margin critical-path markers.
 buildHierarchyRows ::
   TerminalCaps ->
   Theme ->
@@ -192,7 +192,7 @@ buildHierarchyRows ::
   [HierRow]
 
 -- | Builds the grouped @Package -> Component -> Module@ hierarchy rows with
--- pinning, folding, and left-margin critical-path markers (audit §7-7).
+-- pinning, folding, and left-margin critical-path markers.
 buildHierarchyRows caps theme opts proj model hierW showVersion =
   let gs = tcGlyphSet caps
       recentRank = Map.fromList (zip (bmRecentDone model) [0 :: Int ..])

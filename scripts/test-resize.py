@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Resize mid-build through a real pty (audit §9, pending C2). Shrinks the
+# Resize mid-build through a real pty (, pending C2). Shrinks the
 # window during a live `buildr build`, grows it back, replays the byte stream
 # into a terminal emulator (pyte) resized at the same byte offsets, and checks:
 #   * no live-frame remnants are left anywhere in scrollback at the end;

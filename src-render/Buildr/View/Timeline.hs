@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.View.Timeline
--- Description : Slot-by-time lane timeline renderer from recorded Event Protocol v1 traces (audit §7-4).
+-- Description : Slot-by-time lane timeline renderer from recorded Event Protocol v1 traces ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

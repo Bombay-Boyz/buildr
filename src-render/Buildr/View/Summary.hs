@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.View.Summary
--- Description : Build summary block, critical path, diagnostic digest, and no-op line (§16).
+-- Description : Build summary block, critical path, diagnostic digest, and no-op line.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -124,7 +124,7 @@ renderNoOpLine caps prevFailed m wallNs =
           <> ["was failing" | prevFailed]
    in asciiFor (tcGlyphSet caps) (T.intercalate " · " parts) <> "\n"
 
--- | Grouped view of the build's diagnostics (report §6.3 B). Errors are
+-- | Grouped view of the build's diagnostics. Errors are
 -- grouped by file with their GHC codes and how many modules each file's
 -- module blocks, so the root cause stands out from the cascade; the first
 -- error GHC reported is named as the place to start. Warnings are grouped by
@@ -210,7 +210,7 @@ diagnosticDigest model =
    in errorBlock <> warnBlock
 
 -- | The weighted critical path: the dependency chain with the largest total
--- of /measured/ compile time, root first (§10.4, report §6.3 A).
+-- of /measured/ compile time, root first.
 --
 -- Weights are only what GHC reported: a module that was not compiled in this
 -- build (up to date, blocked, not reached) contributes 0 ms. There is no
@@ -219,7 +219,7 @@ diagnosticDigest model =
 -- Longest path in a DAG by dynamic programming over a topological order:
 -- O((V + E) log V) via 'Buildr.Dashboard.Projection.mkTopo'. Nodes are
 -- (unit, module), so equally named modules in different units do not merge.
--- Cyclic graphs return @([], 0)@ rather than inventing a topological order (§9.4).
+-- Cyclic graphs return @([], 0)@ rather than inventing a topological order.
 computeWeightedCriticalPath :: BuildModel -> ([Text], Int64)
 computeWeightedCriticalPath model =
   let nodes = [((uiId u, miName m), m) | u <- Map.elems (bmUnits model), m <- Map.elems (uiModules u)]
@@ -254,16 +254,16 @@ computeWeightedCriticalPath model =
 computeCriticalPath :: BuildModel -> [Text]
 computeCriticalPath model = fst (computeWeightedCriticalPath model)
 
--- | Canonical Summary Block specified in §16 using default Rasika theme.
+-- | Canonical Summary Block using default Rasika theme.
 -- Always printed at the end of a build run in all views except Zen.
 renderSummaryBlock :: BuildModel -> Int64 -> Text
 renderSummaryBlock = renderSummaryBlockThemed rasikaTheme
 
--- | Canonical Summary Block specified in §16 with an explicit theme.
+-- | Canonical Summary Block with an explicit theme.
 renderSummaryBlockThemed :: Theme -> BuildModel -> Int64 -> Text
 renderSummaryBlockThemed = renderSummaryBlockWithCaps defaultCaps
 
--- | Canonical Summary Block specified in §16 with an explicit theme and capabilities.
+-- | Canonical Summary Block with an explicit theme and capabilities.
 renderSummaryBlockWithCaps :: TerminalCaps -> Theme -> BuildModel -> Int64 -> Text
 renderSummaryBlockWithCaps caps theme model wallTimeNs =
   asciiFor (tcGlyphSet caps) $
@@ -302,7 +302,7 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
             <> T.pack (show notReached)
             <> " not reached"
         isFailureLike = failedCount > 0 || blockedCount > 0 || bmOutcome model == Just BuildFailed
-        -- Audit §7-6: on failure/blocked summaries keep the segmented bar with a
+        -- On failure/blocked summaries keep the segmented bar with a
         -- single trailing count label and spend the freed line directly on the
         -- first actionable error instead of repeating error totals.
         countsLine

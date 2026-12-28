@@ -68,7 +68,7 @@ data TerminalDimensions = TerminalDimensions
 defaultDimensions :: TerminalDimensions
 defaultDimensions = TerminalDimensions 24 80
 
--- | Collapses rendering into the Zen view if terminal height drops below 10 rows (§19).
+-- | Collapses rendering into the Zen view if terminal height drops below 10 rows.
 effectiveViewMode :: ViewMode -> TerminalDimensions -> ViewMode
 effectiveViewMode activeMode dims
   | tdRows dims < 10 = ViewZen
@@ -84,7 +84,7 @@ calculateDynamicBarWidth cols
   | cols < 140 = 12
   | otherwise = 16
 
--- | Canonical live render frame cap (15 fps per Dashboard Rev 1.2 §14/§19).
+-- | Canonical live render frame cap (15 fps).
 targetRenderFps :: Int
 targetRenderFps = 15
 
@@ -114,9 +114,9 @@ data TerminalCaps = TerminalCaps
   , tcColorEnabled :: !Bool
   -- ^ General ANSI escape sequence enablement
   , tcColorDepth :: !ColorDepth
-  -- ^ Exact supported color depth tier (§17)
+  -- ^ Exact supported color depth tier
   , tcGlyphSet :: !GlyphSet
-  -- ^ Character and font rendering capability (§11)
+  -- ^ Character and font rendering capability
   }
   deriving stock (Eq, Show)
 
@@ -202,14 +202,14 @@ pureDetectCaps env
      in if null digits then 0 else fromMaybe 0 (readMaybe digits :: Maybe Int)
 
 -- | Generates an OSC 8 clickable hyperlink sequence, stripping ESC/BEL/control
--- characters from both URL and label to prevent escape injection (audit F-14).
+-- characters from both URL and label to prevent escape injection.
 formatOsc8Link :: Text -> Text -> Text
 formatOsc8Link url text =
   let safeUrl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) url
       safeLbl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) text
    in "\ESC]8;;" <> safeUrl <> "\ESC\\" <> safeLbl <> "\ESC]8;;\ESC\\"
 
--- | Formats a clickable percent-encoded file:// URL hyperlink if supported (audit F-14).
+-- | Formats a clickable percent-encoded file:// URL hyperlink if supported.
 formatFileHyperlink :: TerminalCaps -> FilePath -> Text -> Text
 formatFileHyperlink caps path label
   | tcOsc8Hyperlinks caps = formatOsc8Link (pathToFileUri path) label
@@ -222,7 +222,7 @@ formatDocHyperlink caps url
   | otherwise = url
 
 -- | Emits SGR 4:3 undercurl with SGR 58 underline RGB colour and standard
--- SGR 59 underline-colour reset (audit F-14).
+-- SGR 59 underline-colour reset.
 formatUndercurl :: TerminalCaps -> (Int, Int, Int) -> Text -> Text
 formatUndercurl caps (r, g, b) text
   | not (tcColorEnabled caps) = text

@@ -7,7 +7,7 @@
 -- Stability   : experimental
 --
 -- Implements configuration file discovery, strict TOML 1.0 decoding via
--- @toml-reader@ (audit M-06), and hierarchical precedence merging per §18:
+-- @toml-reader@, and hierarchical precedence merging:
 --   CLI flags > Project configuration (buildr.toml) > User configuration (config.toml) > Built-in defaults.
 module Buildr.Config
   ( -- * Configuration Types
@@ -92,7 +92,7 @@ data ResolvedBuildConfig = ResolvedBuildConfig
   }
   deriving stock (Eq, Show)
 
--- | Built-in fallback defaults per §18.
+-- | Built-in fallback defaults.
 defaultBuildConfig :: ResolvedBuildConfig
 defaultBuildConfig =
   ResolvedBuildConfig
@@ -128,7 +128,7 @@ normalizeKey :: Text -> Text
 normalizeKey = T.replace "_" "-" . T.toLower . T.strip
 
 -- | Decodes a single normalized TOML key/value pair into a 'BuildConfig' updater.
--- Rejects unknown keys and wrong value types (fail-closed, audit M-06).
+-- Rejects unknown keys and wrong value types (fail-closed).
 applyTomlEntry :: Text -> TOML.Value -> Either Text (BuildConfig -> BuildConfig)
 applyTomlEntry rawKey val = case normalizeKey rawKey of
   "view" ->
@@ -223,7 +223,7 @@ findProjectConfigFile = do
               then pure Nothing
               else searchDir parent
 
--- | Discovers the user-level @config.toml@ per §18:
+-- | Discovers the user-level @config.toml@:
 -- Checks @$XDG_CONFIG_HOME/buildr/config.toml@, falling back to @~/.config/buildr/config.toml@.
 findUserConfigFile :: IO (Maybe FilePath)
 findUserConfigFile = do

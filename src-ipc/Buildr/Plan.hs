@@ -24,7 +24,7 @@ module Buildr.Plan
   , loadLocalPackageDirs
   , parseHsSourceDirs
 
-    -- * Interface Diff & Rebuild Reason Parsing (§14, §18)
+    -- * Interface Diff & Rebuild Reason Parsing
   , RebuildCause (..)
   , RebuildDiff (..)
   , classifyRebuildCause
@@ -156,7 +156,7 @@ loadLocalPackageDirs path = do
         Left _ -> Map.empty
 
 -- | Parses @hs-source-dirs@ of one component in a .cabal file, including
--- indented continuation lines and quoted paths with spaces (audit F-11).
+-- indented continuation lines and quoted paths with spaces.
 -- 'Nothing' if the stanza is not found; @["."]@ if it has no hs-source-dirs.
 parseHsSourceDirs :: Text -> Text -> Maybe [FilePath]
 parseHsSourceDirs component cabal =
@@ -205,7 +205,7 @@ parseHsSourceDirs component cabal =
             )
 
 -- | Three-state rebuild cause so @buildr why@ never fabricates a source edit
--- when GHC emitted no matching interface diff (audit F-08).
+-- when GHC emitted no matching interface diff.
 data RebuildCause
   = SourceChanged
   | DependencyChanged !Text
@@ -215,7 +215,7 @@ data RebuildCause
 instance FromJSON RebuildCause
 instance ToJSON RebuildCause
 
--- | Represents an interface-level rebuild difference parsed from GHC's @-ddump-hi-diffs@ (§14, §18).
+-- | Represents an interface-level rebuild difference parsed from GHC's @-ddump-hi-diffs@.
 data RebuildDiff = RebuildDiff
   { rdModule :: !Text
   , rdDependency :: !(Maybe Text)
@@ -228,7 +228,7 @@ instance ToJSON RebuildDiff
 
 -- | Purely parses the output of GHC's @-ddump-hi-diffs@ into structured 'RebuildDiff' records.
 -- Flushes @curChanges@ before switching @curDep@ on each @"Checking interface for module"@
--- header so changes are attributed to the dependency that produced them (audit F-08).
+-- header so changes are attributed to the dependency that produced them.
 parseHiDiffs :: Text -> [RebuildDiff]
 parseHiDiffs rawText =
   let ls = map T.strip (T.lines rawText)
@@ -283,7 +283,7 @@ classifyRebuildCause targetMod diffs =
               then SourceChanged
               else CauseUndetermined
 
--- | Formats an honest explanation of why a module was recompiled (§14, §18, audit F-08).
+-- | Formats an honest explanation of why a module was recompiled.
 formatRebuildDiff :: Text -> [RebuildDiff] -> Text
 formatRebuildDiff targetMod diffs =
   let matches d =

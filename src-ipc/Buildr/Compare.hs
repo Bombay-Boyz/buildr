@@ -8,7 +8,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Report §6.3 C / §12.3 "previous-build comparison". After each finished
+-- Previous-build comparison. After each finished
 -- build, buildr stores a small versioned 'BuildSummary' per project, made
 -- only from what the model observed. The next build is compared with it:
 --
@@ -277,7 +277,7 @@ loadPreviousSummary :: FilePath -> FilePath -> IO (Maybe BuildSummary)
 loadPreviousSummary path project = Map.lookup project <$> loadAll path
 
 -- | Replaces this project's entry atomically under a cross-process lock so
--- concurrent builds never lose each other's summaries (audit F-21).
+-- concurrent builds never lose each other's summaries.
 savePreviousSummary :: FilePath -> BuildSummary -> IO ()
 savePreviousSummary path s = do
   r <- withFileLockOrError defaultLockBudgetUs path $ do

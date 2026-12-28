@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.View.Graph
--- Description : Graph Frontier view renderer (§12.1).
+-- Description : Graph Frontier view renderer.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -55,7 +55,7 @@ import Data.Set qualified as Set (empty, foldl', fromList, insert, member, null,
 import Data.Text (Text)
 import Data.Text qualified as T (intercalate, pack, unlines)
 
--- | Formats the default Graph Frontier view with optional keyboard selection cursor (§12.1, §12.6).
+-- | Formats the default Graph Frontier view with optional keyboard selection cursor.
 renderGraphViewSelected :: Maybe Int -> BuildModel -> Text
 renderGraphViewSelected = renderGraphViewSelectedThemed rasikaTheme
 
@@ -63,7 +63,7 @@ renderGraphViewSelected = renderGraphViewSelectedThemed rasikaTheme
 renderGraphViewSelectedThemed :: Theme -> Maybe Int -> BuildModel -> Text
 renderGraphViewSelectedThemed theme = renderGraphViewWithDimsThemed theme defaultDimensions
 
--- | Formats the Graph Frontier view with dynamic column width scaling and truncation (§19, §20).
+-- | Formats the Graph Frontier view with dynamic column width scaling and truncation.
 renderGraphViewWithDims :: TerminalDimensions -> Maybe Int -> BuildModel -> Text
 renderGraphViewWithDims = renderGraphViewWithDimsThemed rasikaTheme
 
@@ -77,7 +77,7 @@ renderGraphViewWithDimsAndCaps caps theme dims = renderGraphViewWithHistory caps
 
 -- | Formats the Graph Frontier view using an optional map of historical module
 -- durations so the overall progress bar is weighted by expected time when every
--- module has history, falling back honestly to @(by count)@ otherwise (audit §7-1).
+-- module has history, falling back honestly to @(by count)@ otherwise.
 renderGraphViewWithHistory ::
   TerminalCaps ->
   Theme ->
@@ -257,7 +257,7 @@ renderGraphViewWithHistory caps theme dims historyMap mSel model =
 
   elapsedMs started = max 0 ((bmClockNs model - started) `div` 1000000)
 
--- | "Why is it waiting" (report §6.3 A): among modules compiling now, the one
+-- | "Why is it waiting": among modules compiling now, the one
 -- the most unfinished modules of its unit transitively depend on, how long it
 -- has been compiling (as of the latest event), and how many wait on it.
 -- Nothing is shown when nothing is compiling. Counts come only from the
@@ -310,7 +310,7 @@ bottleneckLine caps theme model =
       let new = [y | y <- Map.findWithDefault [] t revDeps, y /= start, not (Set.member y seen)]
        in go (foldr Set.insert seen new) (new <> ts)
 
--- | Formats the default Graph Frontier view (§12.1).
+-- | Formats the default Graph Frontier view.
 renderGraphView :: BuildModel -> Text
 renderGraphView = renderGraphViewThemed rasikaTheme
 

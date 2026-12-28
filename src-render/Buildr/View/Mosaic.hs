@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.View.Mosaic
--- Description : Compact Mosaic view renderer (§12.3).
+-- Description : Compact Mosaic view renderer.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -25,16 +25,16 @@ import Data.Map.Strict qualified as Map (elems)
 import Data.Text (Text)
 import Data.Text qualified as T (concat, pack, unlines)
 
--- | Renders the Mosaic view adapted to dynamic terminal dimensions (§12.3, §19, §20).
+-- | Renders the Mosaic view adapted to dynamic terminal dimensions.
 renderMosaicViewWithDims :: TerminalDimensions -> BuildModel -> Text
 renderMosaicViewWithDims = renderMosaicViewWithDimsThemed rasikaTheme
 
--- | Renders the Mosaic view adapted to dynamic terminal dimensions and explicit theme (§12.3, §17).
+-- | Renders the Mosaic view adapted to dynamic terminal dimensions and explicit theme.
 renderMosaicViewWithDimsThemed :: Theme -> TerminalDimensions -> BuildModel -> Text
 renderMosaicViewWithDimsThemed = renderMosaicViewWithDimsAndCaps defaultCaps
 
 -- | Renders the Mosaic view chunked by rendered terminal cell width so
--- multi-char ASCII glyphs like @[O]@ never overflow @tdCols@ (audit F-17).
+-- multi-char ASCII glyphs like @[O]@ never overflow @tdCols@.
 renderMosaicViewWithDimsAndCaps :: TerminalCaps -> Theme -> TerminalDimensions -> BuildModel -> Text
 renderMosaicViewWithDimsAndCaps caps theme dims model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
@@ -60,7 +60,7 @@ renderMosaicViewWithDimsAndCaps caps theme dims model =
       | not (null acc) && curW + w > lim = reverse acc : go lim [item] w rest
       | otherwise = go lim (item : acc) (curW + w) rest
 
--- | Renders the Mosaic view with an optional duration channel (audit §7-5):
+-- | Renders the Mosaic view with an optional duration channel:
 -- when a positive reference median duration (ms) is given, completed modules
 -- encode their duration relative to that median via block height (@▁@..@█@, or
 -- ASCII @._-=+*#%@) while non-completed modules keep their state glyph.
@@ -101,7 +101,7 @@ renderMosaicViewWithDuration caps theme dims mMedianMs model =
       | not (null acc) && curW + w > lim = reverse acc : go lim [item] w rest
       | otherwise = go lim (item : acc) (curW + w) rest
 
--- | Renders the Mosaic view with default terminal dimensions (§12.3).
+-- | Renders the Mosaic view with default terminal dimensions.
 renderMosaicView :: BuildModel -> Text
 renderMosaicView = renderMosaicViewWithDims defaultDimensions
 

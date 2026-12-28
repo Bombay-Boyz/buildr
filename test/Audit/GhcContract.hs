@@ -1,6 +1,6 @@
 -- |
 -- Module      : Audit.GhcContract
--- Description : GHC/Cabal contract-fixture, capability-probe, and output-boundary tests (audit §10).
+-- Description : GHC/Cabal contract-fixture, capability-probe, and output-boundary tests.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

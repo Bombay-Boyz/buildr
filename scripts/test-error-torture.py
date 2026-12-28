@@ -584,7 +584,7 @@ def run_case(case: Case, ghc_path: str | None, work_root: Path, validate_node, s
         if max_len < case.min_message_chars:
             return False, f"max diagnostic message len={max_len} < {case.min_message_chars}"
 
-    # 5. Escape-sequence leak check (H-01)
+    # 5. Escape-sequence leak check
     for seq in case.check_no_escapes:
         if seq in r.stdout or seq in r.stderr:
             return False, f"RAW ESCAPE LEAKED in terminal output: {seq!r}"

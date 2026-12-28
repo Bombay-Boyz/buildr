@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       soak_2h:
-        description: "Run the full 2-hour replay soak (audit M-13 / §6.3)"
+        description: "Run the full 2-hour replay soak"
         type: boolean
         default: false
 
@@ -60,7 +60,7 @@ jobs:
           python3 scripts/test-resize.py --chaos 1000 --allow-final-frame buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
 
   hackage-corpus:
-    name: Hackage corpus build (GHC ${{ matrix.ghc }}, §10.5)
+    name: Hackage corpus build (GHC ${{ matrix.ghc }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -89,7 +89,7 @@ jobs:
           done
 
   clang-producer:
-    name: non-Haskell clang-producer check (§10)
+    name: non-Haskell clang-producer check
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -103,7 +103,7 @@ jobs:
           cabal --project-file=cabal.project.ci test --test-show-details=direct --test-options='-p "/non-Haskell producer/"'
 
   soak-2h:
-    name: 2-hour replay soak (audit M-13 / §6.3)
+    name: 2-hour replay soak
     if: github.event_name == 'workflow_dispatch' && inputs.soak_2h == true
     runs-on: ubuntu-latest
     timeout-minutes: 150
@@ -120,7 +120,7 @@ jobs:
           python3 scripts/test-replay-soak.py --duration-secs 7200
 
   ghc-head-canary:
-    name: GHC HEAD / prerelease canary (non-blocking, §10)
+    name: GHC HEAD / prerelease canary (non-blocking)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true

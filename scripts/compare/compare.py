@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Same build, three displays (report §9, pending B4). From a project dir:
+# Same build, three displays. From a project dir:
 #   scripts/compare/compare.py /path/to/buildr
 # 1. `buildr build --record trace.jsonl` runs live in a 30x120 pty (run twice:
 #    the first run only creates timing history, as a real user would have);

@@ -124,7 +124,7 @@ instance FromJSON UnitStyle where
     "store" -> pure StyleStore
     other -> fail ("Unknown unit style: " <> T.unpack other)
 
--- | A Cabal unit id, e.g. @demo-0.1.0.0-inplace@ (audit R-08).
+-- | A Cabal unit id, e.g. @demo-0.1.0.0-inplace@.
 --
 -- The three identifier newtypes encode exactly like 'Text' on the wire, so
 -- the event protocol and recorded traces are unchanged; they exist so a
@@ -166,7 +166,7 @@ data ModuleNode = ModuleNode
   }
   deriving stock (Eq, Show, Generic)
 
--- | Wire names per docs/event-protocol-v1.md §3.3 (canonical single dialect, audit L-08).
+-- | Wire names per docs/event-protocol-v1.md §3.3 (canonical single dialect).
 instance ToJSON ModuleNode where
   toJSON n = object ["name" .= mnName n, "sourcePath" .= mnSourcePath n, "isBoot" .= mnIsBoot n]
 
@@ -214,7 +214,7 @@ instance ToJSON SourceSpan where
       , "endCol" .= spanEndCol sp
       ]
 
--- | Canonical field names per docs/event-protocol-v1.md §3.8 (audit L-08).
+-- | Canonical field names per docs/event-protocol-v1.md §3.8.
 instance FromJSON SourceSpan where
   parseJSON = withObject "SourceSpan" $ \o ->
     SourceSpan
@@ -273,7 +273,7 @@ instance ToJSON DiagnosticPayload where
       , "flag" .= diagFlag d
       ]
 
--- | Canonical field names per docs/event-protocol-v1.md §3.8 (audit L-08).
+-- | Canonical field names per docs/event-protocol-v1.md §3.8.
 instance FromJSON DiagnosticPayload where
   parseJSON = withObject "DiagnosticPayload" $ \o ->
     DiagnosticPayload
@@ -563,7 +563,7 @@ encodeEventLine ev = BSL.toStrict (encode ev) <> "\n"
 decodeEventLine :: BS.ByteString -> Maybe Event
 decodeEventLine = decodeStrict
 
--- | Diagnostic layout formatting style (§13, §18).
+-- | Diagnostic layout formatting style.
 data ErrorStyle
   = ErrorClassic
   | ErrorFriendly

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux-only fault-injection tests for buildr (audit M-13 / §6.3):
+# Linux-only fault-injection tests for buildr:
 #   1. /dev/full (ENOSPC) on --record trace output.
 #   2. LD_PRELOAD fsync()-failure shim (EIO) proving atomic persistence keeps
 #      pre-existing valid cache files byte-identical.

@@ -1,6 +1,6 @@
 -- |
--- Module      : Audit.Core
--- Description : Audit regression tests (Audit.Core).
+-- Module: Audit.Core
+-- Description: Audit regression tests (Audit.Core).
 module Audit.Core
   ( asciiCaps
   , stripAnsi
@@ -80,7 +80,7 @@ import System.Timeout (timeout)
 import Test.QuickCheck
 import TestPaths (requireFixture)
 
--- Minimal VT screen emulator (R-01)
+-- Minimal VT screen emulator
 --
 -- Models exactly the subset buildr emits for live frames: printable cells
 -- (using 'charCellWidth'), CR, LF with scrolling, CSI n A, CSI K, CSI J,
@@ -486,7 +486,7 @@ runFailedModuleTests = do
   forM_ ok $ \(nm, b) -> unless b (putStrLn ("  failed-module settlement: " <> nm <> " -> " <> show (map (\x -> (x, st x)) ["A", "B", "C", "D"])))
   pure (all snd ok)
 
--- Replay controls (report §12.3)
+-- Replay controls
 
 genTrace :: Gen [Event]
 genTrace = do
@@ -1001,7 +1001,7 @@ runNoLocationTest = do
       forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-location " <> n <> " failed:\n" <> T.unpack classic <> T.unpack ci))
       pure (all snd ok)
 
--- Multi-package projects: component sources from the .cabal file, and a
+-- Multi-package projects: component sources from the.cabal file, and a
 -- failing package stops the packages that depend on it.
 runMultiPackageTests :: IO Bool
 runMultiPackageTests = do
@@ -1106,7 +1106,7 @@ runArchitectureTest = do
         ]
       adapters = ["Buildr.Terminal", "Buildr.Ipc", "Buildr.Signal", "Buildr.Config", "Buildr.Cli", "Buildr.Hinsight", "Buildr.History", "Buildr.Plan", "Buildr.Graph"]
       ioAllowed = ["Compare"]
-      -- Layer table (0 = foundation .. 5 = cli).
+      -- Layer table (0 = foundation.. 5 = cli).
       layerOf :: Text -> Maybe Int
       layerOf m =
         lookup

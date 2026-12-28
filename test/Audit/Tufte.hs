@@ -1,6 +1,6 @@
 -- |
 -- Module      : Audit.Tufte
--- Description : Tests for Tufte visualisation improvements (audit §7-1..§7-7).
+-- Description : Tests for Tufte visualisation improvements.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -25,15 +25,15 @@ tufteTestTree :: TestTree
 tufteTestTree =
   testGroup
     "tufte"
-    [ testCase "§7-1 time-weighted progress bar falls back honestly to count" testWeightedBar
-    , testCase "§7-1 graph & dashboard wire weighted progress bar when history exists" testLiveWeightedViews
-    , testCase "§7-2 blocked progress segment uses quiet stipple, not crosshatch" testQuietStipple
-    , testCase "§7-3 sparklines handle empty, flat, ascending, and pure ASCII" testSparklines
-    , testCase "§7-4 timeline assigns non-overlapping lanes and obeys ASCII purity" testTimeline
-    , testCase "§7-4 timeline highlights full dependency critical path and supports --view lanes" testTimelineCriticalChain
-    , testCase "§7-5 mosaic duration channel encodes heights relative to median" testMosaicDuration
-    , testCase "§7-6 failure summary de-duplicates counts into bar + trailing label + first error" testFailureSummaryDedup
-    , testCase "§7-7 dashboard marks critical-path rows in the left margin" testCriticalPathMargin
+    [ testCase "time-weighted progress bar falls back honestly to count" testWeightedBar
+    , testCase "graph & dashboard wire weighted progress bar when history exists" testLiveWeightedViews
+    , testCase "blocked progress segment uses quiet stipple, not crosshatch" testQuietStipple
+    , testCase "sparklines handle empty, flat, ascending, and pure ASCII" testSparklines
+    , testCase "timeline assigns non-overlapping lanes and obeys ASCII purity" testTimeline
+    , testCase "timeline highlights full dependency critical path and supports --view lanes" testTimelineCriticalChain
+    , testCase "mosaic duration channel encodes heights relative to median" testMosaicDuration
+    , testCase "failure summary de-duplicates counts into bar + trailing label + first error" testFailureSummaryDedup
+    , testCase "dashboard marks critical-path rows in the left margin" testCriticalPathMargin
     ]
 
 asciiCaps :: TerminalCaps

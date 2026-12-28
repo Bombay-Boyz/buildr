@@ -1,5 +1,5 @@
 # HLint rules enforcing buildr totality and exception-handling standards
-# (Audit §5 partial-function register & M-01 async-exception policy).
+# Partial-function bans and async-exception safety rules.
 
 - arguments: [--color=auto]
 

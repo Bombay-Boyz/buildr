@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate `buildr --sarif` (SARIF 2.1.0 core contract) and
 `buildr --chrome-trace` (Perfetto / Chrome Trace Event JSON) outputs
-against canonical specifications (audit M-16).
+against canonical specifications.
 
 Usage:
   python3 scripts/validate-sarif.py [trace.jsonl ...]

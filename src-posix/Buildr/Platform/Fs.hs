@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Fs
--- Description : POSIX file-mode preservation and fsync durability helpers (audit M-05).
+-- Description : POSIX file-mode preservation and fsync durability helpers ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

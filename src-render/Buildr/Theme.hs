@@ -8,7 +8,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Published Theme specification complying with §17 of the Vision Document:
+-- Published Theme specification:
 --   * Semantic roles for States, Phases, Diagnostics, and Chrome.
 --   * Distinction without colour: themes cannot remove glyph or position differences.
 --   * WCAG 2.1 relative luminance and 4.5:1 minimum contrast verification.
@@ -41,7 +41,7 @@ module Buildr.Theme
   , checkThemeContrast
   , previewTheme
 
-    -- * TOML Codecs (§17, §18)
+    -- * TOML Codecs
   , parseThemeToml
   , renderThemeToml
   , hexOfColor
@@ -58,7 +58,7 @@ import Data.Text qualified as T
 import GHC.Generics (Generic)
 import Numeric (showHex)
 
--- | Colour rendering depth supported by the host environment per §17.
+-- | Colour rendering depth supported by the host environment.
 data ColorDepth
   = -- | 24-bit direct RGB (16.7 million colours) via \ESC[38;2;R;G;Bm
     DepthTrueColor24
@@ -123,7 +123,7 @@ rgbToAnsi256 :: RgbColor -> Text
 rgbToAnsi256 col =
   "\ESC[38;5;" <> T.pack (show (rgbTo256Index col)) <> "m"
 
--- | High-intensity 16-color ANSI mapping for semantic roles per §17.
+-- | High-intensity 16-color ANSI mapping for semantic roles.
 semanticRoleToAnsi16 :: SemanticRole -> Text
 semanticRoleToAnsi16 = \case
   RoleStateDone -> "\ESC[92m" -- Bright Green
@@ -189,7 +189,7 @@ contrastRatio c1 c2 =
       dark = min l1 l2
    in (bright + 0.05) / (dark + 0.05)
 
--- | Semantic roles partitioned per §17.
+-- | Semantic roles partitioned by purpose.
 data SemanticRole
   = -- States
     RoleStateDone
@@ -381,7 +381,7 @@ roleLabel = \case
   RoleChromeBackground -> "chrome.background"
 
 -- | Centralized inventory of all text-bearing semantic roles checked against
--- WCAG 2.1 AA (minimum 4.5:1 contrast; audit F-15).
+-- WCAG 2.1 AA (minimum 4.5:1 contrast).
 textBearingRoles :: [SemanticRole]
 textBearingRoles =
   [ RoleChromeText
@@ -408,7 +408,7 @@ textBearingRoles =
   ]
 
 -- | Checks WCAG 2.1 contrast ratio for all text-bearing roles against theme background.
--- Per §17, required minimum contrast is 4.5:1 for readable text roles (audit F-15).
+-- Required minimum contrast is 4.5:1 for readable text roles (WCAG 2.1 AA).
 checkThemeContrast :: Theme -> [(Text, Double, Bool)]
 checkThemeContrast theme =
   let bg = themeBackground theme
@@ -457,7 +457,7 @@ hexOfColor (RgbColor r g b) =
   let pad s = if length s == 1 then "0" ++ s else s
    in "#" <> T.pack (pad (showHex r "") <> pad (showHex g "") <> pad (showHex b ""))
 
--- | Escapes a text value as a TOML basic string body (audit §9.1).
+-- | Escapes a text value as a TOML basic string body.
 escapeTomlString :: Text -> Text
 escapeTomlString = T.concatMap $ \case
   '\\' -> "\\\\"
@@ -467,7 +467,7 @@ escapeTomlString = T.concatMap $ \case
   '\t' -> "\\t"
   c -> T.singleton c
 
--- | Unescapes a TOML basic string body (audit §9.1).
+-- | Unescapes a TOML basic string body.
 unescapeTomlString :: Text -> Either Text Text
 unescapeTomlString = fmap (T.pack . reverse) . go [] . T.unpack
  where
@@ -482,7 +482,7 @@ unescapeTomlString = fmap (T.pack . reverse) . go [] . T.unpack
   go _ ['\\'] = Left "Trailing backslash in TOML string"
   go acc (c : rest) = go (c : acc) rest
 
--- | Purely renders a Theme as a valid TOML document complying with §17.
+-- | Purely renders a Theme as a valid TOML document.
 renderThemeToml :: Theme -> Text
 renderThemeToml theme =
   let bgHex = hexOfColor (themeBackground theme)
@@ -550,7 +550,7 @@ parseSemanticRole sec key =
         "chrome.background" -> Just RoleChromeBackground
         _ -> Nothing
 
--- | Purely parses a Theme from TOML content complying with §17 (audit §9.1).
+-- | Purely parses a Theme from TOML content.
 -- Rejects unknown keys in recognized sections and properly unescapes TOML basic strings.
 parseThemeToml :: Text -> Either Text Theme
 parseThemeToml input =

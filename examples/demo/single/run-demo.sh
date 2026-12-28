@@ -54,50 +54,50 @@ step() {
 }
 
 # 1. Configuration Resolution
-step "1. Project Configuration Resolution (§18)"
+step "1. Project Configuration Resolution"
 echo -e "Checking ${BOLD}buildr.toml${RESET} settings (theme, view mode, error style, keep-going):"
 cat "$SCRIPT_DIR/buildr.toml"
 echo ""
 
 # 2. Environment Diagnostics
-step "2. Environment Diagnostics (buildr doctor) (§7, §8.3, §15, §18, §19)"
+step "2. Environment Diagnostics (buildr doctor)"
 "$BUILDR_BIN" doctor || true
 echo ""
 
 # 3. Built-in Theming
-step "3. Rasika Palette & WCAG 2.1 Theming (§17)"
+step "3. Rasika Palette & WCAG 2.1 Theming"
 echo "Available built-in semantic themes:"
 "$BUILDR_BIN" theme list
 echo ""
 
 # 4. View 1: Graph Frontier View
-step "4. Graph Frontier View (Default View) (§12.1, §11)"
+step "4. Graph Frontier View (Default View)"
 echo "Visualizing multi-unit compilation graph, 20-cell progress bars, and module phases:"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/clean-build.jsonl" --view=graph
 echo ""
 
 # 5. View 2: Zen View
-step "5. Zen View (Single-line for narrow windows & watch mode) (§12.2)"
+step "5. Zen View (Single-line for narrow windows & watch mode)"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/clean-build.jsonl" --view=zen
 echo ""
 
 # 6. View 3: Mosaic View
-step "6. Mosaic View (High-density multi-column module grid) (§12.3)"
+step "6. Mosaic View (High-density multi-column module grid)"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/clean-build.jsonl" --view=mosaic
 echo ""
 
 # 7. View 4: Plain CI View
-step "7. Plain CI View with GitHub Actions Workflow Annotations (§12.4, §19)"
+step "7. Plain CI View with GitHub Actions Workflow Annotations"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/clean-build.jsonl" --view=plain
 echo ""
 
 # 8. View 5: Linear Accessible View
-step "8. Linear Accessible View (Zero redraws for screen-readers) (§12.5)"
+step "8. Linear Accessible View (Zero redraws for screen-readers)"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/clean-build.jsonl" --view=linear
 echo ""
 
 # 9. Failure Handling & Actionable Rebuilds
-step "9. Diagnostics, Blocked Cascades, & Rebuild Guidance (§13, §16)"
+step "9. Diagnostics, Blocked Cascades, & Rebuild Guidance"
 echo "Recorded build with a type error in Demo.Types: downstream blocked modules and actionable guidance:"
 "$BUILDR_BIN" replay "$SCRIPT_DIR/events/failure-build.jsonl" --view=graph
 echo ""

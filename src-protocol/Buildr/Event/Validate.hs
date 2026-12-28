@@ -2,7 +2,7 @@
 
 -- |
 -- Module      : Buildr.Event.Validate
--- Description : Strict Event Protocol v1 stream validator (audit F-18).
+-- Description : Strict Event Protocol v1 stream validator ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -29,7 +29,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 
--- | Decodes and strictly validates an Event Protocol v1 JSONL stream (audit F-18).
+-- | Decodes and strictly validates an Event Protocol v1 JSONL stream.
 data StreamFinality
   = StreamComplete
   | StreamIncomplete !Text

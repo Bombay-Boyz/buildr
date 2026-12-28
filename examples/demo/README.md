@@ -72,7 +72,7 @@ You can target specific demonstration workflows directly:
 
 ---
 
-## Automatic Colour & Font Fallback Architecture (§11, §17, §19)
+## Automatic Colour & Font Fallback Architecture
 
 `buildr` guarantees that terminal build progress always renders in rich color and crisp glyphs without manual user configuration:
 

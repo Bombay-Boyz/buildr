@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Fs
--- Description : Windows file-mode and durability no-op stubs (audit M-05).
+-- Description : Windows file-mode and durability no-op stubs ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

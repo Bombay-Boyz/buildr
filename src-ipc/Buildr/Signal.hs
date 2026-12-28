@@ -83,7 +83,7 @@ withTerminalRestored :: Bool -> IO a -> IO a
 withTerminalRestored isTty =
   bracket_ (setupTerminal isTty) (restoreTerminal isTty)
 
--- | Updates the pure model to record cancellation per §20 (audit F-06).
+-- | Updates the pure model to record cancellation.
 markModelCancelled :: BuildModel -> BuildModel
 markModelCancelled model =
   model

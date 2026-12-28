@@ -64,7 +64,7 @@ import System.IO
   , withBinaryFile
   )
 
--- | Output routing plan computed once per build invocation (audit F-01).
+-- | Output routing plan computed once per build invocation.
 -- When @--json -@ is active, live TUI is disabled and all human-facing output
 -- (diagnostics, summaries, comparisons, cancellation, errors) routes to
 -- 'stderr' so 'stdout' remains strictly Event Protocol v1 JSONL.
@@ -90,7 +90,7 @@ makeOutputPlan jsonSink mode stdoutIsTty =
 
 -- | Opens an optional trace/JSON sink once in 'WriteMode' (or reuses 'stdout'
 -- when @allowStdout@ is 'True' and the path is @\"-\"@) so each build emits a
--- single self-contained stream with @seq = 1..N@ (audit F-02).
+-- single self-contained stream with @seq = 1..N@.
 withOptionalTraceSink :: Bool -> Maybe FilePath -> (Maybe Handle -> IO a) -> IO a
 withOptionalTraceSink _ Nothing action = action Nothing
 withOptionalTraceSink True (Just "-") action = action (Just stdout)
@@ -151,8 +151,7 @@ lookupModule uid modName m =
           _ -> Nothing
 
 -- | Event sink routing typed-hole suggestions through 'LiveConsole' with
--- glyph-tier ASCII transliteration so live TUI frames are never corrupted
--- (audit F-16).
+-- glyph-tier ASCII transliteration so live TUI frames are never corrupted.
 onIpcEventWithConsole :: SanitizePolicy -> LiveConsole -> GlyphSet -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
 onIpcEventWithConsole sanPol console glyphs hctx modelVar cacheVar record explainHoles ev = do
   m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))

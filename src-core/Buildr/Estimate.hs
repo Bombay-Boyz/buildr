@@ -6,7 +6,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Report §6.3 A ("honest progress"): an estimate of the compile work left,
+-- Honest progress estimate of the compile work left,
 -- built only from this project's own timing history, always shown with how
 -- much of it the history covers. With no history the answer is "unknown";
 -- nothing is extrapolated from module counts or elapsed time.

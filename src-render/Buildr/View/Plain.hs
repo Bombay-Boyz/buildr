@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.View.Plain
--- Description : Plain, CI (GitHub Actions), and Linear (screen-reader) view renderers (§12.4, §12.5).
+-- Description : Plain, CI (GitHub Actions), and Linear (screen-reader) view renderers.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -35,7 +35,7 @@ import Data.Map.Strict qualified as Map (elems, findWithDefault)
 import Data.Text (Text)
 import Data.Text qualified as T (concat, intercalate, pack, replace, singleton, unlines)
 
--- | Renders the Plain / CI view suitable for non-interactive log files (§12.4).
+-- | Renders the Plain / CI view suitable for non-interactive log files.
 renderPlainView :: BuildModel -> Text
 renderPlainView = renderPlainViewWithSet GlyphRichUnicode
 
@@ -67,7 +67,7 @@ renderPlainViewWithSet gs model =
           else "\n--- Diagnostics ---\n" <> T.concat (map formatDiagnostic (reverse diags))
    in T.concat (map renderUnitPlain units) <> diagSection
 
--- | Renders the Plain view tailored for GitHub Actions with collapsible groups and annotations (§19).
+-- | Renders the Plain view tailored for GitHub Actions with collapsible groups and annotations.
 renderPlainViewCi :: BuildModel -> Text
 renderPlainViewCi model =
   let sanLine = T.replace "\n" " " . unSafeText . sanitize StripAll
@@ -113,7 +113,7 @@ renderPlainViewCi model =
           else T.concat (map renderDiagCi (reverse diags))
    in T.concat (map renderUnitCi units) <> diagSection
 
--- | Renders the Linear accessible view designed for screen readers (§12.5).
+-- | Renders the Linear accessible view designed for screen readers.
 renderLinearView :: BuildModel -> Text
 renderLinearView model =
   let counts = countModulesByStatus model

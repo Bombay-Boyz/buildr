@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay soak harness for buildr under +RTS -T / -s (audit M-13 / §6.3).
+"""Replay soak harness for buildr under +RTS -T / -s.
 
 Repeatedly invokes `buildr replay` against a representative trace for
 `--duration-secs` (default 30s for CI; pass 7200 for the full 2-hour soak)

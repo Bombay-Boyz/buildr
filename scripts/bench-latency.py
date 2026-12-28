@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Event -> visible frame latency through a real pty (audit §9, pending C1).
+# Event -> visible frame latency through a real pty (, pending C1).
 # Runs a live `buildr build --record TRACE` in a 40x120 pseudo-terminal, notes
 # when each module's "compiling" row first appears on screen, and compares it
 # with that module's ModuleStarted timestamp in the trace.

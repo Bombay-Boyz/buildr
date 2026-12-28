@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures Haddock comment coverage across the public and core libraries
-# (audit M-15). Exits non-zero if overall percentage is below MIN_COV (default 70).
+#Exits non-zero if overall percentage is below MIN_COV (default 70).
 #
 # usage: scripts/haddock-coverage.sh [min_pct=70]
 set -euo pipefail

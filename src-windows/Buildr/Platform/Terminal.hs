@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Terminal
--- Description : Windows Console API VT initialization (audit M-05 / M-07).
+-- Description : Windows Console API VT initialization ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

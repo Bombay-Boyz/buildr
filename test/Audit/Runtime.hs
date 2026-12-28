@@ -476,7 +476,7 @@ runAtomicPersistenceTests = do
         rAfter <- withFileLockTimeout 1_000_000 lockTarget (pure (42 :: Int))
         let skOk = rAfter == Acquired 42
         -- 32 concurrent OS processes doing locked read-modify-write on a counter
-        -- while a separate holder is SIGKILLed while owning the flock (§6.3 / H-02)
+        -- while a separate holder is SIGKILLed while owning the flock
         let ctrPath = d </> "counter.txt"
             ctrLock = ctrPath <> ".lock"
             incScript = "import fcntl, os, sys\np, lp = sys.argv[1], sys.argv[2]\nwith open(lp, 'a+') as lf:\n  fcntl.flock(lf, fcntl.LOCK_EX)\n  n = int(open(p).read()) if os.path.exists(p) else 0\n  with open(p, 'w') as f: f.write(str(n+1))\n"
@@ -493,7 +493,7 @@ runAtomicPersistenceTests = do
         codes <- mapM waitForProcess procs
         finalTxt <- TIO.readFile ctrPath
         let mpOk = kReady == "LOCKED" && all (== ExitSuccess) codes && T.strip finalTxt == "32"
-        -- Fault injection (§6.3): read-only directory must preserve existing good file
+        -- Fault injection: read-only directory must preserve existing good file
         uid <- getRealUserID
         roOk <- if uid == 0
           then pure True

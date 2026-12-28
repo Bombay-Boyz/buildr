@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end terminal escape-sequence injection test (audit H-01 / §6.3).
+"""End-to-end terminal escape-sequence injection test.
 
 Compiles a temporary Haskell project whose {-# WARNING #-} pragma embeds:
   * OSC 52 clipboard write (ESC ] 52 ; c ; ... BEL)

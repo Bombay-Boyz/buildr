@@ -1,4 +1,4 @@
-# buildr project configuration (§18)
+# buildr project configuration
 # Precedence: CLI flags > buildr.toml > user config.toml > defaults
 
 # Default view renderer: "graph", "zen", "mosaic", "plain", or "linear"

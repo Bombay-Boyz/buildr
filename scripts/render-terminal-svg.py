@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Render real `buildr` terminal output (with ANSI SGR colors & Unicode)
-into a crisp dark-theme SVG screenshot (audit M-18 / §8).
+into a crisp dark-theme SVG screenshot.
 
 Zero external dependencies (Python stdlib only).
 

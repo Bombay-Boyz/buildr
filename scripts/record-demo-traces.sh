@@ -13,7 +13,7 @@ S=examples/demo/single; M=examples/demo/multi
 TYPES="$S/src/Demo/Types.hs"
 CORE_ID="$M/packages/core-types/src/Core/Id.hs"
 
-# Refuse to run if target files have uncommitted edits (audit F-32).
+# Refuse to run if target files have uncommitted edits.
 if ! git diff --quiet -- "$TYPES" "$CORE_ID" || ! git diff --cached --quiet -- "$TYPES" "$CORE_ID"; then
   echo "error: target files have uncommitted edits ($TYPES, $CORE_ID); commit or stash first." >&2
   exit 1

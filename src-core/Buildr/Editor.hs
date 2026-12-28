@@ -8,8 +8,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Published Editor & LSP Protocol interface complying with Phase 3 of the Roadmap (§23)
--- and the non-goal contract (§25: "Being an IDE or LSP. buildr provides events to them").
+-- Published Editor & LSP Protocol interface (buildr provides events to IDEs/LSPs rather than being one).
 --
 -- Provides:
 --   * Full Language Server Protocol (LSP 3.17) diagnostic models (0-based lines/columns).
@@ -36,7 +35,7 @@ module Buildr.Editor
     -- * LSP WorkDoneProgress Notifications
   , LspWorkDoneProgress (..)
 
-    -- * Stateful Editor Adapter (audit F-13)
+    -- * Stateful Editor Adapter
   , EditorState (..)
   , initialEditorState
   , stepEditorState
@@ -113,7 +112,7 @@ instance Aeson.FromJSON LspRange where
     LspRange <$> o .: "start" <*> o .: "end"
 
 -- | Converts a 1-based GHC character column into a 0-based LSP UTF-16 code unit
--- offset using the actual source line (surrogate pairs count as 2 units; audit F-13).
+-- offset using the actual source line (surrogate pairs count as 2 units).
 ghcColToUtf16 :: Text -> Int -> Int
 ghcColToUtf16 line col1 =
   let prefix = T.take (max 0 (col1 - 1)) line
@@ -144,7 +143,7 @@ spanToLspRangeWithLines srcLines sp =
         }
 
 -- | Encodes a local file path into a canonical percent-encoded @file://@ URI,
--- stripping control characters (audit F-13).
+-- stripping control characters.
 pathToFileUri :: FilePath -> Text
 pathToFileUri fp =
   let clean = filter (\c -> ord c >= 0x20 && ord c /= 0x7F) fp
@@ -350,7 +349,7 @@ instance Aeson.FromJSON EditorMessage where
 
 -- | Stateful LSP 3.17 adapter tracking per-URI accumulated diagnostics,
 -- dirty URIs from previous builds (to emit @[]@ when clean), and unique
--- progress tokens per build (audit F-13).
+-- progress tokens per build.
 data EditorState = EditorState
   { esBuildCounter :: !Int
   , esProgressToken :: !Text
@@ -384,7 +383,7 @@ stepEditorState st ev = case eventPayload ev of
     let n = esBuildCounter st + 1
         tok = "buildr-build-" <> T.pack (show n)
         title = "Haskell Build (" <> gVer <> ", Cabal " <> cVer <> ", buildr " <> bVer <> ")"
-        -- cancellable = False until editor-driven cancellation is wired (audit F-13)
+        -- cancellable = False until editor-driven cancellation is wired
         prog = LspProgressBegin title False (Just 0)
         st' =
           st

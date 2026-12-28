@@ -1,20 +1,20 @@
 {-# LANGUAGE CPP #-}
 -- |
--- Module      : Main
--- Description : Comprehensive property, IPC, theme, and plan test suite for buildr.
--- Copyright   : (c) bombay boyz, 2026
--- License     : MIT
--- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
--- Stability   : experimental
+-- Module: Main
+-- Description: Comprehensive property, IPC, theme, and plan test suite for buildr.
+-- Copyright: (c) bombay boyz, 2026
+-- License: MIT
+-- Maintainer: 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability: experimental
 --
 -- Exhaustive property-based verification of:
---   * §10.1 Pure model state machine invariants (QuickCheck)
---   * §9 Event Protocol v1 serialization round-tripping
---   * §11 Visual Grammar 20-cell progress bar bounds and resolution
---   * §10.3 History cache median computation, overrun detection, and persistence
---   * §17 Theme contrast ratios against WCAG 2.1 (minimum 4.5:1)
---   * §16 Summary block consistency with pure model
---   * §8.2 Unix domain socket IPC streaming and client/server transport
+--   * Pure model state machine invariants (QuickCheck)
+--   * Event Protocol v1 serialization round-tripping
+--   * Visual Grammar 20-cell progress bar bounds and resolution
+--   * History cache median computation, overrun detection, and persistence
+--   * Theme contrast ratios against WCAG 2.1 (minimum 4.5:1)
+--   * Summary block consistency with pure model
+--   * Unix domain socket IPC streaming and client/server transport
 --   * Cabal plan.json decoding and validation
 module Main (main) where
 
@@ -200,7 +200,7 @@ prop_overrunDetection = forAll (choose (10, 86400000 :: Int64)) $ \usual ->
       slow = (usual * 16) `div` 10
   in not (isOverrun normal usual) && isOverrun slow usual
 
--- | Property 7: Rasika theme strictly satisfies WCAG 2.1 (minimum 4.5:1 contrast) per §17.
+-- | Property 7: Rasika theme strictly satisfies WCAG 2.1 (minimum 4.5:1 contrast).
 prop_rasikaThemeContrast :: Property
 prop_rasikaThemeContrast = property $
   let checks = checkThemeContrast rasikaTheme
@@ -223,7 +223,7 @@ prop_historyCacheJsonRoundTrip rawList = not (null rawList) ==>
       cache = foldr (\d acc -> insertTiming key d 1024 acc) emptyHistoryCache ds
   in Aeson.decode (Aeson.encode cache) == Just cache
 
--- | Property 10: DiagnosticPayload JSON round-trip via parseGhcDiagnosticJson (§13).
+-- | Property 10: DiagnosticPayload JSON round-trip via parseGhcDiagnosticJson.
 prop_diagnosticJsonRoundTrip :: Property
 prop_diagnosticJsonRoundTrip = forAll genDiagnosticPayload $ \diag ->
   let jsonTxt = TE.decodeUtf8 (BSL.toStrict (Aeson.encode diag))
@@ -245,7 +245,7 @@ prop_kahnTopologicalSortValid =
         []         -> Nothing
   in property (idxOf "ModC" < idxOf "ModB" && idxOf "ModB" < idxOf "ModA")
 
--- | Property 12: HinsightGate JSON serialization round-trips losslessly (§15).
+-- | Property 12: HinsightGate JSON serialization round-trips losslessly.
 prop_hinsightGateJsonRoundTrip :: Property
 prop_hinsightGateJsonRoundTrip = forAll genGate $ \gate ->
   Aeson.decode (Aeson.encode gate) == Just gate
@@ -257,14 +257,14 @@ prop_hinsightGateJsonRoundTrip = forAll genGate $ \gate ->
       , GateFailed <$> elements ["hinsight crashed", "permission denied"]
       ]
 
--- | Property 13: HoleFit JSON serialization round-trips losslessly (§14, §15).
+-- | Property 13: HoleFit JSON serialization round-trips losslessly.
 prop_holeFitJsonRoundTrip :: Property
 prop_holeFitJsonRoundTrip = forAll genFit $ \fit ->
   Aeson.decode (Aeson.encode fit) == Just fit
   where
     genFit = HoleFit <$> choose (1, 9) <*> elements ["[]", "id", "head"] <*> elements ["[a]", "a -> a", "[a] -> a"]
 
--- | Property 14: Diagnostic formatting preserves GHC message text verbatim in all styles (§6, §13).
+-- | Property 14: Diagnostic formatting preserves GHC message text verbatim in all styles.
 prop_errorStyleHonestyPreserved :: Property
 prop_errorStyleHonestyPreserved = forAll genDiagnosticPayload $ \diag ->
   let classic = formatDiagnosticWithStyle ErrorClassic diag
@@ -382,11 +382,11 @@ runBoundaryTests = do
           Nothing -> False
         Nothing -> False
 
-      -- CI plain rendering check (§12.4)
+      -- CI plain rendering check
       ciOut = renderPlainViewCi builtModel
       ciGroupOk = T.isInfixOf "::group::Unit" ciOut && T.isInfixOf "::endgroup::" ciOut
 
-      -- Stream recogniser tests (§22 G4, G5)
+      -- Stream recogniser tests
       t1 = parseTimingLine "Renamer/typechecker [Buildr.Model]: alloc=14856000 time=15.420"
       t1Ok = case t1 of
         Just (phase, ms, alloc) -> phase == "Renamer/typechecker" && ms == 15 && alloc == 14856000
@@ -402,7 +402,7 @@ runBoundaryTests = do
         Just (PayloadUnitCompleted p 0) -> p == "text-2.1.3"
         _ -> False
 
-      -- Stream recogniser & formatter tests for GHC JSON diagnostics (§13, §22)
+      -- Stream recogniser & formatter tests for GHC JSON diagnostics
       ghcDiagJson = "{\"version\":\"1.0\",\"ghcVersion\":\"ghc-9.10.3\",\"span\":{\"file\":\"src/Core.hs\",\"start\":{\"line\":10,\"column\":5},\"end\":{\"line\":10,\"column\":12}},\"severity\":\"Error\",\"code\":39999,\"message\":[\"No instance for `Num String'\"],\"hints\":[\"Add instance\"],\"flag\":\"-Wcompat\"}"
       parsedDiag = parseGhcDiagnosticJson ghcDiagJson
       diagParsedOk = case parsedDiag of
@@ -421,7 +421,7 @@ runBoundaryTests = do
                   && T.isInfixOf "• Help: Add instance" formattedDiag
                   && T.isInfixOf "https://errors.haskell.org/messages/GHC-39999 (derived)" formattedDiag
 
-  -- Upfront module graph discovery tests (§8.2, §10, §14)
+  -- Upfront module graph discovery tests
   (srcNodes, srcEdges) <- discoverUnitGraph "src-render"
   let srcGraphOk = length srcNodes >= 10 && not (null srcEdges)
       srcKahn = kahnTopologicalSort srcNodes srcEdges
@@ -430,7 +430,7 @@ runBoundaryTests = do
       modImportsOk = parseImports "import qualified Data.Map as Map\nimport {-# SOURCE #-} Test.Sub\n"
                   == [("Data.Map", False), ("Test.Sub", True)]
 
-      -- Interface diff and rebuild reason tests (§14, §18)
+      -- Interface diff and rebuild reason tests
       hiDiffSample = T.unlines
         [ "Considering whether compilation is required for ModB:"
         , "Checking interface for module ModA main"
@@ -448,7 +448,7 @@ runBoundaryTests = do
                  && T.isInfixOf "Interface change detected in upstream dependency 'ModA'" formattedWhy
                  && T.isInfixOf "Out of date: foo" formattedWhy
 
-      -- Typed hole parsing & explanation formatting tests (§14, §15)
+      -- Typed hole parsing & explanation formatting tests
       sampleHoleMsg = T.unlines
         [ "Found hole: _ :: [Int]"
         , "Where: `_` is a rigid type variable"
@@ -470,13 +470,13 @@ runBoundaryTests = do
             && T.isInfixOf "Typed-hole suggestions (press 1-9 to accept):" formattedExpl
             && T.isInfixOf "[1] [] :: [Int]" formattedExpl
 
-      -- Version gate note formatting tests (§6, §15)
+      -- Version gate note formatting tests
       gateMatchNote = formatGateNote (GateMatched "9.10.3") == "hinsight ready (exact match: GHC 9.10.3)"
       gateMismatchNote = formatGateNote (GateMismatched "9.10.3" "9.12.1") == "explanations unavailable: hinsight supports GHC 9.10.3, this project uses 9.12.1"
       gateMissingNote = formatGateNote GateMissing == "explanations unavailable: hinsight not found on PATH"
       gateNotesOk = gateMatchNote && gateMismatchNote && gateMissingNote
 
-      -- Friendly vs classic error style formatting tests (§13, §18)
+      -- Friendly vs classic error style formatting tests
       friendlyFmt = case parsedDiag of
         Just d  -> formatDiagnosticWithStyle ErrorFriendly d
         Nothing -> ""
@@ -496,7 +496,7 @@ runBoundaryTests = do
       putStrLn "  Boundary outlier tests: FAIL"
       pure False
 
--- | Replay log golden tests against stored fixtures (§21).
+-- | Replay log golden tests against stored fixtures.
 -- Fails loudly if required fixtures are missing (no silent skip; audit H-04).
 runGoldenReplayTests :: IO Bool
 runGoldenReplayTests = do
@@ -684,7 +684,7 @@ prop_cancellationPreservesInvariants = forAll (listOf genEvent) $ \evs ->
 genDimensions :: Gen TerminalDimensions
 genDimensions = TerminalDimensions <$> choose (1, 100) <*> choose (1, 300)
 
--- | Property 21: Effective view mode dynamically collapses to Zen view when terminal height < 10 (§19).
+-- | Property 21: Effective view mode dynamically collapses to Zen view when terminal height < 10.
 prop_effectiveViewModeZenCollapse :: Property
 prop_effectiveViewModeZenCollapse = forAll genViewMode $ \mode ->
   forAll genDimensions $ \dims ->
@@ -693,13 +693,13 @@ prop_effectiveViewModeZenCollapse = forAll genViewMode $ \mode ->
          then eff == ViewZen
          else eff == mode
 
--- | Property 22: Dynamic bar width is monotonically bounded within [8, 28] (§19).
+-- | Property 22: Dynamic bar width is monotonically bounded within [8, 28].
 prop_calculateDynamicBarWidthBounds :: Property
 prop_calculateDynamicBarWidthBounds = forAll (choose (-50, 500)) $ \cols ->
   let w = calculateDynamicBarWidth cols
   in w >= 6 && w <= 16   -- Property 58 (VIS-2 slim bars)
 
--- | Property 23: Column truncation is total and respects cell width across adversarial Unicode (§19, §20, M-12).
+-- | Property 23: Column truncation is total and respects cell width across adversarial Unicode.
 prop_truncateToColsLength :: Property
 prop_truncateToColsLength = forAll (choose (-10, 120)) $ \cols ->
   forAll genUnicodeAdversarial $ \txt ->
@@ -724,7 +724,7 @@ prop_pureDetectCapsGhostty =
   let caps = pureDetectCaps [("TERM_PROGRAM", "ghostty")]
   in property (tcOsc8Hyperlinks caps && tcUndercurl caps && tcOsc9Progress caps && tcTrueColor caps && tcColorEnabled caps)
 
--- | Property 26: OSC 8 file hyperlink embeds file:// and escape delimiters when supported (§7).
+-- | Property 26: OSC 8 file hyperlink embeds file:// and escape delimiters when supported.
 prop_formatOsc8FileHyperlink :: Property
 prop_formatOsc8FileHyperlink = forAll (elements ["src/Main.hs", "app/Build.hs"]) $ \path ->
   forAll (elements ["Click here", "Location"]) $ \lbl ->
@@ -737,7 +737,7 @@ prop_formatOsc8FileHyperlink = forAll (elements ["src/Main.hs", "app/Build.hs"])
        && T.isInfixOf lbl resOn
        && resOff == lbl
 
--- | Property 27: SGR 4:3 undercurl and SGR 58 color formatting (§7).
+-- | Property 27: SGR 4:3 undercurl and SGR 58 color formatting.
 prop_formatUndercurl :: Property
 prop_formatUndercurl = forAll (elements ["error", "warning"]) $ \msg ->
   let capsUndercurl = defaultCaps { tcUndercurl = True, tcColorEnabled = True }
@@ -751,7 +751,7 @@ prop_formatUndercurl = forAll (elements ["error", "warning"]) $ \msg ->
      && T.isInfixOf "\ESC[4m" res2
      && res3 == msg
 
--- | Property 28: OSC 9;4 progress sequence conforms to protocol specification (§7).
+-- | Property 28: OSC 9;4 progress sequence conforms to protocol specification.
 prop_formatOsc9Progress :: Property
 prop_formatOsc9Progress = forAll (choose (-50, 150)) $ \pct ->
   forAll (elements [TaskbarClear, TaskbarNormal, TaskbarError, TaskbarIndeterminate, TaskbarPaused]) $ \st ->
@@ -763,7 +763,7 @@ prop_formatOsc9Progress = forAll (choose (-50, 150)) $ \pct ->
        && T.isPrefixOf "\ESC]9;4;" resOn
        && T.isSuffixOf "\ESC\\" resOn
 
--- | Property 29: Diagnostic formatting with capabilities preserves GHC error message and emits OSC 8 / undercurl (§6, §7, §13).
+-- | Property 29: Diagnostic formatting with capabilities preserves GHC error message and emits OSC 8 / undercurl.
 prop_formatDiagnosticWithCapsHonesty :: Property
 prop_formatDiagnosticWithCapsHonesty = forAll genDiagnosticPayload $ \diag ->
   forAll genErrorStyle $ \style ->
@@ -776,7 +776,7 @@ prop_formatDiagnosticWithCapsHonesty = forAll genDiagnosticPayload $ \diag ->
           Nothing -> True
     in allMsgsIn && fileLinked && docLinked
 
--- | Property 30: When invoked as a Cabal external command, non-subcommand invocations default to 'build' (§18).
+-- | Property 30: When invoked as a Cabal external command, non-subcommand invocations default to 'build'.
 prop_partitionCliArgsCabalPluginDefaultsToBuild :: Property
 prop_partitionCliArgsCabalPluginDefaultsToBuild =
   forAll (elements [[], ["lib:buildr"], ["app", "test:buildr-test"], ["all"]]) $ \targets ->
@@ -809,7 +809,7 @@ prop_partitionCliArgsRecognizesBuildrOptions =
              && cboTargets opts == ["my-target"]
            _ -> False
 
--- | Property 32: Unrecognized Cabal options are transparently preserved in passthrough args (§18).
+-- | Property 32: Unrecognized Cabal options are transparently preserved in passthrough args.
 prop_partitionCliArgsCabalPassthrough :: Property
 prop_partitionCliArgsCabalPassthrough =
   forAll (elements [["-j4"], ["--enable-tests", "-O2"], ["-v2", "--offline"]]) $ \passthrough ->
@@ -821,7 +821,7 @@ prop_partitionCliArgsCabalPassthrough =
            && cboViewMode opts == Just ViewZen
          _ -> False
 
--- | Property 33: Any arguments following double-dash '--' are forwarded to Cabal (§18).
+-- | Property 33: Any arguments following double-dash '--' are forwarded to Cabal.
 prop_partitionCliArgsDoubleDash :: Property
 prop_partitionCliArgsDoubleDash =
   forAll (elements [["--flags=static"], ["-j8", "--ghc-options=-Wall"]]) $ \cabalArgs ->
@@ -833,7 +833,7 @@ prop_partitionCliArgsDoubleDash =
            && cboKeepGoing opts == Just True
          _ -> False
 
--- | Property 34: Informational and query flags bypass TUI and delegate directly to Cabal (§18).
+-- | Property 34: Informational and query flags bypass TUI and delegate directly to Cabal.
 prop_partitionCliArgsQueryDetection :: Property
 prop_partitionCliArgsQueryDetection =
   forAll (elements
@@ -847,7 +847,7 @@ prop_partitionCliArgsQueryDetection =
         InvokeCabalQuery qtype args -> qtype == expectedQuery && flag `elem` args
         _                           -> False
 
--- | Property 35: Standalone and Cabal external command modes recognize all defined subcommands (§18).
+-- | Property 35: Standalone and Cabal external command modes recognize all defined subcommands.
 prop_partitionCliArgsSubcommands :: Property
 prop_partitionCliArgsSubcommands =
   let subcases =
@@ -912,7 +912,7 @@ runSignalAndCancellationTests = do
     else putStrLn "  Process group signal & cancellation tests: FAIL"
   pure allOk
 
--- | Comprehensive verification of terminal dimension IO, SIGWINCH handler installation, and VT escape sequences (§7, §19, §20).
+-- | Comprehensive verification of terminal dimension IO, SIGWINCH handler installation, and VT escape sequences.
 runTerminalAndResizeTests :: IO Bool
 runTerminalAndResizeTests = do
   putStrLn "Running dynamic terminal resizing & advanced VT sequence tests..."
@@ -931,7 +931,7 @@ runTerminalAndResizeTests = do
     pure ()
   let winchInstalledOk = True
 
-  -- 4. Pure color depth & glyph set detection tests (§11, §17, §19)
+  -- 4. Pure color depth & glyph set detection tests
   let appleDepth = pureDetectColorDepth [("TERM_PROGRAM", "Apple_Terminal"), ("COLORTERM", "truecolor")]
       appleDepthOk = appleDepth == DepthPalette256
       ghosttyDepth = pureDetectColorDepth [("TERM_PROGRAM", "Ghostty")]
@@ -981,10 +981,10 @@ runTerminalAndResizeTests = do
     else putStrLn "  Dynamic terminal resizing & advanced VT sequence tests: FAIL"
   pure allOk
 
--- | Comprehensive verification of native Cabal external command integration (§18).
+-- | Comprehensive verification of native Cabal external command integration.
 runCabalExternalCommandTests :: IO Bool
 runCabalExternalCommandTests = do
-  putStrLn "Running native Cabal external command integration tests (§18)..."
+  putStrLn "Running native Cabal external command integration tests..."
 
   -- 1. Pure partition assertions on empty and flag-less invocations
   let emptyPlugin = partitionCliArgs True []
@@ -1100,7 +1100,7 @@ prop_detectIpcTransportSound = property $
   detectIpcTransport "\\\\.\\pipe\\buildr-session-123" == TransportWindowsNamedPipe
   && detectIpcTransport "/tmp/buildr-session-123.sock" == TransportUnixSocket
 
--- | Property 42: Interactive key transitions conform to Visual Grammar and user controls (§12.6).
+-- | Property 42: Interactive key transitions conform to Visual Grammar and user controls.
 prop_handleTuiKeySound :: Property
 prop_handleTuiKeySound = property $
   let s0 = defaultTuiState (TerminalDimensions 80 24) ViewGraph
@@ -1123,7 +1123,7 @@ prop_handleTuiKeySound = property $
   && tsSelectedRow sUpBound == 0
   && tsDetached sq == True
 
--- | Property 43: GitHub Actions Plain CI view emits ::error:: and ::warning:: annotations (§19).
+-- | Property 43: GitHub Actions Plain CI view emits::error:: and::warning:: annotations.
 prop_renderPlainViewCiEmitsAnnotations :: Property
 prop_renderPlainViewCiEmitsAnnotations = property $
   let span1 = SourceSpan "src/Main.hs" 10 5 10 20
@@ -1136,7 +1136,7 @@ prop_renderPlainViewCiEmitsAnnotations = property $
   in T.isInfixOf "::error file=src/Main.hs,line=10,col=5::Syntax error: missing semicolon" outErr
   && T.isInfixOf "::warning file=src/Main.hs,line=10,col=5::Unused variable 'x'" outWarn
 
--- | Property 44: Summary block renders specific target rebuild suggestions when failures exist (§16).
+-- | Property 44: Summary block renders specific target rebuild suggestions when failures exist.
 prop_summaryBlockFailedUnitsRebuildSuggestion :: Property
 prop_summaryBlockFailedUnitsRebuildSuggestion = property $
   let modFailed = mkModuleInfo "App.Main" "lib:my-app" (ModFailed 1) Set.empty False Map.empty
@@ -1145,7 +1145,7 @@ prop_summaryBlockFailedUnitsRebuildSuggestion = property $
       summaryText = renderSummaryBlock modelFailed 1000000
   in T.isInfixOf "Next steps: Run 'buildr build my-app --keep-going'" summaryText   -- package name: a valid cabal target (a unit id is not)
 
--- | Property 45: Cabal lifecycle parsing captures store failure log paths (§16).
+-- | Property 45: Cabal lifecycle parsing captures store failure log paths.
 prop_parseCabalLifecycleLineStoreFailureLog :: Property
 prop_parseCabalLifecycleLineStoreFailureLog = property $
   let line1 = "Failed to build zlib-0.6.3.0 (which is required by ...). See /tmp/logs/zlib.log for details."
@@ -1155,7 +1155,7 @@ prop_parseCabalLifecycleLineStoreFailureLog = property $
   in p1 == Just (PayloadUnitFailed "zlib-0.6.3.0" 1 (Just "/tmp/logs/zlib.log"))
   && p2 == Just (PayloadUnitFailed "base-compat-0.13.1" 1 (Just "/home/user/.cabal/logs/base-compat.log"))
 
--- | Property 46: Store failure log attachment guarantees maximum 20 trailing lines (§16).
+-- | Property 46: Store failure log attachment guarantees maximum 20 trailing lines.
 prop_attachStoreLogBoundsToTwentyLines :: Property
 prop_attachStoreLogBoundsToTwentyLines = property $
   let raw50 = [ "log line " <> T.pack (show i) | i <- [1 .. 50 :: Int] ]
@@ -1167,7 +1167,7 @@ prop_attachStoreLogBoundsToTwentyLines = property $
          && lines' == [ "log line " <> T.pack (show i) | i <- [31 .. 50 :: Int] ]
        Nothing -> False
 
--- | Property 47: Summary block formats Cabal store failure log tail (§16).
+-- | Property 47: Summary block formats Cabal store failure log tail.
 prop_summaryBlockRendersStoreLogTail :: Property
 prop_summaryBlockRendersStoreLogTail = property $
   let tailLines = [ "error: zlib.h not found", "cabal failed to compile cbits" ]
@@ -1177,7 +1177,7 @@ prop_summaryBlockRendersStoreLogTail = property $
   && T.isInfixOf "error: zlib.h not found" summaryText
   && T.isInfixOf "cabal failed to compile cbits" summaryText
 
--- | Property 48: Estimate quality MAE/MAPE is non-negative and bounded (§5 B6, §10.3).
+-- | Property 48: Estimate quality MAE/MAPE is non-negative and bounded.
 prop_computeMedianAbsoluteErrorBounded :: Property
 prop_computeMedianAbsoluteErrorBounded = property $
   let key1 = HistoryKey "/proj" "lib:test" "Module.A" "9.10.3" "3.16.1.0" "-O1" Nothing
@@ -1201,7 +1201,7 @@ prop_computeMedianAbsoluteErrorBounded = property $
          && overruns == 1
        _ -> False
 
--- | Property 49: Concurrency slot limit parsing correctly identifies -j, --jobs, and -jsem (§14, §18).
+-- | Property 49: Concurrency slot limit parsing correctly identifies -j, --jobs, and -jsem.
 prop_parseJobSlotsSound :: Property
 prop_parseJobSlotsSound = property $
   parseJobSlots ["-j4"] == Just 4
@@ -1212,7 +1212,7 @@ prop_parseJobSlotsSound = property $
   && parseJobSlots ["-jsem", "buildr-sem", "-j6"] == Just 6
   && parseJobSlots ["--view", "zen", "-k"] == Nothing
 
--- | Property 50: Pure model busy slots dynamically track compiling modules (§14).
+-- | Property 50: Pure model busy slots dynamically track compiling modules.
 prop_busySlotsTracksCompilingModules :: Property
 prop_busySlotsTracksCompilingModules = property $
   let evStart1 = mkEvent 1 100 SrcGhc ValueObserved (PayloadModuleStarted "lib:app" "Mod.A" 1 10 "src/Mod/A.hs" "build/Mod/A.o" Nothing)
@@ -1228,7 +1228,7 @@ prop_busySlotsTracksCompilingModules = property $
   && bmBusySlots m3 == 1
   && bmBusySlots m4 == 0
 
--- | Property 51: Weighted critical path duration matches sum of durations on longest chain (§10.4, §16).
+-- | Property 51: Weighted critical path duration matches sum of durations on longest chain.
 prop_computeWeightedCriticalPathMonotonic :: Property
 prop_computeWeightedCriticalPathMonotonic = property $
   let leafMod = mkModuleInfo "Mod.Leaf" "lib:app" (ModDone 450 2000) (Set.singleton "Mod.Root") True Map.empty
@@ -1239,7 +1239,7 @@ prop_computeWeightedCriticalPathMonotonic = property $
   in critPath == ["Mod.Root", "Mod.Leaf"]
   && critDur == 700
 
--- | Property 52: Theme TOML serialization and parsing round-trips losslessly (§17, §18).
+-- | Property 52: Theme TOML serialization and parsing round-trips losslessly.
 prop_parseThemeTomlRoundTrip :: Property
 prop_parseThemeTomlRoundTrip = property $
   let tomlStr = renderThemeToml rasikaTheme
@@ -1250,7 +1250,7 @@ prop_parseThemeTomlRoundTrip = property $
          && themeBackground parsedTheme == themeBackground rasikaTheme
          && themePalette parsedTheme == themePalette rasikaTheme
 
--- | Property 53: Watch mode source file recognition accurately filters extensions and project files (§18).
+-- | Property 53: Watch mode source file recognition accurately filters extensions and project files.
 prop_isSourceFileSound :: Property
 prop_isSourceFileSound = property $
   isSourceFile "src/Buildr/Cli.hs"
@@ -1270,13 +1270,13 @@ prop_isSourceFileSound = property $
   && not (shouldIgnoreDirectory "src")
   && not (shouldIgnoreDirectory "app")
 
--- | Property 54: 256-Colour Downgrade Soundness (§17).
+-- | Property 54: 256-Colour Downgrade Soundness.
 prop_rgbTo256IndexSound :: Property
 prop_rgbTo256IndexSound = forAll (RgbColor <$> choose (0, 255) <*> choose (0, 255) <*> choose (0, 255)) $ \rgb ->
   let idx = rgbTo256Index rgb
   in idx >= 0 && idx <= 255
 
--- | Property 55: 16-Colour Fallback Non-Empty & Bounded (§17).
+-- | Property 55: 16-Colour Fallback Non-Empty & Bounded.
 prop_semanticRoleToAnsi16NonEmpty :: Property
 prop_semanticRoleToAnsi16NonEmpty = forAll (elements allSemanticRoles) $ \role ->
   let code = semanticRoleToAnsi16 role
@@ -1291,7 +1291,7 @@ prop_semanticRoleToAnsi16NonEmpty = forAll (elements allSemanticRoles) $ \role -
       , RoleChromeText, RoleChromeTextStrong, RoleChromeMuted, RoleChromeMutedStrong, RoleChromeAccent, RoleChromeBackground
       ]
 
--- | Property 56: Contrast Preservation in 256-Color Downgrade (§17).
+-- | Property 56: Contrast Preservation in 256-Color Downgrade.
 prop_colorDowngradeContrastPreserved :: Property
 prop_colorDowngradeContrastPreserved = property $
   let theme = rasikaTheme
@@ -1303,7 +1303,7 @@ prop_colorDowngradeContrastPreserved = property $
         in idx >= 16 && contrastRatio col bg >= 3.0
   in all checkContrast roles
 
--- | Property 57: ASCII Glyph Fallback Purity (§11).
+-- | Property 57: ASCII Glyph Fallback Purity.
 prop_asciiGlyphSetPurity :: Property
 prop_asciiGlyphSetPurity = forAll (elements allVisualStates) $ \vState ->
   let glyph = stateGlyphForSet GlyphAscii7 vState
@@ -1314,14 +1314,14 @@ prop_asciiGlyphSetPurity = forAll (elements allVisualStates) $ \vState ->
       , VisSkipped, VisFolded, VisFailed, VisBlocked, VisNotReached
       ]
 
--- | Comprehensive verification of non-Haskell Event Protocol v1 producer integration (§23 Phase 3).
+-- | Comprehensive verification of non-Haskell Event Protocol v1 producer integration.
 firstJustM :: Monad m => (a -> m (Maybe b)) -> [a] -> m (Maybe b)
 firstJustM _ [] = pure Nothing
 firstJustM f (x : xs) = f x >>= maybe (firstJustM f xs) (pure . Just)
 
 runNonHaskellProducerTests :: IO Bool
 runNonHaskellProducerTests = do
-  putStrLn "Running non-Haskell compiler producer integration test (buildr-clang, §23 Phase 3)..."
+  putStrLn "Running non-Haskell compiler producer integration test (buildr-clang)..."
   producerScript <- requireFixture "examples/clang-producer/buildr-clang"
   sourceFile <- requireFixture "examples/clang-producer/main.c"
   do
@@ -1357,10 +1357,10 @@ runNonHaskellProducerTests = do
         else putStrLn "  Non-Haskell compiler producer integration tests: FAIL"
       pure allOk
 
--- | Comprehensive verification of Windows portability and Editor/LSP protocol integration (§7, §23).
+-- | Comprehensive verification of Windows portability and Editor/LSP protocol integration.
 runWindowsAndEditorProtocolTests :: IO Bool
 runWindowsAndEditorProtocolTests = do
-  putStrLn "Running Windows portability & Editor/LSP protocol integration tests (§7, §23)..."
+  putStrLn "Running Windows portability & Editor/LSP protocol integration tests..."
   -- 1. Windows Named Pipe path translation
   let pipePath = resolveIpcPath "test-session"
       pipeOk = not (null pipePath)

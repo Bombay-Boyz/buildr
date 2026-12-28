@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seed-corpus smoke runner and AFL++ launcher for buildr-fuzz (audit M-13 / §6.3).
+# Seed-corpus smoke runner and AFL++ launcher for buildr-fuzz.
 # Usage:
 #   scripts/run-afl-fuzz.sh --smoke                  # run every seed through buildr-fuzz
 #   scripts/run-afl-fuzz.sh [--timeout SECS]         # run AFL++ (if installed), else smoke

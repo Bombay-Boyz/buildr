@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Ipc
--- Description : Windows Named Pipe IPC transport with overlapped I/O, owner-only ACL, and random nonce (audit M-05 / M-07 / M-09 / M-10).
+-- Description : Windows Named Pipe IPC transport with overlapped I/O, owner-only ACL, and random nonce ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -80,7 +80,7 @@ sessionEndpoint :: FilePath -> FilePath
 sessionEndpoint sessDir = "\\\\.\\pipe\\buildr-" <> takeFileName sessDir
 
 -- | Creates a fresh session directory under the Windows temp directory using
--- process ID, monotonic time, and a 128-bit random nonce (audit M-07 / M-09).
+-- process ID, monotonic time, and a 128-bit random nonce.
 -- Uses exclusive 'createDirectory' (retrying on collision) instead of
 -- 'createDirectoryIfMissing' so a pre-existing directory/symlink is never reused.
 createPrivateSessionDir :: IO (Either IpcError FilePath)
@@ -132,7 +132,7 @@ createManualEvent = do
 
 -- | Reads up to 4096 bytes from an overlapped Named Pipe handle with 0% idle
 -- CPU while waiting. Cancels pending kernel I/O safely before releasing stack
--- buffers if an async exception interrupts the read (audit F-03 / M-10).
+-- buffers if an async exception interrupts the read.
 recvPipe :: HANDLE -> IO BS.ByteString
 recvPipe handle_ =
   bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
@@ -185,7 +185,7 @@ recvPipe handle_ =
 -- | Listener for a Named Pipe using @FILE_FLAG_OVERLAPPED@ + @WaitForMultipleObjects@
 -- (0% idle CPU, instant wakeup via manual-reset stop event), a pre-created pool
 -- of listening instances (preventing @ERROR_PIPE_BUSY@ under bursts), and an
--- owner-only @SECURITY_ATTRIBUTES@ DACL (audit M-07 / M-09 / M-10).
+-- owner-only @SECURITY_ATTRIBUTES@ DACL.
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe PlatformConn), Int -> IO (Maybe PlatformConn), IO (), IO ())
 listenEndpoint name = do
   stoppingRef <- newIORef False

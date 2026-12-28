@@ -8,7 +8,7 @@
 --
 -- Pure module graph analysis and dependency ordering adhering to:
 --   * Named published algorithm: Kahn's algorithm (1962) for topological order (Standard 4.2).
---   * Upfront dependency frontier discovery (§8.2, §10, §14).
+--   * Upfront dependency frontier discovery.
 --   * Totality: 100% stack-safe and free of partial indexing or exceptions (Standard 1.1).
 module Buildr.Graph
   ( -- * Pure Parsing & Dependency Analysis
@@ -49,7 +49,7 @@ preprocessLhs content =
   T.unlines [T.drop 1 l | l <- T.lines content, ">" `T.isPrefixOf` l]
 
 -- | Strips line comments (@--@) and nested multiline block comments (@{- ... -}@),
--- preserving compiler pragmas (@{-# ... #-}@) so @{-# SOURCE #-}@ survives (audit F-09).
+-- preserving compiler pragmas (@{-#... #-}@) so @{-# SOURCE #-}@ survives.
 stripHaskellComments :: Text -> Text
 stripHaskellComments = T.pack . go 0 False . T.unpack
  where
@@ -129,7 +129,7 @@ parseImports content =
 
 -- | Implements Kahn's algorithm (1962) returning @Left cycleNodes@ when the
 -- non-@SOURCE@ dependency graph contains a cycle, or @Right ordered@ when
--- acyclic (audit §9.4). Uses 'Seq.Seq' for @O(1)@ queue pops and 'Set.Set'
+-- acyclic. Uses 'Seq.Seq' for @O(1)@ queue pops and 'Set.Set'
 -- membership for @O((V + E) log V)@ overall complexity.
 kahnTopologicalSortChecked :: [ModuleNode] -> [GraphEdge] -> Either [ModuleName] [ModuleName]
 kahnTopologicalSortChecked nodes edges =
@@ -195,7 +195,7 @@ kahnTopologicalSort nodes edges =
        in acyclic <> cyc
 
 -- | Structured result from scanning a source tree, reporting unreadable paths
--- and unresolved edges explicitly instead of swallowing errors (audit F-09).
+-- and unresolved edges explicitly instead of swallowing errors.
 data GraphScanResult = GraphScanResult
   { gsrNodes :: ![ModuleNode]
   , gsrEdges :: ![GraphEdge]
@@ -238,7 +238,7 @@ discoverSourceFiles :: FilePath -> IO [FilePath]
 discoverSourceFiles = fmap fst . discoverSourceFilesReport
 
 -- | Scans a source directory upfront and returns nodes, local edges, unreadable
--- paths, and the count of unresolved (non-local/external) imports (audit F-09).
+-- paths, and the count of unresolved (non-local/external) imports.
 discoverUnitGraphReport :: FilePath -> IO GraphScanResult
 discoverUnitGraphReport sourceDir = do
   (files, badDirs) <- discoverSourceFilesReport sourceDir

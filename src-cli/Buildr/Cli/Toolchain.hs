@@ -9,7 +9,7 @@
 -- Locates buildr-ghc next to the running executable and asks ghc/cabal for
 -- their real versions; history keys never contain invented values.
 --
--- Split out of "Buildr.Cli" by responsibility (audit R-10).
+-- Split out of "Buildr.Cli" by responsibility.
 module Buildr.Cli.Toolchain
   ( resolveCompanionBinary
   , HistoryCtx (..)
@@ -17,7 +17,7 @@ module Buildr.Cli.Toolchain
   , toolVersion
   , optLevelFromArgs
 
-    -- * Capability Detection (audit §10.4)
+    -- * Capability Detection
   , CompilerSupport (..)
   , GhcCapabilities (..)
   , parseGhcInfo
@@ -127,7 +127,7 @@ optLevelFromArgs = foldl' pick "cabal-default"
     | a `elem` ["-O2", "--enable-optimization=2", "--enable-optimisation=2"] = "-O2"
     | otherwise = acc
 
--- | Probed compatibility tier for the host GHC compiler (audit §10.4).
+-- | Probed compatibility tier for the host GHC compiler.
 -- Unrecognised or older compilers fall back to transparent passthrough rather
 -- than guessing flag shapes.
 data CompilerSupport

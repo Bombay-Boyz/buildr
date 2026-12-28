@@ -9,7 +9,7 @@ dist-newstyle/
 *.swp
 *~
 cabal.project.local*
-# Project documentation - local drafts / internal AI docs (never committed)
+# Local drafts and private notes (never committed)
 buildr-vision-v1.0.docx
 pending.md
 AI-README.md

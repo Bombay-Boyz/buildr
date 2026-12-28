@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fault-injection E2E tests for buildr (audit M-13 / §6).
+"""Fault-injection E2E tests for buildr.
 
 Tests graceful handling (no crash, no hang, no silent success) under:
   1. Tight open-FD limit (ulimit -n 32 / EMFILE pressure) on replay & doctor.

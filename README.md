@@ -49,7 +49,7 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 * **Default `Dashboard` + 5 alternate views:** `dashboard`, `graph`, `zen` (`compact`), `mosaic`, `plain` (CI `::group::` / `::error::`), and `linear` (screen-reader, zero redraws).
 * **Honest by construction:** Every displayed number traces to GHC, Cabal, the clock, or history (`prop_everyDisplayedNumberTracesToEvents`); ETAs withheld unless every remaining module has history; unknown/older compilers fall back cleanly to passthrough via `ghc --info` capability probing.
 * **Distinction without colour:** 4 colour depths (TrueColor, 256, 16, monochrome), 3 glyph tiers (Rich Unicode, Basic UTF-8, strict 7-bit ASCII), WCAG 2.1 AA + Viénot 1999 CVD contrast checks, `NO_COLOR` / `FORCE_COLOR` / `CLICOLOR_FORCE`.
-* **Security & robustness:** `SafeText` escape-sequence allow-list (`H-01`), OS advisory locking (`filelock`), durable `fsync` atomic writes, strict UTF-8 on source edits, hardened `0700` POSIX session dirs, and 6-layer DAG architecture enforcement.
+* **Security & robustness:** `SafeText` escape-sequence allow-list, OS advisory locking (`filelock`), durable `fsync` atomic writes, strict UTF-8 on source edits, hardened `0700` POSIX session dirs, and 6-layer DAG architecture enforcement.
 * **Transparent `buildr-ghc` wrapper:** Byte-identical `.o` artifacts and 0 rebuilds (`B4`); unmodified passthrough when `BUILDR_SOCKET` is unset.
 * **Event-driven watch mode:** `buildr watch` uses `System.FSNotify` with automatic polling fallback and content-aware FNV-1a snapshots.
 * **Exporters & CI:** `--sarif` (SARIF 2.1.0), `--chrome-trace` (Perfetto), automatic `$GITHUB_STEP_SUMMARY`, `--json -` pure JSONL stream, and shell completions.

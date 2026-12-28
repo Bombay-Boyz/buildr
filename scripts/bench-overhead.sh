@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Real end-to-end overhead: `cabal build` vs `buildr build` on the same project
-# (audit R-02). Three scenarios, N runs each, alternating order, raw samples
+#Three scenarios, N runs each, alternating order, raw samples
 # printed so every published figure can be reproduced:
 #
 #   clean        rm -rf dist-newstyle before each build (external Cabal store deps prebuilt)

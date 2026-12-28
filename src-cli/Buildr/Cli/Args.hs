@@ -1,13 +1,13 @@
 -- |
 -- Module      : Buildr.Cli.Args
--- Description : Pure CLI argument model and optparse-applicative parser (audit M-06).
+-- Description : Pure CLI argument model and optparse-applicative parser ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
 -- Option/command types, @optparse-applicative@ parsers with Cabal passthrough
--- partitioning (§18), job-slot parsing, and generated help/version text.
+-- partitioning, job-slot parsing, and generated help/version text.
 module Buildr.Cli.Args
   ( buildrVersionString
   , CabalQueryType (..)
@@ -80,7 +80,7 @@ import Text.Read (readMaybe)
 buildrVersionString :: String
 buildrVersionString = "0.1.0.0"
 
--- | Known Cabal query and informational flags passed directly through to Cabal (§18).
+-- | Known Cabal query and informational flags passed directly through to Cabal.
 data CabalQueryType
   = -- | --dry-run
     QueryDryRun
@@ -155,7 +155,7 @@ data ReplayOpts = ReplayOpts
   { roFile :: !FilePath
   , roView :: !ViewMode
   , roLanes :: !Bool
-  -- ^ render slot-by-time timeline (@--view lanes@, audit §7-4)
+  -- ^ render slot-by-time timeline (@--view lanes@)
   , roTheme :: !(Maybe String)
   , roSpeed :: !Double
   -- ^ trace seconds per wall second (default 1)
@@ -178,7 +178,7 @@ data TimelineOpts = TimelineOpts
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving stock (Eq, Show)
 newtype ThemeOpts = ThemeOpts [String] deriving stock (Eq, Show)
 
--- | Top-level CLI command representation defined in §18.
+-- | Top-level CLI command representation.
 data Command
   = CmdBuild !CliBuildOpts
   | CmdWatch !WatchOpts
@@ -210,7 +210,7 @@ isCabalQueryArg = \case
   "--only-download" -> Just QueryOnlyDownload
   _ -> Nothing
 
--- | Parses requested concurrency slot limits from Cabal options or command-line arguments (§14, §18).
+-- | Parses requested concurrency slot limits from Cabal options or command-line arguments.
 parseJobSlots :: [String] -> Maybe Int
 parseJobSlots = \case
   [] -> Nothing
@@ -460,7 +460,7 @@ partitionCliArgs isPlugin args = case args of
              in InvokeFailure (T.pack msg)
           CompletionInvoked _ -> InvokeHelp (Just "build")
 
--- | Rejects identical @--record@ and @--json@ sink paths (audit F-02).
+-- | Rejects identical @--record@ and @--json@ sink paths.
 validateTraceTargets :: Maybe FilePath -> Maybe FilePath -> Either ConfigError ()
 validateTraceTargets (Just a) (Just b)
   | normalise a == normalise b = Left (ConfigDuplicateTraceSink a b)

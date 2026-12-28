@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Update the benchmark table in README.md from a tasty-bench CSV artifact
-(audit M-18 / §8), recording commit SHA and runner label.
+, recording commit SHA and runner label.
 
 Usage:
   python3 scripts/update-readme-benchmarks.py bench-results.csv \

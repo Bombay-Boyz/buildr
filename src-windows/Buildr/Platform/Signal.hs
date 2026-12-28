@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Signal
--- Description : Windows Job Object and process-termination signal hooks (audit M-05 / M-07).
+-- Description : Windows Job Object and process-termination signal hooks ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -70,7 +70,7 @@ terminateProcessTree ph = ignoreIO (terminateProcess ph)
 
 -- | Attaches a Win32 Job Object with @JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE@.
 -- Logs a diagnostic warning to stderr if the OS rejects job creation or
--- assignment instead of failing silently (audit M-07).
+-- assignment instead of failing silently.
 withKillOnCloseJob :: ProcessHandle -> IO a -> IO a
 withKillOnCloseJob ph action = do
   mPid <- fromRight Nothing <$> trySync (getPid ph)

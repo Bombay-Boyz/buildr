@@ -298,7 +298,7 @@ mkTopo rawNodes rawEdges =
         then Left [n | n <- nodes, n `notElem` order]
         else Right (Topo order predsMap dropped)
 
--- | Deterministic Kahn critical-path computation over intra-unit non-@SOURCE@ edges (§11).
+-- | Deterministic Kahn critical-path computation over intra-unit non-@SOURCE@ edges.
 computeDashboardCriticalPath :: DashboardOptions -> BuildModel -> CriticalPathResult
 computeDashboardCriticalPath opts model =
   let allMods =

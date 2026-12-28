@@ -45,7 +45,7 @@ import System.FilePath ((</>))
 import System.Process (CreateProcess (..), proc, readCreateProcessWithExitCode)
 import TestPaths (requireFixture)
 
--- | Step 2A regression tests: F-07, F-08, F-09, F-10, F-11, and §9.4.
+-- | Regression tests for rolling-origin forecast, hi-diffs, source dirs, imports, and cycle detection.
 runStep2ATests :: IO Bool
 runStep2ATests = do
   -- F-07: rolling-origin forecast error (predict strictly from prior runs)
@@ -101,7 +101,7 @@ runStep2ATests = do
         imps == [("BootMod", True), ("Data.List", False), ("Data.Text", False)]
           && parseImports (preprocessLhs lhsSrc) == [("Real", False)]
 
-  -- §9.4: kahnTopologicalSortChecked reports cycles explicitly
+  -- kahnTopologicalSortChecked reports cycles explicitly
   let nA = ModuleNode "A" "A.hs" False
       nB = ModuleNode "B" "B.hs" False
       eAB = GraphEdge (Just "A") "B" False
@@ -213,7 +213,7 @@ runStep2BTests = do
       )
   pure ok
 
--- | Step 2C regression tests: F-20, §9.2 (6 named invariants), SOURCE import
+-- | Regression tests for model invariants and SOURCE import exclusion.
 -- exclusion, transitive Blocked vs NotReached, strict diagnostic attribution,
 -- BuildDone count reconciliation, non-zero UnitCompleted, and timing provenance.
 runStep2CTests :: IO Bool
@@ -261,7 +261,7 @@ runStep2CTests = do
           && checkModelInvariants mFail
           && not (null (bmAnomalies mFail))
 
-  -- §9.2: Dangling ModBlocked without failed upstream triggers inv2-blocked-has-failed-upstream
+  -- Dangling ModBlocked without failed upstream triggers inv2-blocked-has-failed-upstream
   let badBlocked =
         initialModel
           { bmUnits =
@@ -422,7 +422,7 @@ runStep3ATests = do
       )
   pure ok
 
--- | Step 3B regression tests: F-15 exhaustive contrast check & §9.1 strict
+-- | Regression tests for exhaustive contrast check and strict TOML parsing.
 -- theme TOML escaping/round-trip.
 runStep3BTests :: IO Bool
 runStep3BTests = do
@@ -434,7 +434,7 @@ runStep3BTests = do
           && all (\(_, _, p) -> p) resRasika
           && all (\(_, _, p) -> p) resPlain
 
-  -- §9.1: unknown key in recognized section rejected; escaped TOML strings round-trip
+  -- Unknown key in recognized section rejected; escaped TOML strings round-trip
   let badToml = "[chrome]\nnot-a-role = \"#ffffff\"\n"
       specialTheme =
         rasikaTheme

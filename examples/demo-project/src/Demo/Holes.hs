@@ -1,4 +1,4 @@
--- | Intentional demonstration module illustrating typed-holes (§14, §15)
+-- | Intentional demonstration module illustrating typed-holes
 -- and structured warning diagnostics under buildr's Tadka renderer.
 module Demo.Holes
   ( demoHoleCandidate

@@ -1,6 +1,6 @@
 -- |
 -- Module      : Main
--- Description : Stdin fuzz harness for Event Protocol v1, IPC framing, and GHC output classification (audit M-13 / §6.3).
+-- Description : Stdin fuzz harness for Event Protocol v1, IPC framing, and GHC output classification ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

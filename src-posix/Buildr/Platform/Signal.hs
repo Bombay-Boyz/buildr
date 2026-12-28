@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Signal
--- Description : POSIX process-group signal forwarding and SIGWINCH handling (audit M-05).
+-- Description : POSIX process-group signal forwarding and SIGWINCH handling ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

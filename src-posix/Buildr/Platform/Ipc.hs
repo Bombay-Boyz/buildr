@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Ipc
--- Description : POSIX Unix-domain-socket IPC transport and private session dirs (audit M-05).
+-- Description : POSIX Unix-domain-socket IPC transport and private session dirs ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -74,7 +74,7 @@ sessionEndpoint :: FilePath -> FilePath
 sessionEndpoint sessDir = sessDir </> "ipc.sock"
 
 -- | Creates a unique mode-0700 session directory guarded against symlinks and
--- Unix @sun_path@ overflow (audit M-09).
+-- Unix @sun_path@ overflow.
 createPrivateSessionDir :: IO (Either IpcError FilePath)
 createPrivateSessionDir = do
   res <- trySync $ do

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check minimum HPC expression coverage for the pure libraries
 (buildr-protocol, buildr-core, buildr-render) from cabal's generated
-hpc_index.html report (audit §10).
+hpc_index.html report.
 
 Usage: scripts/hpc-coverage.py [min_percent]
 Default threshold: 85% combined expression coverage (pure core).

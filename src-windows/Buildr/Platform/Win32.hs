@@ -3,7 +3,7 @@
 
 -- |
 -- Module      : Buildr.Platform.Win32
--- Description : Consolidated Windows FFI bindings using CApiFFI (audit M-07).
+-- Description : Consolidated Windows FFI bindings using CApiFFI ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -26,7 +26,7 @@ module Buildr.Platform.Win32
   , c_OpenProcess
   , closeHandleSafe
 
-    -- * Named Pipes & Overlapped I/O (M-10)
+    -- * Named Pipes & Overlapped I/O
   , c_ConnectNamedPipe
   , c_PeekNamedPipe
   , c_ReadFile
@@ -41,7 +41,7 @@ module Buildr.Platform.Win32
   , c_GetOverlappedResult
   , c_GetOverlappedResultNow
 
-    -- * Process Identity & Owner-Only Security Attributes (M-09)
+    -- * Process Identity & Owner-Only Security Attributes
   , c_GetCurrentProcessId
   , withOwnerOnlySecurityAttributes
   ) where
@@ -135,7 +135,7 @@ closeHandleSafe h = when (h /= nullPtr) (ignoreSync (closeHandle h))
 
 -- | Builds a @SECURITY_ATTRIBUTES@ struct with a protected owner-only DACL
 -- (@D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)@) for Named Pipe creation so other
--- local users cannot connect to or squat the session pipe (audit M-07 / M-09).
+-- local users cannot connect to or squat the session pipe.
 -- Passes 'Nothing' if descriptor conversion fails so callers can decide policy.
 withOwnerOnlySecurityAttributes :: (Maybe (Ptr SECURITY_ATTRIBUTES) -> IO a) -> IO a
 withOwnerOnlySecurityAttributes action =

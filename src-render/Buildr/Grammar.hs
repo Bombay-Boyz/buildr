@@ -63,7 +63,7 @@ instance ToJSON GlyphSet
 instance FromJSON GlyphSet
 
 -- | Pure detection of glyph capability from locale and environment.
--- Respects POSIX precedence: @LC_ALL@ (if non-empty) > @LC_CTYPE@ > @LANG@ (audit F-17).
+-- Respects POSIX precedence: @LC_ALL@ (if non-empty) > @LC_CTYPE@ > @LANG@.
 pureDetectGlyphSet :: [(String, String)] -> GlyphSet
 pureDetectGlyphSet env
   | not isUtf8Locale = GlyphAscii7
@@ -76,7 +76,7 @@ pureDetectGlyphSet env
   localeStr = firstNonEmpty [getEnv "LC_ALL", getEnv "LC_CTYPE", getEnv "LANG"]
   isUtf8Locale = "UTF-8" `isInfixOf` localeStr || "utf8" `isInfixOf` localeStr
 
--- | Closed sum of user-selectable viewing modes (§18).
+-- | Closed sum of user-selectable viewing modes.
 data ViewMode
   = ViewGraph
   | ViewDashboard
@@ -138,8 +138,8 @@ instance FromJSON VisualState
 defaultBarWidth :: Int
 defaultBarWidth = 20
 
--- | Assigns a unique Unicode glyph to each visual state (§11) using default Rich Unicode.
--- Distinct glyphs ensure distinction without colour (audit F-17).
+-- | Assigns a unique Unicode glyph to each visual state using default Rich Unicode.
+-- Distinct glyphs ensure distinction without colour.
 stateGlyph :: VisualState -> Char
 stateGlyph = \case
   VisDone -> '●'

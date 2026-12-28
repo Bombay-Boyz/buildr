@@ -81,7 +81,7 @@ auditTestTree qcOverride =
             , timed "M-01 async-exception propagation" runAsyncExceptionTests
             , timed "M-02 topo & degraded-edge checks" runCriticalPathEdgeTests
             , timed "M-09 private session dir hardening" runPrivateDirTests
-            , timed "§7-8 FORCE_COLOR/CLICOLOR_FORCE & CVD" runColorEnvAndCvdTests
+            , timed "FORCE_COLOR/CLICOLOR_FORCE & CVD" runColorEnvAndCvdTests
             , timed "M-07 64-client IPC & platform runtime" runWindowsRuntimeTests
             ]
         , testGroup

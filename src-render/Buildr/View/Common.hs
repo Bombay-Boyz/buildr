@@ -257,7 +257,7 @@ renderOverallBarThemed theme model =
               remPart = T.replicate remCells " "
            in "[" <> donePart <> blockedPart <> remPart <> "]"
 
--- | Word-sized trend sparkline (@▁▂▃▄▅▆▇█@ in UTF-8, @._-=+*#%@ in ASCII; audit §7-3).
+-- | Word-sized trend sparkline (@▁▂▃▄▅▆▇█@ in UTF-8, @._-=+*#%@ in ASCII).
 -- Returns empty text for empty input; flat values render cleanly without division by zero.
 renderSparkline :: GlyphSet -> [Int64] -> Text
 renderSparkline _ [] = ""
@@ -281,7 +281,7 @@ renderSparkline gs samples@(x0 : _) =
 
 -- | Time-weighted overall progress bar when EVERY module has a positive
 -- historical duration; otherwise falls back honestly to module count,
--- always labelling the basis (@by time@ vs @by count@; audit §7-1).
+-- always labelling the basis (@by time@ vs @by count@).
 renderWeightedOverallBar ::
   TerminalCaps ->
   Theme ->

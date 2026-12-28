@@ -6,16 +6,16 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Implements the exact-version gate and explanation protocol defined in §15 of
+-- Implements the exact-version gate and explanation protocol for
 -- the vision document. All analyses run in a separate process, never pinned by
 -- buildr, and only proceed on an exact string match with hinsight's supported GHC.
 module Buildr.Hinsight
-  ( -- * Version Gate (§15)
+  ( -- * Version Gate
     HinsightGate (..)
   , checkHinsightGate
   , formatGateNote
 
-    -- * Typed Holes & Fits (§14, §15)
+    -- * Typed Holes & Fits
   , HoleFit (..)
   , DiagnosticExplanation (..)
   , parseHoleFits
@@ -24,7 +24,7 @@ module Buildr.Hinsight
   , applyHoleFitToFile
   , applyHoleFitToFileChecked
 
-    -- * On-Demand Explanation (§15)
+    -- * On-Demand Explanation
   , requestExplanation
   ) where
 
@@ -48,7 +48,7 @@ import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
 
--- | Outcome of evaluating the exact GHC version gate (§15).
+-- | Outcome of evaluating the exact GHC version gate.
 data HinsightGate
   = -- | Exact string match between project GHC and hinsight's supported version.
     GateMatched !Text
@@ -63,7 +63,7 @@ data HinsightGate
 instance ToJSON HinsightGate
 instance FromJSON HinsightGate
 
--- | Renders the honest gate note required by §6 and §15.
+-- | Renders the exact-version compatibility gate note.
 formatGateNote :: HinsightGate -> Text
 formatGateNote = \case
   GateMatched ver ->
@@ -75,7 +75,7 @@ formatGateNote = \case
   GateFailed err ->
     "explanations unavailable: " <> err
 
--- | A typed-hole suggestion candidate (§14, §15).
+-- | A typed-hole suggestion candidate.
 data HoleFit = HoleFit
   { hfIndex :: !Int
   -- ^ 1..9 keyboard selector key.
@@ -89,7 +89,7 @@ data HoleFit = HoleFit
 instance ToJSON HoleFit
 instance FromJSON HoleFit
 
--- | Detailed diagnostic explanation produced on demand (§15).
+-- | Detailed diagnostic explanation produced on demand.
 data DiagnosticExplanation = DiagnosticExplanation
   { deSpan :: !SourceSpan
   , deCode :: !(Maybe Int)
@@ -108,7 +108,7 @@ safeHeadLine s = case lines s of
   (l : _) -> T.strip (T.pack l)
   [] -> ""
 
--- | Queries hinsight --supported-ghc and compares against the project's exact GHC version (§15).
+-- | Queries hinsight --supported-ghc and compares against the project's exact GHC version.
 checkHinsightGate :: Text -> IO HinsightGate
 checkHinsightGate projectGhc = do
   mExe <- findExecutable "hinsight"
@@ -169,7 +169,7 @@ parseHoleFitsFromText fullText =
           [] -> Nothing
 
   -- Only strip numeric list prefixes like "1. foo" or "2) bar", never
-  -- unnumbered numeric expressions like "42 :: Int" (audit F-12).
+  -- unnumbered numeric expressions like "42:: Int".
   stripLeadingNumber l =
     let s = T.stripStart l
         (digits, rest) = T.span isDigit s
@@ -193,7 +193,7 @@ formatExplanation expl =
   formatFit (HoleFit idx expr ty) =
     "      [" <> T.pack (show idx) <> "] " <> expr <> " :: " <> ty
 
--- | Requests an on-demand error explanation respecting the §15 exact-version gate.
+-- | Requests an on-demand error explanation respecting the exact-version gate.
 requestExplanation :: HinsightGate -> DiagnosticPayload -> IO (Either Text DiagnosticExplanation)
 requestExplanation gate diag = case gate of
   GateMatched _ -> do
@@ -234,13 +234,13 @@ requestExplanation gate diag = case gate of
           then pure (Left note)
           else pure (Right (DiagnosticExplanation (diagSpan diag) (diagCode diag) note fits Nothing))
 
--- | Replaces a typed-hole span in a source file with an accepted fit candidate
--- (§12.6, §15, audit F-12). Delegates to 'applyHoleFitToFileChecked' without a
+-- | Replaces a typed-hole span in a source file with an accepted fit candidate.
+-- Delegates to 'applyHoleFitToFileChecked' without a
 -- caller-supplied snapshot hash.
 applyHoleFitToFile :: FilePath -> SourceSpan -> HoleFit -> IO (Either Text ())
 applyHoleFitToFile = applyHoleFitToFileChecked Nothing
 
--- | Stale-safe, atomic typed-hole substitution (audit F-12):
+-- | Stale-safe, atomic typed-hole substitution:
 --   * verifies optional source FNV-1a snapshot hash;
 --   * handles single-line and multi-line spans;
 --   * confirms the exact span currently holds a typed hole (@_@ or @_ident@);

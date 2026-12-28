@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Ghc.Output
--- Description : Single typed boundary for GHC stdout/stderr/JSON output classification (audit §10.4).
+-- Description : Single typed boundary for GHC stdout/stderr/JSON output classification ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

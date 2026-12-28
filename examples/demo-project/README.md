@@ -8,26 +8,26 @@ This demo illustrates buildr's core compilation-visualization features using a r
 
 ## What This Demo Showcases
 
-1. **Multi-Module Dependency Topology (§14)**:
+1. **Multi-Module Dependency Topology**:
    - Layered architecture with 6 library modules and 1 executable:
      `Demo.Types` & `Demo.Config` ➔ `Demo.Parser` & `Demo.Analytics` ➔ `Demo.Engine` & `Demo.Holes` ➔ `Main`.
-2. **Project-Level Configuration (§18)**:
+2. **Project-Level Configuration**:
    - Configured via [`buildr.toml`](buildr.toml) demonstrating theme (`rasika`), view (`graph`), error style (`tadka`), and `keep-going = true`.
-3. **All 5 Pure View Renderers (§12, Visual Grammar v1)**:
-   - **Graph Frontier View (§12.1)**: Active and pending compilation waves, slim progress bars (6–16 cells by terminal width), and monotonic timing.
-   - **Zen View (§12.2)**: Single-line ultra-compact mode for narrow terminals (< 10 rows) and watch loops.
-   - **Mosaic View (§12.3)**: Dense multi-column grid displaying all project modules simultaneously.
-   - **Plain CI View (§12.4, §19)**: Emits standard GitHub Actions `::group::`, `::error::`, and `::warning::` annotations.
-   - **Linear Accessible View (§12.5)**: Deterministic plain-text sentences with 0 redraws for screen-reader accessibility.
-4. **Error Handling & Diagnostics (§13, §16)**:
+3. **All 5 Pure View Renderers (Visual Grammar v1)**:
+   - **Graph Frontier View**: Active and pending compilation waves, slim progress bars (6–16 cells by terminal width), and monotonic timing.
+   - **Zen View**: Single-line ultra-compact mode for narrow terminals (< 10 rows) and watch loops.
+   - **Mosaic View**: Dense multi-column grid displaying all project modules simultaneously.
+   - **Plain CI View**: Emits standard GitHub Actions `::group::`, `::error::`, and `::warning::` annotations.
+   - **Linear Accessible View**: Deterministic plain-text sentences with 0 redraws for screen-reader accessibility.
+4. **Error Handling & Diagnostics**:
    - **Tadka Diagnostics**: Rich source spans, clickable OSC 8 file links, and contextual hints.
-   - **Typed Holes (§14, §15)**: Prepared demonstration in [`Demo.Holes`](src/Demo/Holes.hs) for GHC hole-fit suggestions.
+   - **Typed Holes**: Prepared demonstration in [`Demo.Holes`](src/Demo/Holes.hs) for GHC hole-fit suggestions.
    - **Failure Summaries**: errors grouped by file with the modules (and packages) they block, the first error to fix, log tails for failed Cabal store dependencies, and actionable rebuild commands (`Next steps: Run 'buildr build <failed-units> --keep-going'`).
-5. **Interactive Controls & Analytics (§10.4, §12.6, §18)**:
+5. **Interactive Controls & Analytics**:
    - Real-time job slot tracking (`Slots: busy/total`).
    - Longest weighted critical path calculation.
    - Offline and online event replay via `buildr replay`.
-6. **Universal Terminal Colour & Font Fallback Architecture (§11, §17, §19)**:
+6. **Universal Terminal Colour & Font Fallback Architecture**:
    - **4-Tier Colour Depth**: Automatic fallback between 24-bit TrueColor, ANSI 256-color palette (for Apple Terminal & tmux), 16-color ANSI, and Monochrome (`NO_COLOR`).
    - **3-Tier Font Glyphs**: Automatic adaptation across Rich Unicode 15, Basic UTF-8, and 7-bit ASCII for legacy/minimal environments.
 
@@ -37,7 +37,7 @@ This demo illustrates buildr's core compilation-visualization features using a r
 
 ```
 examples/demo-project/
-├── buildr.toml             # Project-level configuration resolution (§18)
+├── buildr.toml             # Project-level configuration resolution
 ├── cabal.project           # Cabal project configuration
 ├── demo-project.cabal      # Multi-module package definition
 ├── run-demo.sh             # Interactive terminal showcase script

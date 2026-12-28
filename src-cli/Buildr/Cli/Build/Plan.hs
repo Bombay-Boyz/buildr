@@ -55,7 +55,7 @@ import System.FilePath (takeExtension, takeFileName, (</>))
 -- | True when plan.json exists and is newer than every project/package file
 -- that can change the plan (.cabal files, cabal.project, cabal.project.local,
 -- cabal.project.freeze) across the workspace and every package directory listed
--- in plan.json, guarding against symlink cycles (audit F-10).
+-- in plan.json, guarding against symlink cycles.
 planIsFresh :: FilePath -> IO Bool
 planIsFresh planPath = do
   exists <- doesFileExist planPath
@@ -151,7 +151,7 @@ planModTime p = do
   e <- doesFileExist p
   if e then either (const Nothing) Just <$> tryIO (getModificationTime p) else pure Nothing
 
--- | Upfront discovery of module dependency graphs for local Cabal units (§8.2, §10, §14).
+-- | Upfront discovery of module dependency graphs for local Cabal units.
 discoverLocalUnitGraphs :: [PlanUnit] -> IO [Event]
 discoverLocalUnitGraphs units = do
   let localUnits = filter (\u -> puStyle u == StyleLocal) units

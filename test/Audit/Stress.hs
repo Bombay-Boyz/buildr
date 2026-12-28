@@ -1,6 +1,6 @@
 -- |
 -- Module      : Audit.Stress
--- Description : Fast fuzz, outlier, back-pressure, and concurrency stress tests (audit M-13 / §6.3).
+-- Description : Fast fuzz, outlier, back-pressure, and concurrency stress tests.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -281,7 +281,7 @@ testSlowConsumerBounded = do
                 && isrForcedCancels rep == 0
             )
 
--- | True slow consumer (§6.3): sleeps 1 s on the 100th event across 200 events.
+-- | True slow consumer: sleeps 1 s on the 100th event across 200 events.
 -- Server must drain all 200 events with zero loss, zero malformed, and zero forced cancels.
 testSlowConsumerStall1s :: IO Bool
 testSlowConsumerStall1s = do

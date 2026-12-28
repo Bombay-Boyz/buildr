@@ -45,7 +45,7 @@ parseFiniteNonNegMs txt = do
     then Nothing
     else Just d
 
--- | Purely parses a GHC @-ddump-timings@ line into @(phaseName, ms, allocBytes)@ (§22 G4).
+-- | Purely parses a GHC @-ddump-timings@ line into @(phaseName, ms, allocBytes)@.
 -- GHC reports @time=@ in milliseconds; sub-0.5 ms phases round to @0 ms@ honestly
 -- (never clamped to 1 ms), and non-finite or negative values are rejected.
 parseTimingLine :: Text -> Maybe (Text, Int64, Int64)
@@ -157,7 +157,7 @@ bracketDelta = T.foldl' (\n c -> n + open c - close c) 0
   open c = if c `elem` ("([{" :: String) then 1 else 0
   close c = if c `elem` (")]}" :: String) then 1 else 0
 
--- | Purely parses Cabal stdout lifecycle lines to detect unit progress (§22 G5).
+-- | Purely parses Cabal stdout lifecycle lines to detect unit progress.
 parseCabalLifecycleLine :: Text -> Maybe EventPayload
 parseCabalLifecycleLine rawLine =
   let line = T.strip rawLine
@@ -295,7 +295,7 @@ rawGhcToPayload raw =
         , diagFlag = rgdFlag raw
         }
 
--- | Purely parses a raw GHC JSON diagnostic line emitted under @-fdiagnostics-as-json@ (§13, §22).
+-- | Purely parses a raw GHC JSON diagnostic line emitted under @-fdiagnostics-as-json@.
 -- Accepts GHC 9.10 (v1.0), GHC 9.14+ (v1.1 @reason.flags@), and buildr's internal 'DiagnosticPayload' JSON.
 parseGhcDiagnosticJson :: Text -> Maybe DiagnosticPayload
 parseGhcDiagnosticJson txt =

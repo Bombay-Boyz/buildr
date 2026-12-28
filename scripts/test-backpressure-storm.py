@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Back-pressure, paused-PTY, and multi-process soak check (audit M-13 / §6).
+"""Back-pressure, paused-PTY, and multi-process soak check.
 
 Tests:
   1. Paused-PTY back-pressure: runs `buildr replay` inside a real PTY, pauses

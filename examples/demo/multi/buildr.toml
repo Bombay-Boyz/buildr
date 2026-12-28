@@ -1,4 +1,4 @@
-# buildr configuration for multi-package monorepo workspace (§18)
+# buildr configuration for multi-package monorepo workspace
 view = "graph"
 errors = "friendly"
 keep-going = true

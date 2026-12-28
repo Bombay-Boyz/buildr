@@ -1,4 +1,4 @@
-# Same build, three displays (report §9, pending B4)
+# Same build, three displays
 
 **Measured 2026-11-30** with `scripts/compare/compare.py` (Linux aarch64, GHC 9.10.1, 30×120 pseudo-terminal, screen reconstructed with the `pyte` terminal emulator).
 
@@ -22,6 +22,6 @@
 * **Rich** is the real library, configured the way its documentation shows for task progress (`Progress` with spinner, description, bar, n/N, elapsed and ETA columns; messages printed with `progress.console.print` above the live display). Rich *could* show more if someone wrote more code for it; this measures the display a build tool would typically get.
 * **Cargo** is an **emulation of its output format** (permanent `Compiling` lines, a `Building [==>] n/N: names` bar, errors above, a final `could not compile` and `generated N warnings` line), because no Rust toolchain is available in the test environment. It is not cargo itself and says nothing about cargo's speed.
 * buildr writes the most bytes (2.5× Rich): it repainted a multi-line frame up to 20 times a second when measured (cap since lowered to 15 fps). Rich leaves the shortest scrollback because it shows less; Cargo's format leaves one line per compiled module.
-* The usability side of the report (§9: time for independent users to find the blocker and the first actionable error) needs people and is **not** measured here.
+* Usability testing (time for independent users to find the blocker and the first actionable error) needs people and is **not** measured here.
 
 Re-run: from a project directory, `scripts/compare/compare.py "$(cabal list-bin buildr)"` (needs `pip install pyte rich`).

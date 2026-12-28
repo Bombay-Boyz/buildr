@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-process IPC storm harness for buildr (audit M-13 / §6.3).
+"""Multi-process IPC storm harness for buildr.
 
 Places a fake `cabal` shim on PATH that spawns `--procs` independent OS worker
 processes streaming real Event Protocol v1 JSONL events over `$BUILDR_SOCKET`

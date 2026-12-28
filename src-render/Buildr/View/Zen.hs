@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.View.Zen
--- Description : Single-line Zen view renderer (§12.2).
+-- Description : Single-line Zen view renderer.
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
@@ -33,15 +33,15 @@ import Data.Map.Strict qualified as Map (elems, findWithDefault)
 import Data.Text (Text)
 import Data.Text qualified as T (pack)
 
--- | Renders the single-line Zen view with default theme (§12.2).
+-- | Renders the single-line Zen view with default theme.
 renderZenView :: BuildModel -> Text
 renderZenView = renderZenViewThemed rasikaTheme
 
--- | Renders the single-line Zen view with explicit theme (§12.2).
+-- | Renders the single-line Zen view with explicit theme.
 renderZenViewThemed :: Theme -> BuildModel -> Text
 renderZenViewThemed = renderZenViewWithCaps defaultCaps
 
--- | Renders the single-line Zen view with explicit theme and capabilities (§12.2).
+-- | Renders the single-line Zen view with explicit theme and capabilities.
 renderZenViewWithCaps :: TerminalCaps -> Theme -> BuildModel -> Text
 renderZenViewWithCaps caps theme model =
   let counts = countModulesByStatus model

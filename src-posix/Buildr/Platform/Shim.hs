@@ -1,6 +1,6 @@
 -- |
 -- Module      : Buildr.Platform.Shim
--- Description : POSIX atomic symlink wrapper shim placement (audit M-05).
+-- Description : POSIX atomic symlink wrapper shim placement ().
 -- Copyright   : (c) bombay boyz, 2026
 -- License     : MIT
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com

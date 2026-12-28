@@ -6,9 +6,8 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Pure state model folded over the Event stream. Implements the 6 core invariants
--- from §10.1 of the vision document and Dashboard Rev 1.2 Orders 1–2 semantics
--- (audit F-20, §9.2). All functions are pure, total, and stack-safe.
+-- Pure state model folded over the Event stream. Enforces the core invariants
+-- across unit and module transitions. All functions are pure, total, and stack-safe.
 module Buildr.Model
   ( -- * Module & Unit States
     ModuleStatus (..)
@@ -172,13 +171,13 @@ data BuildFinality
 
 -- | Build lifecycle. A single sum type replaces the former independent
 -- @Bool@ + @Maybe BuildOutcome@ pair, so "completed without outcome" and
--- "running with outcome" are unrepresentable (audit R-08).
+-- "running with outcome" are unrepresentable.
 data BuildLifecycle
   = BuildRunning
   | BuildFinished !BuildOutcome
   deriving stock (Eq, Show)
 
--- | Structured violation returned by 'checkModelInvariantsDetailed' (audit §9.2).
+-- | Structured violation returned by 'checkModelInvariantsDetailed'.
 data InvariantViolation = InvariantViolation
   { ivName :: !Text
   , ivDetail :: !Text
@@ -205,7 +204,7 @@ data BuildModel = BuildModel
   -- ^ each unit's direct dependencies, from the plan
   , bmUnresolved :: !(Map UnitId Int)
   -- ^ Unit references that matched more than one unit and were therefore
-  -- not applied, with occurrence counts (audit R-09: no silent first-match).
+  -- not applied, with occurrence counts (no silent first-match).
   , bmStartedMeta :: !(Maybe BuildStartedMeta)
   , bmGraphCoverage :: !(Map UnitId GraphCoverage)
   , bmAnomalies :: ![Text]
@@ -258,7 +257,7 @@ initialModel =
 recordAnomaly :: Text -> BuildModel -> BuildModel
 recordAnomaly msg m = m{bmAnomalies = msg : bmAnomalies m}
 
--- | Resolves a unit reference and applies @f@ to it (audit R-09).
+-- | Resolves a unit reference and applies @f@ to it.
 updateUnitByPkgOrId :: UnitId -> (UnitInfo -> UnitInfo) -> BuildModel -> BuildModel
 updateUnitByPkgOrId target f model =
   case resolveUnitRef target (bmUnits model) of
@@ -740,7 +739,7 @@ settleCompiling failNs uid recs u =
  where
   isSuffixOfStr a b = reverse a == take (length a) (reverse b)
 
--- | Recalculates the active busy slots count from compiling modules (§14, audit F-20).
+-- | Recalculates the active busy slots count from compiling modules.
 recountBusySlots :: BuildModel -> BuildModel
 recountBusySlots model =
   let compilingCount =
@@ -786,7 +785,7 @@ deriveBlockedAndNotReached uid =
 foldEvents :: BuildModel -> [Event] -> BuildModel
 foldEvents = foldl' applyEvent
 
--- | Attaches captured Cabal store dependency failure log lines to the model (§16).
+-- | Attaches captured Cabal store dependency failure log lines to the model.
 attachStoreLog :: UnitId -> FilePath -> [Text] -> BuildModel -> BuildModel
 attachStoreLog uid path rawLines m =
   let capped = reverse (take 20 (reverse rawLines))
@@ -824,7 +823,7 @@ isModuleNotReached m = case miStatus m of
   _ -> False
 
 -- | Verifies all 6 named vision invariants and returns structured
--- counterexamples (audit §9.2):
+-- counterexamples:
 --
 --   1. @inv1-done-has-reported-finish@: No 'ModDone' without reported finish.
 --   2. @inv2-blocked-has-failed-upstream@: Every 'ModBlocked' has a reachable

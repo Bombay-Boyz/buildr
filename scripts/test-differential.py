@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Differential testing harness using plain `cabal build` as oracle (audit §10.5).
+"""Differential testing harness using plain `cabal build` as oracle.
 
 Generates Haskell projects in temporary directories, runs both plain
 `cabal build` and `buildr build --view plain --record trace.jsonl`, and asserts:

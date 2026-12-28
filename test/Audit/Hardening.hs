@@ -387,7 +387,7 @@ runPrivateDirTests = do
       pure ok
 #endif
 
--- | §7-8: Verify CLICOLOR_FORCE / FORCE_COLOR precedence (NO_COLOR still wins)
+-- | Verify CLICOLOR_FORCE / FORCE_COLOR precedence (NO_COLOR still wins)
 -- and check WCAG luminance contrast of rasikaTheme text roles under simulated
 -- deuteranopia, protanopia, and tritanopia (Viénot 1999 sRGB-linear matrices).
 runColorEnvAndCvdTests :: IO Bool
@@ -419,7 +419,7 @@ runColorEnvAndCvdTests = do
       okCvd = cvdPass deut && cvdPass prot && cvdPass trit
       ok = okEnv && okCvd
   unless ok $
-    putStrLn ("  §7-8 color/CVD failed: env=" <> show okEnv
+    putStrLn ("  color/CVD failed: env=" <> show okEnv
               <> " deut=" <> show (cvdPass deut)
               <> " prot=" <> show (cvdPass prot)
               <> " trit=" <> show (cvdPass trit))

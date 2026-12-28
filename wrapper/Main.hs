@@ -6,7 +6,7 @@
 -- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
 -- Stability   : experimental
 --
--- Transparent compiler wrapper adhering to §8.1 & §8.2:
+-- Transparent compiler wrapper:
 --   * Passes through informational queries untouched.
 --   * Appends JSON diagnostics and timing dumps to real compilation passes.
 --   * Reads GHC's stdout: each @[k of n] Compiling M@ line becomes a
@@ -117,9 +117,9 @@ main = do
       socketEnv <- lookupEnv "BUILDR_SOCKET"
       whyMode <- lookupEnv "BUILDR_WHY"
       case (passthrough, socketEnv) of
-        -- Capability-probe fallback: run real GHC unmodified (audit §10.4).
+        -- Capability-probe fallback: run real GHC unmodified.
         (Just "1", _) -> runGhc args
-        -- No IPC socket configured: invoke real GHC completely unmodified (audit F-27).
+        -- No IPC socket configured: invoke real GHC completely unmodified.
         (_, Nothing) -> runGhc args
         (_, Just sockPath) -> do
           eClient <- openIpcClient sockPath
