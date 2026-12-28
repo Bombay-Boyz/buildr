@@ -1,0 +1,62 @@
+initializing unit database: alloc=2389912 time=0.185
+Chasing dependencies: alloc=298280 time=0.442
+Parser [A]: alloc=82768 time=0.053
+ConsistencyCheck [A]: alloc=4648 time=0.004
+Renamer/typechecker [A]: alloc=11782744 time=4.336
+Desugar [A]: alloc=28872 time=0.041
+Simplifier [A]: alloc=87680 time=6.473
+Specialise [A]: alloc=17224 time=0.015
+Float out(FOS {Lam = Just 0, Consts = True, JoinsToTop = False, OverSatApps = False}) [A]: alloc=16728 time=0.014
+Simplifier [A]: alloc=56664 time=0.032
+Simplifier [A]: alloc=52904 time=0.015
+Simplifier [A]: alloc=52904 time=0.014
+Float inwards [A]: alloc=5152 time=0.004
+Called arity analysis [A]: alloc=5200 time=0.002
+Simplifier [A]: alloc=67352 time=0.029
+Demand analysis (including Boxity) [A]: alloc=20440 time=0.016
+Constructed Product Result analysis [A]: alloc=7640 time=0.003
+Worker Wrapper binds [A]: alloc=7824 time=0.004
+Simplifier [A]: alloc=54808 time=0.013
+Exitification transformation [A]: alloc=5144 time=0.001
+Float out(FOS {Lam = Just 0, Consts = True, JoinsToTop = True, OverSatApps = True}) [A]: alloc=16392 time=0.007
+Common sub-expression [A]: alloc=5272 time=0.002
+Float inwards [A]: alloc=5152 time=0.001
+Simplifier [A]: alloc=72480 time=0.033
+Demand analysis [A]: alloc=20584 time=0.008
+CoreTidy [A]: alloc=40736 time=0.029
+LatePlugins [A]: alloc=888 time=0.000
+CorePrep [A]: alloc=14872 time=0.011
+CoreToStg [A]: alloc=31784 time=0.026
+CodeGen [A]: alloc=396384 time=0.265
+WriteIface [/fixture/build/A.hi]: alloc=1110480 time=0.150
+systool:as: alloc=95880 time=0.633
+Parser [B]: alloc=83824 time=0.074
+ConsistencyCheck [B]: alloc=6952 time=0.007
+Renamer/typechecker [B]: alloc=1896096 time=1.705
+Desugar [B]: alloc=45728 time=0.046
+Simplifier [B]: alloc=256432 time=0.138
+Specialise [B]: alloc=17104 time=0.011
+Float out(FOS {Lam = Just 0, Consts = True, JoinsToTop = False, OverSatApps = False}) [B]: alloc=16728 time=0.008
+Simplifier [B]: alloc=56584 time=0.014
+Simplifier [B]: alloc=52824 time=0.010
+Simplifier [B]: alloc=52824 time=0.009
+Float inwards [B]: alloc=5152 time=0.001
+Called arity analysis [B]: alloc=5200 time=0.001
+Simplifier [B]: alloc=67272 time=0.017
+Demand analysis (including Boxity) [B]: alloc=20320 time=0.012
+Constructed Product Result analysis [B]: alloc=7640 time=0.002
+Worker Wrapper binds [B]: alloc=7824 time=0.003
+Simplifier [B]: alloc=54728 time=0.010
+Exitification transformation [B]: alloc=5144 time=0.001
+Float out(FOS {Lam = Just 0, Consts = True, JoinsToTop = True, OverSatApps = True}) [B]: alloc=16392 time=0.004
+Common sub-expression [B]: alloc=5272 time=0.001
+Float inwards [B]: alloc=5152 time=0.001
+Simplifier [B]: alloc=72432 time=0.019
+Demand analysis [B]: alloc=20464 time=0.005
+CoreTidy [B]: alloc=40200 time=0.020
+LatePlugins [B]: alloc=888 time=0.000
+CorePrep [B]: alloc=14792 time=0.010
+CoreToStg [B]: alloc=31584 time=0.022
+CodeGen [B]: alloc=373368 time=0.215
+WriteIface [/fixture/build/B.hi]: alloc=1110480 time=0.064
+systool:as: alloc=84016 time=0.575

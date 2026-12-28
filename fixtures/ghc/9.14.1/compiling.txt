@@ -1,0 +1,2 @@
+[1 of 2] Compiling A                ( /fixture/A.hs, /fixture/build/A.o )
+[2 of 2] Compiling B                ( /fixture/B.hs, /fixture/build/B.o )

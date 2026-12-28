@@ -7,6 +7,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build all release artifacts without publishing a GitHub release"
+        type: boolean
+        default: true
 
 jobs:
   build-binaries:
@@ -97,6 +103,7 @@ jobs:
 
   publish:
     name: publish GitHub release
+    if: github.event_name == 'push' || inputs.dry_run == false
     needs: build-binaries
     runs-on: ubuntu-latest
     steps:

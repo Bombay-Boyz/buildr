@@ -220,6 +220,16 @@ instance FromJSON RawGhcSpan where
   parseJSON = withObject "RawGhcSpan" $ \o ->
     RawGhcSpan <$> o .:? "file" <*> o .:? "start" <*> o .:? "end"
 
+-- | Intermediate representation for diagnostic reason flags emitted by GHC 9.14+ (JSON v1.1).
+newtype RawGhcReason = RawGhcReason
+  { rgrFlags :: Maybe [Text]
+  }
+  deriving stock (Eq, Show, Generic)
+
+instance FromJSON RawGhcReason where
+  parseJSON = withObject "RawGhcReason" $ \o ->
+    RawGhcReason <$> o .:? "flags"
+
 -- | Raw GHC compiler diagnostic payload emitted under @-fdiagnostics-as-json@.
 data RawGhcDiagnostic = RawGhcDiagnostic
   { rgdSeverity :: !DiagnosticSeverity
@@ -243,6 +253,10 @@ instance FromJSON RawGhcDiagnostic where
       _ -> fail "Expected string or array of strings for RawGhcDiagnostic message"
     mHints <- o .:? "hints"
     mFlag <- o .:? "flag"
+    mReason <- o .:? "reason"
+    let reasonFlag = case mReason >>= rgrFlags of
+          Just (f : _) -> Just f
+          _ -> Nothing
     pure
       RawGhcDiagnostic
         { rgdSeverity = sev
@@ -250,7 +264,9 @@ instance FromJSON RawGhcDiagnostic where
         , rgdSpan = mSpan
         , rgdMessage = msgs
         , rgdHints = mHints
-        , rgdFlag = mFlag
+        , rgdFlag = case mFlag of
+            Just _ -> mFlag
+            Nothing -> reasonFlag
         }
 
 -- | Purely translates a raw GHC JSON diagnostic into the canonical domain 'DiagnosticPayload'.
@@ -280,7 +296,7 @@ rawGhcToPayload raw =
         }
 
 -- | Purely parses a raw GHC JSON diagnostic line emitted under @-fdiagnostics-as-json@ (§13, §22).
--- Accepts both official GHC 9.10 JSON format and buildr's internal 'DiagnosticPayload' JSON.
+-- Accepts GHC 9.10 (v1.0), GHC 9.14+ (v1.1 @reason.flags@), and buildr's internal 'DiagnosticPayload' JSON.
 parseGhcDiagnosticJson :: Text -> Maybe DiagnosticPayload
 parseGhcDiagnosticJson txt =
   let bs = TE.encodeUtf8 (T.strip txt)

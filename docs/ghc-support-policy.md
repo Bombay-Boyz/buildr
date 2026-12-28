@@ -29,6 +29,6 @@ All GHC stdout/stderr lines flow through `Buildr.Ghc.Output.classifyGhcLine`. Ma
 
 ## 3. Contract Fixtures & Differential Testing
 
-- **Contract fixtures (`fixtures/ghc/<version>/`):** Real recorded outputs (`ghc-info.txt`, `compiling.txt`, `timings.txt`, `diagnostics.jsonl`, `hi-diff.txt`, `plan.json`) decoded on every CI leg by `test/Audit/GhcContract.hs`. Currently populated for **GHC 9.10.3 / cabal 3.16.1.0**.
+- **Contract fixtures (`fixtures/ghc/<version>/`):** Real recorded outputs (`ghc-info.txt`, `compiling.txt`, `timings.txt`, `diagnostics.jsonl`, `hi-diff.txt`, `plan.json`) decoded on every CI leg by `test/Audit/GhcContract.hs`. Populated for **GHC 9.10.3 / cabal 3.16.1.0** (`-fdiagnostics-as-json` v1.0) and **GHC 9.14.1 / cabal 3.18.2.0** (`-fdiagnostics-as-json` v1.1 with `reason.flags`, `-ddump-hi-diffs` on stderr, `JoinsToTop` timing lines).
 - **Differential testing (`scripts/test-differential.py`):** Uses plain `cabal build` as an oracle across 7 cases (clean DAG `-j2`, warning, error cascade, `.hs-boot` cycle, seeded random 10-module DAG `-j4`, TemplateHaskell + CPP, and multi-package `lib`/`exe`/`test`/`bench`), verifying matching exit status, JSON schema validity, contiguous trace sequences, `BuildDone` outcome, `.hi` byte/ABI parity (`B4`), executable stdout match, and `buildr replay --final`.
 - **HPC pure-core coverage (`scripts/hpc-coverage.py`):** Blocking CI gate enforcing >= 85% combined expression coverage across `buildr-protocol`, `buildr-core`, and `buildr-render`.
