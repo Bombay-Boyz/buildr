@@ -22,6 +22,7 @@ module Buildr.Cli.Toolchain
   , GhcCapabilities (..)
   , parseGhcInfo
   , probeGhcCapabilities
+  , probeGhcCapabilitiesFor
   ) where
 
 import Buildr.Cli.Args (parseJobSlots)
@@ -198,8 +199,12 @@ parseGhcInfo infoText =
 
 -- | Probes the host @ghc@ via @ghc --info@. Total; never throws.
 probeGhcCapabilities :: IO GhcCapabilities
-probeGhcCapabilities = do
-  r <- tryIO (readProcessWithExitCode "ghc" ["--info"] "")
+probeGhcCapabilities = probeGhcCapabilitiesFor "ghc"
+
+-- | Probes a specific GHC binary path via @\<ghc\> --info@. Total; never throws.
+probeGhcCapabilitiesFor :: FilePath -> IO GhcCapabilities
+probeGhcCapabilitiesFor ghcBin = do
+  r <- tryIO (readProcessWithExitCode ghcBin ["--info"] "")
   pure $ case r of
     Right (ExitSuccess, out, _) -> parseGhcInfo (T.pack out)
     Right _ -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc --info exited non-zero")

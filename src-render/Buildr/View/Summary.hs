@@ -42,6 +42,7 @@ import Buildr.Model
   , isModuleDone
   , transitiveDependents
   )
+import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, sanitizeLine, unSafeText)
 import Buildr.Theme (SemanticRole (..), Theme, rasikaTheme)
 import Buildr.View.Common (formatBytes, formatDurationMs, paintBoldWithCaps)
 import Data.Int (Int64)
@@ -131,13 +132,15 @@ renderNoOpLine caps prevFailed m wallNs =
 -- and kept in the recorded trace.
 diagnosticDigest :: BuildModel -> [Text]
 diagnosticDigest model =
-  let diags = reverse (bmDiagnostics model) -- arrival order
+  let san = unSafeText . sanitize StripAll
+      sanLine = unSafeText . sanitizeLine StripAll
+      diags = reverse (bmDiagnostics model) -- arrival order
       errs = [d | d <- diags, diagSeverity d == SeverityError]
       warns = [d | d <- diags, diagSeverity d == SeverityWarning]
-      file d = if null (spanFile (diagSpan d)) then "(no source location)" else T.pack (spanFile (diagSpan d))
+      file d = if null (spanFile (diagSpan d)) then "(no source location)" else sanLine (T.pack (spanFile (diagSpan d)))
       code d = maybe "no code" (\c -> "GHC-" <> T.justifyRight 5 '0' (T.pack (show c))) (diagCode d)
       firstLine d = case diagMessage d of
-        (l : _) -> T.strip (T.takeWhile (/= '\n') (T.strip l))
+        (l : _) -> sanLine (T.strip (T.takeWhile (/= '\n') (T.strip l)))
         [] -> ""
       tally xs = Map.toList (Map.fromListWith (+) [(x, 1 :: Int) | x <- xs])
       codes ds = T.intercalate ", " [c <> (if n > 1 then " ×" <> T.pack (show n) else "") | (c, n) <- tally (map code ds)]
@@ -185,10 +188,10 @@ diagnosticDigest model =
               <> codes ds
               <> ")"
               <> (if null parts then "" else " → blocks " <> T.intercalate " and " parts)
-      sp d = spanLocation (diagSpan d)
+      sp d = sanLine (spanLocation (diagSpan d))
       warnByCode = ["  " <> c <> flagOf c <> "  ×" <> T.pack (show n) | (c, n) <- tally (map code warns)]
       flagOf c = case [f | d <- warns, code d == c, Just f <- [diagFlag d]] of
-        (f : _) -> " (" <> f <> ")"
+        (f : _) -> " (" <> sanLine f <> ")"
         [] -> ""
       errorBlock = case errs of
         [] -> []
@@ -200,7 +203,7 @@ diagnosticDigest model =
               <> (if length byFile == 1 then " file" else " files")
           ]
             <> map fileLine byFile
-            <> ["  Fix first: " <> sp e1 <> " [" <> code e1 <> "] " <> T.take 100 (firstLine e1)]
+            <> ["  Fix first: " <> sp e1 <> " [" <> code e1 <> "] " <> T.take 100 (san (firstLine e1))]
       warnBlock = case warns of
         [] -> []
         _ -> ("Warnings: " <> T.pack (show (length warns))) : take 8 warnByCode
@@ -341,8 +344,15 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
                 <> formatDurationMs critDur
                 <> "]"
 
-        -- cabal targets are package names; a unit id is not a valid target
-        failedUnits = [uiPackage u | u <- Map.elems (bmUnits model), any isModFailed (Map.elems (uiModules u))]
+        -- cabal targets are package names; a unit id (or synthetic "unknown-unit") is not a valid target
+        failedUnits =
+          [ uiPackage u
+          | u <- Map.elems (bmUnits model)
+          , let p = unPackageName (uiPackage u)
+          , not (T.null p)
+          , p /= "unknown-unit"
+          , any isModFailed (Map.elems (uiModules u))
+          ]
         nubOrdText = Set.toList . Set.fromList
         isModFailed m = case miStatus m of
           ModFailed _ -> True
@@ -364,12 +374,13 @@ renderSummaryBlockWithCaps caps theme model wallTimeNs =
               else "Build completed cleanly."
 
         storeLogSections =
-          let formatStoreLog (pkg, (path, logLines)) =
-                let hdr = "--- Cabal Store Failure Log: " <> unUnitId pkg <> " (" <> T.pack path <> ") [last " <> T.pack (show (length logLines)) <> " lines] ---"
+          let san = unSafeText . sanitizeLine StripAll
+              formatStoreLog (pkg, (path, logLines)) =
+                let hdr = "--- Cabal Store Failure Log: " <> san (unUnitId pkg) <> " (" <> san (T.pack path) <> ") [last " <> T.pack (show (length logLines)) <> " lines] ---"
                     body =
                       if null logLines
                         then "  See log file above for compilation failure details."
-                        else T.unlines logLines
+                        else T.unlines (map san logLines)
                  in hdr <> "\n" <> body
            in case Map.toList (bmStoreLogs model) of
                 [] -> []

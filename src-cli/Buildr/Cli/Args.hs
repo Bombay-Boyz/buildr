@@ -25,6 +25,7 @@ module Buildr.Cli.Args
   , buildrParserInfo
   , isCabalQueryArg
   , parseJobSlots
+  , extractCompilerOverride
   , validateTraceTargets
   , partitionCliArgs
   , formatCliHelp
@@ -348,6 +349,27 @@ splitBuildAndCabal raw =
   buildrValueFlags = ["--view", "--errors", "--json", "--record", "--sarif", "--chrome-trace", "--theme", "--cabal-arg"]
   buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--sarif=", "--chrome-trace=", "--theme=", "--cabal-arg="]
   buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary"]
+  -- Cabal flags that consume the immediately following argument token so their
+  -- value (e.g. `-w /path/to/ghc`) is never misclassified as a build target.
+  cabalValueFlags =
+    [ "-w"
+    , "--with-compiler"
+    , "--with-ghc"
+    , "--with-ghc-pkg"
+    , "--with-hc-pkg"
+    , "-f"
+    , "--flags"
+    , "-c"
+    , "--constraint"
+    , "--preference"
+    , "--project-file"
+    , "--project-dir"
+    , "--builddir"
+    , "--store-dir"
+    , "--logs-dir"
+    , "--ghc-option"
+    , "--ghc-options"
+    ]
   go [] bAcc cAcc = (bAcc, cAcc)
   go (t : ts) bAcc cAcc
     | t `elem` buildrValueFlags = case ts of
@@ -355,8 +377,29 @@ splitBuildAndCabal raw =
         [] -> go [] (t : bAcc) cAcc
     | any (`isPrefixOf` t) buildrEqPrefixes = go ts (t : bAcc) cAcc
     | t `elem` buildrSwitchFlags = go ts (t : bAcc) cAcc
+    | t `elem` cabalValueFlags = case ts of
+        (v : rest) -> go rest bAcc (v : t : cAcc)
+        [] -> go [] bAcc (t : cAcc)
     | "-" `isPrefixOf` t = go ts bAcc (t : cAcc)
     | otherwise = go ts (t : bAcc) cAcc
+
+-- | Extracts any user-supplied compiler selection (@-w@, @--with-compiler@,
+-- @--with-ghc@, last flag wins) and returns the remaining Cabal args without it
+-- so @buildr@ can inject its own wrapper via @-w@ while pointing @BUILDR_REAL_GHC@
+-- at the user's chosen compiler.
+extractCompilerOverride :: [String] -> (Maybe FilePath, [String])
+extractCompilerOverride = go Nothing []
+ where
+  eqPrefixes = ["-w=", "--with-compiler=", "--with-ghc="]
+  go sel acc [] = (sel, reverse acc)
+  go sel acc (t : ts)
+    | t `elem` ["-w", "--with-compiler", "--with-ghc"] = case ts of
+        (v : rest) -> go (Just v) acc rest
+        [] -> (sel, reverse (t : acc))
+    | Just v <- matchEq t = go (Just v) acc ts
+    | otherwise = go sel (t : acc) ts
+  matchEq tok = foldr (\p rest -> stripPref p tok <|> rest) Nothing eqPrefixes
+  stripPref p s = if p `isPrefixOf` s then Just (drop (length p) s) else Nothing
 
 -- | Purely partitions and interprets command-line arguments using @optparse-applicative@.
 partitionCliArgs :: Bool -> [String] -> CliInvocation

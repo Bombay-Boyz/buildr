@@ -56,6 +56,7 @@ jobs:
           python3 scripts/test-wrapper-storm.py --procs 256 --events 50000 --kill-frac 0.2
           python3 scripts/test-backpressure-storm.py --pause-secs 30 --soak-iters 100
           python3 scripts/test-replay-soak.py --duration-secs 60
+          python3 scripts/test-error-torture.py
           python3 scripts/test-resize.py --chaos 1000 --allow-final-frame buildr replay examples/demo/multi/events/multi-clean.jsonl --speed 4
 
   hackage-corpus:

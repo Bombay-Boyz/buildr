@@ -36,7 +36,7 @@ import Buildr.Caps
   , TerminalDimensions (TerminalDimensions)
   , formatOsc9Progress
   )
-import Buildr.Cli.Args (BuildOpts (BuildOpts), buildrVersionString, parseJobSlots, validateTraceTargets)
+import Buildr.Cli.Args (BuildOpts (BuildOpts), buildrVersionString, extractCompilerOverride, parseJobSlots, validateTraceTargets)
 import Buildr.Cli.Build.Finalize
   ( BuildRunResult (..)
   , attachFailedStoreLogs
@@ -75,7 +75,7 @@ import Buildr.Cli.Toolchain
   , GhcCapabilities (..)
   , HistoryCtx (hcCabalVersion, hcGhcVersion, hcJobs, hcOptLevel, hcProject)
   , detectHistoryCtx
-  , probeGhcCapabilities
+  , probeGhcCapabilitiesFor
   , resolveCompanionBinary
   )
 import Buildr.Cli.Tui
@@ -134,6 +134,7 @@ import Buildr.Terminal (detectTerminalCaps, getTerminalDimensions, tolerantInput
 import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll))
 import Buildr.Theme (ColorDepth (DepthMonochrome), getThemeByName, rasikaTheme)
 import Buildr.View (ViewMode (ViewLinear, ViewPlain, ViewZen), isNoOpBuild, renderSummaryBlockWithCaps, renderViewWithDimsAndCaps)
+import Control.Applicative ((<|>))
 import Control.Concurrent (forkIO, getNumCapabilities, killThread)
 import Control.Concurrent.Async (Async, async, cancel, wait)
 import Control.Concurrent.MVar (modifyMVar_, newMVar, readMVar)
@@ -145,10 +146,10 @@ import Data.Either (fromRight)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.Maybe (fromMaybe, isJust)
-import Data.Text qualified as T (pack, unpack)
+import Data.Text qualified as T (isPrefixOf, pack, unpack)
 import Data.Text.IO qualified as TIO (appendFile, hPutStr, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, exeExtension, findExecutable, removeDirectoryRecursive)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, exeExtension, findExecutable, removeDirectoryRecursive)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (takeDirectory, (</>))
@@ -269,19 +270,46 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           absWrapperPath <- resolveCompanionBinary "buildr-ghc"
           let ghcLink = wrapBinDir </> ("ghc" <> exeExtension)
           ensureShim absWrapperPath ghcLink
-          mRealGhcPath <- findExecutable "ghc"
+          let (mUserGhc, cabalArgsNoW) = extractCompilerOverride cabalArgs
+              userHasGhcPkg =
+                any
+                  ( \a ->
+                      a `elem` ["--with-ghc-pkg", "--with-hc-pkg"]
+                        || "--with-ghc-pkg=" `T.isPrefixOf` T.pack a
+                        || "--with-hc-pkg=" `T.isPrefixOf` T.pack a
+                  )
+                  cabalArgsNoW
+          mRealGhcPath <- case mUserGhc of
+            Just p -> do
+              mFound <- findExecutable p
+              pure (mFound <|> Just p)
+            Nothing -> findExecutable "ghc"
+          let probeTarget = fromMaybe "ghc" mRealGhcPath
           realGhcEnv <- case mRealGhcPath of
             Just p -> do
               absReal <- canonicalizePath p
               pure [("BUILDR_REAL_GHC", absReal)]
             Nothing -> pure []
 
-          mGhcPkgPath <- findExecutable "ghc-pkg"
-          ghcPkgArgs <- case mGhcPkgPath of
-            Just pkgPath -> do
-              absPkgPath <- canonicalizePath pkgPath
-              pure ["--with-ghc-pkg=" <> absPkgPath]
-            Nothing -> pure []
+          ghcPkgArgs <-
+            if userHasGhcPkg
+              then pure []
+              else do
+                mSiblingPkg <- case mRealGhcPath of
+                  Just p -> do
+                    absReal <- canonicalizePath p
+                    let cand = takeDirectory absReal </> ("ghc-pkg" <> exeExtension)
+                    exists <- doesFileExist cand
+                    pure (if exists then Just cand else Nothing)
+                  Nothing -> pure Nothing
+                mGhcPkgPath <- case mSiblingPkg of
+                  Just s -> pure (Just s)
+                  Nothing -> findExecutable "ghc-pkg"
+                case mGhcPkgPath of
+                  Just pkgPath -> do
+                    absPkgPath <- canonicalizePath pkgPath
+                    pure ["--with-hc-pkg=" <> absPkgPath]
+                  Nothing -> pure []
 
           caps <- detectTerminalCaps
           let sanPol = if not outTty || tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
@@ -350,7 +378,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                         )
                         (mapM_ killThread)
                         $ \_ -> do
-                          ghcCaps <- probeGhcCapabilities
+                          ghcCaps <- probeGhcCapabilitiesFor probeTarget
                           let passthroughEnv = case gcSupport ghcCaps of
                                 SupportFull -> []
                                 SupportDegraded reason -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
@@ -374,7 +402,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                   <> ghcPkgArgs
                                   <> ["--keep-going" | keepGoing]
                                   <> targets
-                                  <> cabalArgs
+                                  <> cabalArgsNoW
                               cabalProc =
                                 (proc "cabal" cabalArgsAll)
                                   { env = Just buildrEnv

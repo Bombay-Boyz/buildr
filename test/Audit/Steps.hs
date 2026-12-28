@@ -14,6 +14,7 @@ module Audit.Steps
 import Audit.Core (asciiCaps, stripAnsi)
 import Audit.Runtime (resolveSiblingTestBin)
 import Buildr.Cli
+import Buildr.Cli.Args (extractCompilerOverride)
 import Buildr.Cli.Build (planIsFresh)
 import Buildr.Compare
 import Buildr.Config
@@ -942,6 +943,27 @@ runStep5Tests = do
       (ec, out, _) <- readCreateProcessWithExitCode ((proc wb ["--numeric-version"]){env = Just cleanEnv}) ""
       pure (ec == ExitSuccess && not (null out))
 
+  -- Regression: Cabal value-taking flags (-w, --with-compiler, -f, --project-file)
+  -- must keep their values in cboCabalArgs and never misclassify them as targets.
+  let cliValueFlagsOk = case partitionCliArgs False ["build", "-w", "/opt/ghc/9.14.1/bin/ghc", "-f", "dev", "--project-file", "cabal.project.ci", "lib:foo"] of
+        InvokeCommand (CmdBuild bo) ->
+          cboTargets bo == ["lib:foo"]
+            && cboCabalArgs bo == ["-w", "/opt/ghc/9.14.1/bin/ghc", "-f", "dev", "--project-file", "cabal.project.ci"]
+            && extractCompilerOverride (cboCabalArgs bo) == (Just "/opt/ghc/9.14.1/bin/ghc", ["-f", "dev", "--project-file", "cabal.project.ci"])
+        _ -> False
+      unknownUnitOk =
+        let mUnk =
+              foldEvents
+                initialModel
+                [ mkEvent 1 100 SrcGhc ValueObserved (PayloadModuleStarted (UnitId "unknown-unit") (ModuleName "Mod") 1 1 "Mod.hs" "Mod.o" Nothing)
+                , mkEvent 2 200 SrcGhc ValueObserved (PayloadDiagnostic (Just (UnitId "unknown-unit")) (DiagnosticPayload SeverityError (Just 83865) (SourceSpan "Mod.hs" 1 1 1 2) ["boom \ESC]52;c;ZXZpbA==\BEL \ESC[2J"] [] Nothing))
+                , mkEvent 3 300 SrcBuildr ValueObserved (PayloadBuildDone BuildFailed (BuildCounts 0 0 1 0 0) 300)
+                ]
+            rendered = renderSummaryBlockWithCaps asciiCaps rasikaTheme mUnk 300
+         in not ("unknown-unit" `T.isInfixOf` rendered)
+              && not ("\ESC]52;" `T.isInfixOf` rendered)
+              && not ("\ESC[2J" `T.isInfixOf` rendered)
+
   -- F-24: narrow Buildr.Core exports core API (checked at compile time by Audit importing internals directly)
   let checks :: [(String, Bool)]
       checks =
@@ -951,6 +973,8 @@ runStep5Tests = do
         , ("cfgThemeReject", cfgThemeReject)
         , ("tomlUpdateOk", tomlUpdateOk)
         , ("wrapperOk", wrapperOk)
+        , ("cliValueFlagsOk", cliValueFlagsOk)
+        , ("unknownUnitOk", unknownUnitOk)
         ]
       bad = [k | (k, v) <- checks, not v]
   unless (null bad) $ putStrLn ("  Step 5 failures: " <> show bad)

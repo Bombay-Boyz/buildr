@@ -103,7 +103,7 @@ renderPlainViewCi model =
             -- GitHub accepts an annotation without a location; never invent one
             loc =
               if spanKnown sp
-                then "file=" <> file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
+                then "file=" <> sanLine file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
                 else "::"
             msg = sanLine (T.intercalate " " (diagMessage d))
          in cmd <> loc <> msg <> "\n"
