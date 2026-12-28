@@ -50,6 +50,11 @@ flag dev
     default:     False
     manual:      True
 
+flag fuzz
+    description: Build the standalone stdin fuzz harness (buildr-fuzz)
+    default:     False
+    manual:      True
+
 common warnings
     ghc-options:
       -Wall
@@ -285,6 +290,22 @@ executable buildr-ghc
         containers,
         filepath,
         process,
+        text
+
+executable buildr-fuzz
+    import:           warnings
+    main-is:          Main.hs
+    hs-source-dirs:   fuzz
+    ghc-options:      -threaded -rtsopts
+    if flag(fuzz)
+        buildable:    True
+    else
+        buildable:    False
+    build-depends:
+        base,
+        buildr-ipc,
+        buildr-protocol,
+        bytestring,
         text
 
 benchmark buildr-bench

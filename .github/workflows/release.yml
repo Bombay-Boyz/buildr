@@ -75,9 +75,19 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Install Alpine static toolchain
+      - name: Install Alpine static toolchain and official GHC 9.10.3 / cabal 3.16.1.0 musl bindists
         run: |
-          apk add --no-cache bash coreutils curl tar gmp-dev gmp-static zlib-dev zlib-static libffi-dev gcc g++ musl-dev ncurses-dev ncurses-static xz make perl ghc cabal
+          apk add --no-cache bash coreutils curl tar gmp-dev zlib-dev zlib-static libffi-dev gcc g++ musl-dev ncurses-dev ncurses-static xz make perl
+          mkdir -p /tmp/ghc-src
+          curl -sSL https://downloads.haskell.org/~ghc/9.10.3/ghc-9.10.3-x86_64-alpine3_12-linux-static.tar.xz \
+            | tar -xJ -C /tmp/ghc-src --strip-components=1
+          (cd /tmp/ghc-src && ./configure --prefix=/opt/ghc && make install)
+          curl -sSL https://downloads.haskell.org/~cabal/cabal-install-3.16.1.0/cabal-install-3.16.1.0-x86_64-linux-alpine3_12.tar.xz \
+            | tar -xJ -C /usr/local/bin cabal
+          rm -rf /tmp/ghc-src
+          echo "/opt/ghc/bin" >> "$GITHUB_PATH"
+          /opt/ghc/bin/ghc --version
+          cabal --version
       - name: Build static binaries
         run: |
           cabal update

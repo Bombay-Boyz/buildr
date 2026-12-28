@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
+    inputs:
+      soak_2h:
+        description: "Run the full 2-hour replay soak (audit M-13 / §6.3)"
+        type: boolean
+        default: false
 
 jobs:
   fuzz-high-count:
@@ -19,12 +24,13 @@ jobs:
         with:
           ghc-version: "9.10.3"
           cabal-version: "3.16.1.0"
-      - name: Run test suite with QC_MAX_SUCCESS=10000
+      - name: Run test suite with QC_MAX_SUCCESS=10000 and fuzz seed corpus smoke
         env:
           QC_MAX_SUCCESS: "10000"
         run: |
           cabal --project-file=cabal.project.ci build all --enable-tests
           cabal --project-file=cabal.project.ci test --test-show-details=direct
+          bash scripts/run-afl-fuzz.sh --smoke
 
   escape-and-pty-chaos:
     name: escape-injection E2E & PTY resize chaos
@@ -95,8 +101,25 @@ jobs:
         run: |
           cabal --project-file=cabal.project.ci test --test-show-details=direct --test-options='-p "/non-Haskell producer/"'
 
+  soak-2h:
+    name: 2-hour replay soak (audit M-13 / §6.3)
+    if: github.event_name == 'workflow_dispatch' && inputs.soak_2h == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        with:
+          ghc-version: "9.10.3"
+          cabal-version: "3.16.1.0"
+      - name: Build buildr and run 7200s replay soak
+        run: |
+          cabal --project-file=cabal.project.ci build exe:buildr
+          export PATH="$(dirname "$(cabal --project-file=cabal.project.ci list-bin buildr)"):$PATH"
+          python3 scripts/test-replay-soak.py --duration-secs 7200
+
   ghc-head-canary:
-    name: GHC HEAD canary (non-blocking, §10)
+    name: GHC HEAD / prerelease canary (non-blocking, §10)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -104,8 +127,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
         with:
-          ghc-version: "head"
+          ghc-version: "9.14.2"
           cabal-version: "3.16.1.0"
+      - name: Install latest GHC prerelease snapshot via ghcup prereleases channel
+        run: |
+          ghcup config add-release-channel prereleases
+          LATEST_PRE="$(ghcup list -t ghc -r | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]{8}' | sort -V | tail -n 1 || true)"
+          if [[ -z "$LATEST_PRE" ]]; then
+            echo "No dated GHC prerelease snapshot found in ghcup prereleases channel" >&2
+            exit 1
+          fi
+          echo "Using GHC prerelease snapshot: $LATEST_PRE"
+          ghcup install ghc "$LATEST_PRE" --set
+          ghc --version
       - name: Build and test (allow-newer)
         run: |
           cabal --project-file=cabal.project.ci build all --enable-tests --allow-newer
