@@ -62,17 +62,17 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 |---|---|---|
 | GHC `9.10.1` / `9.10.3` | **Supported** | Linux aarch64/x86_64, macOS arm64; real `9.10.3` contract fixtures in `fixtures/ghc/9.10.3/` |
 | GHC `9.12.2` | **Supported** | Built (`-Werror`) and tested in CI (Linux & macOS) |
-| GHC `9.14.1` / `9.14.2` (LTS) | **Supported** | Promoted to `tested-with` & blocking CI after 24/24 green run [`52133906646`](https://github.com/Bombay-Boyz/buildr/actions/runs/52133906646); real `9.14.1` contract fixtures (`-fdiagnostics-as-json` v1.1 `reason.flags`) in `fixtures/ghc/9.14.1/` |
+| GHC `9.14.1` / `9.14.2` (LTS) | **Supported** | Promoted to `tested-with` & blocking CI (24/24 green on [`52233443124`](https://github.com/Bombay-Boyz/buildr/actions/runs/52233443124)); real `9.14.1` contract fixtures (`-fdiagnostics-as-json` v1.1 `reason.flags`) in `fixtures/ghc/9.14.1/` |
 | cabal-install `3.12`–`3.16` | **Supported** | `3.12.1.0` in main CI matrix; `3.14.1.1` & `3.16.1.0` in `cabal-versions` |
-| Linux / macOS | **Supported** | Tested locally and in CI |
-| Windows | **Supported (CI)** | Overlapped Named Pipe IPC (owner-only SDDL DACL, fail-closed, 0% idle polling), `BUILDR_REAL_GHC` / `--with-ghc-pkg`, kill-on-close Job Object, VT init (`Buildr.Platform.Win32`, `CApiFFI`); 168/168 tests + E2E smoke green on [`52133906646`](https://github.com/Bombay-Boyz/buildr/actions/runs/52133906646) (manual second-user ACL check pending) |
+| Linux / macOS | **Supported** | Tested locally and in CI (incl. Alpine/musl static release build on [`52207285992`](https://github.com/Bombay-Boyz/buildr/actions/runs/52207285992)) |
+| Windows | **Supported (CI)** | Overlapped Named Pipe IPC (owner-only SDDL DACL, fail-closed, 0% idle polling), `BUILDR_REAL_GHC` / `--with-hc-pkg`, kill-on-close Job Object, VT init (`Buildr.Platform.Win32`, `CApiFFI`); 174/174 tests + E2E smoke green on [`52233443124`](https://github.com/Bombay-Boyz/buildr/actions/runs/52233443124) (manual second-user ACL check pending) |
 | Terminals | `pyte` emulator | `iTerm2`, `Terminal.app`, `Ghostty`, `tmux` manual verification pending |
 
 ---
 
 ## Verification & Benchmarks
 
-The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **174 tests** covering invariants, audit regressions, GHC contract fixtures (`9.10.3` and `9.14.1`), exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
+The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **174 tests** covering invariants, audit regressions, GHC contract fixtures (`9.10.3` and `9.14.1`), exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Nightly CI additionally runs the **41-case real-GHC error torture suite** (`scripts/test-error-torture.py`, green on GHC `9.10.3`, `9.14.1`, and Linux nightly [`52231319991`](https://github.com/Bombay-Boyz/buildr/actions/runs/52231319991)), seed-corpus fuzz smoke (`buildr-fuzz` / `scripts/run-afl-fuzz.sh`), fault injection, wrapper storms, and a **2-hour replay soak** (`593,518` iters, `127,240B` → `131,144B` on [`52207289374`](https://github.com/Bombay-Boyz/buildr/actions/runs/52207289374)). Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
 
 | Metric | Target | Reference Run |
 |---|---|---|
@@ -85,7 +85,7 @@ The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **174
 
 ---
 
-## Documentation ([full index](docs/index.md))
+## Documentation ([full index](docs/index.md) · [online site](https://bombay-boyz.github.io/buildr/))
 
 * **Tutorials:** [First build in 5 minutes](docs/tutorials/first-build.md) · [Reading the Dashboard](docs/tutorials/reading-the-dashboard.md) · [Using buildr in CI](docs/tutorials/ci-integration.md) · [Writing a non-Haskell producer](docs/tutorials/custom-producer.md)
 * **How-to:** [Views, themes & fallbacks](docs/how-to/views-and-themes.md) · [Record, replay & share traces](docs/how-to/replay-and-share.md) · [Troubleshooting & tool integration](docs/how-to/troubleshooting.md)
