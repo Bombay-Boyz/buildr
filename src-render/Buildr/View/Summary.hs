@@ -46,7 +46,6 @@ import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, sanitizeLi
 import Buildr.Theme (SemanticRole (..), Theme, rasikaTheme)
 import Buildr.View.Common (formatBytes, formatDurationMs, paintBoldWithCaps)
 import Data.Int (Int64)
-import Data.List (maximumBy)
 import Data.Map.Strict qualified as Map
   ( elems
   , empty
@@ -59,7 +58,9 @@ import Data.Map.Strict qualified as Map
   , size
   , toList
   )
-import Data.Ord (comparing)
+import Data.Maybe (fromMaybe)
+import Data.Sequence (Seq (..))
+import Data.Sequence qualified as Seq
 import Data.Set qualified as Set (empty, fromList, insert, member, size, toList, unions)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -76,6 +77,10 @@ import Data.Text qualified as T
   , unlines
   )
 
+maxBy :: (a -> a -> Ordering) -> [a] -> Maybe a
+maxBy _ [] = Nothing
+maxBy cmp (x0 : xs) = Just (foldl' (\best x -> if cmp x best == GT then x else best) x0 xs)
+
 -- | Finds the module with the highest memory allocation, returning its name, allocation, and dominant phase.
 computeHeaviestModule :: BuildModel -> Maybe (Text, Int64, Text)
 computeHeaviestModule model =
@@ -84,23 +89,18 @@ computeHeaviestModule model =
       extractAlloc m =
         let phases = Map.toList (miPhases m)
             totalAlloc = case miStatus m of ModDone _ a -> a; _ -> 0
-            domPhase =
-              if null phases
-                then "compile"
-                else fst (maximumBy (comparing (snd . snd)) phases)
+            domPhase = case maxBy (\(_, (_, a1)) (_, (_, a2)) -> compare a1 a2) phases of
+              Just (ph, _) -> ph
+              Nothing -> "compile"
          in (unModuleName (miName m), totalAlloc, domPhase)
-   in if null doneMods
-        then Nothing
-        else Just (maximumBy (comparing (\(_, a, _) -> a)) (map extractAlloc doneMods))
+   in maxBy (\(_, a1, _) (_, a2, _) -> compare a1 a2) (map extractAlloc doneMods)
 
 -- | Finds the module that took the longest time to compile.
 computeSlowestModule :: BuildModel -> Maybe (Text, Int64)
 computeSlowestModule model =
   let allMods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits model))
       doneDurations = [(unModuleName (miName m), d) | m <- allMods, ModDone d _ <- [miStatus m]]
-   in if null doneDurations
-        then Nothing
-        else Just (maximumBy (comparing snd) doneDurations)
+   in maxBy (\(_, d1) (_, d2) -> compare d1 d2) doneDurations
 
 -- | A no-op build (vision B3): it succeeded, GHC compiled no module, and
 -- there was no diagnostic. Then the full summary has nothing to say and a
@@ -151,15 +151,21 @@ diagnosticDigest model =
         , let stem = T.replace "." "/" (unModuleName (miName mi))
         , any (`T.isSuffixOf` f) [stem <> ".hs", stem <> ".lhs", stem <> ".hs-boot"]
         ]
-      -- everything downstream of the failing module that did not finish
-      -- (directly blocked and transitively not reached)
+      -- O(V + E) reverse-dependency map over unfinished modules (R-M26).
+      rdepsUnfinished =
+        Map.fromListWith
+          (<>)
+          [ (dep, [miName mi])
+          | mi <- mods
+          , not (isModuleDone mi)
+          , dep <- Set.toList (miDependencies mi)
+          ]
       blockedBy mn =
-        let unfinished = [mi | mi <- mods, not (isModuleDone mi), miName mi /= mn]
-            go seen [] = seen
-            go seen (t : ts) =
-              let new = [miName x | x <- unfinished, t `Set.member` miDependencies x, not (Set.member (miName x) seen)]
-               in go (foldr Set.insert seen new) (new <> ts)
-         in Set.size (go Set.empty [mn])
+        let go seen Empty = seen
+            go seen (t :<| ts) =
+              let new = [x | x <- Map.findWithDefault [] t rdepsUnfinished, x /= mn, not (Set.member x seen)]
+               in go (foldl' (flip Set.insert) seen new) (ts Seq.>< Seq.fromList new)
+         in Set.size (go Set.empty (Seq.singleton mn))
       byFile = Map.toList (Map.fromListWith (flip (<>)) [(file d, [d]) | d <- errs])
       -- other packages left unbuilt because the unit owning this file failed
       unitOf f =
@@ -236,19 +242,16 @@ computeWeightedCriticalPath model =
                 Nothing -> acc
                 Just m ->
                   let cands = [(t, Just d) | d <- Map.findWithDefault [] k (topoPreds topo), Just (t, _) <- [Map.lookup d acc]]
-                      (pre, from) = case cands of
-                        [] -> (0, Nothing)
-                        _ -> maximumBy (comparing fst) cands
+                      (pre, from) = fromMaybe (0, Nothing) (maxBy (\(t1, _) (t2, _) -> compare t1 t2) cands)
                    in Map.insert k (pre + weight m, from) acc
               best = foldl' step Map.empty (topoOrder topo)
               walk k acc = case Map.lookup k best of
                 Just (_, Just p) -> walk p (k : acc)
                 _ -> k : acc
-           in case Map.toList best of
-                [] -> ([], 0)
-                xs ->
-                  let (endK, (total, _)) = maximumBy (comparing (fst . snd)) xs
-                   in (map (unModuleName . snd) (walk endK []), total)
+           in case maxBy (\(_, (t1, _)) (_, (t2, _)) -> compare t1 t2) (Map.toList best) of
+                Nothing -> ([], 0)
+                Just (endK, (total, _)) ->
+                  (map (unModuleName . snd) (walk endK []), total)
 
 -- | Approximates the critical path (longest chain by module count and dependencies).
 computeCriticalPath :: BuildModel -> [Text]

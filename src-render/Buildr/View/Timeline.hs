@@ -31,12 +31,17 @@ import Buildr.Model
 import Buildr.Theme (SemanticRole (RoleChromeAccent, RoleStateCompiling, RoleStateDone), Theme)
 import Buildr.View.Common (formatDurationMs, paintBoldWithCaps, paintRoleWithCaps)
 import Data.Int (Int64)
-import Data.List (maximumBy, sortOn)
+import Data.List (sortOn)
 import Data.Map.Strict qualified as Map
-import Data.Ord (comparing)
+import Data.Maybe (fromMaybe)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+
+maxBy :: (a -> a -> Ordering) -> [a] -> Maybe a
+maxBy _ [] = Nothing
+maxBy cmp (x0 : xs) = Just (foldl' (\best x -> if cmp x best == GT then x else best) x0 xs)
 
 -- | One module compilation interval extracted from an event stream.
 data TimelineSpan = TimelineSpan
@@ -77,7 +82,7 @@ rawTimelineSpans events =
 
 -- | Computes @(isDependencyChain, criticalKeys)@ from the event stream and
 -- extracted spans using 'Buildr.Dashboard.Projection.mkTopo' longest-path DP.
-criticalChain :: [Event] -> [TimelineSpan] -> (Bool, Set.Set (UnitId, ModuleName))
+criticalChain :: [Event] -> [TimelineSpan] -> (Bool, Set (UnitId, ModuleName))
 criticalChain events spans =
   let durMap = Map.fromListWith max [((tsUnit sp, tsModule sp), max 0 (tsEndNs sp - tsStartNs sp)) | sp <- spans]
       nodes = Map.keys durMap
@@ -101,19 +106,16 @@ criticalChain events spans =
             let step acc k =
                   let w = Map.findWithDefault 0 k durMap
                       cands = [(t, Just d) | d <- Map.findWithDefault [] k (topoPreds topo), Just (t, _) <- [Map.lookup d acc]]
-                      (pre, from) = case cands of
-                        [] -> (0, Nothing)
-                        _ -> maximumBy (comparing fst) cands
+                      (pre, from) = fromMaybe (0, Nothing) (maxBy (\(t1, _) (t2, _) -> compare t1 t2) cands)
                    in Map.insert k (pre + w, from) acc
                 best = foldl' step Map.empty (topoOrder topo)
                 walk k acc = case Map.lookup k best of
                   Just (_, Just p) -> walk p (k : acc)
                   _ -> k : acc
-             in case Map.toList best of
-                  [] -> (False, longestSingle)
-                  xs ->
-                    let (endK, _) = maximumBy (comparing (fst . snd)) xs
-                        chain = walk endK []
+             in case maxBy (\(_, (t1, _)) (_, (t2, _)) -> compare t1 t2) (Map.toList best) of
+                  Nothing -> (False, longestSingle)
+                  Just (endK, _) ->
+                    let chain = walk endK []
                      in (length chain > 1, Set.fromList chain)
 
 -- | Greedily packs intervals into the minimum number of non-overlapping lanes.
