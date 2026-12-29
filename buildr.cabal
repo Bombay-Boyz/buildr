@@ -338,6 +338,7 @@ test-suite buildr-test
     main-is:          Spec.hs
     other-modules:
         Audit
+        Audit.Acceptance
         Audit.Core
         Audit.Export
         Audit.GhcContract

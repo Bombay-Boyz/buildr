@@ -20,13 +20,13 @@ import Buildr.Core
 import Buildr.Exception (ignoreSync, trySync)
 import Buildr.Hinsight ( HoleFit (..), applyHoleFitToFileChecked )
 import Buildr.Utf8 ( readUtf8Strict )
-import System.Environment ( getExecutablePath )
+import System.Environment (getExecutablePath, lookupEnv)
 #if !defined(mingw32_HOST_OS)
 import Buildr.Ipc
 import Buildr.Utf8 ( writeFileAtomic )
 import Control.Monad ( forM )
 import qualified Data.Set as Set
-import System.Environment ( lookupEnv, setEnv, unsetEnv )
+import System.Environment ( setEnv, unsetEnv )
 import System.Posix.Files ( createSymbolicLink, fileMode, getFileStatus, intersectFileModes, setFileMode )
 #endif
 import Buildr.Terminal
@@ -53,6 +53,8 @@ import GHC.Clock ( getMonotonicTimeNSec )
 import System.Directory
     ( createDirectoryIfMissing,
       doesFileExist,
+      exeExtension,
+      findExecutable,
       getTemporaryDirectory,
       removeDirectoryRecursive,
       withCurrentDirectory )
@@ -235,15 +237,31 @@ runDurabilityTests = do
       let okMode = True
 #endif
 
-      -- 4. buildr theme use refuses non-UTF-8 buildr.toml and leaves it untouched
+      -- 4. buildr theme use refuses non-UTF-8 buildr.toml and leaves it untouched (R-H24)
       let tomlP = dir </> "buildr.toml"
       BS.writeFile tomlP badBytes
       exe <- getExecutablePath
-      let buildrExe = takeDirectory (takeDirectory (takeDirectory (takeDirectory exe))) </> "x/buildr/build/buildr/buildr"
-      hasBuildr <- doesFileExist buildrExe
-      okTheme <- if not hasBuildr
-        then pure True
-        else withCurrentDirectory dir $ do
+      let upN :: Int -> FilePath -> FilePath
+          upN 0 p = p
+          upN n p = upN (n - 1) (takeDirectory p)
+          relBuildr = upN 5 exe </> ("x/buildr/build/buildr/buildr" <> exeExtension)
+          relBuildrFallback = upN 4 exe </> ("x/buildr/build/buildr/buildr" <> exeExtension)
+      hasRel <- doesFileExist relBuildr
+      hasRelFb <- doesFileExist relBuildrFallback
+      mBuildrExe <-
+        if hasRel
+          then pure (Just relBuildr)
+          else if hasRelFb
+            then pure (Just relBuildrFallback)
+            else findExecutable "buildr"
+      isCi <- (== Just "true") <$> lookupEnv "CI"
+      okTheme <- case mBuildrExe of
+        Nothing
+          | isCi -> do
+              putStrLn "  R-H24: buildr binary missing under CI=true"
+              pure False
+          | otherwise -> pure True
+        Just buildrExe -> withCurrentDirectory dir $ do
           (ec, _, _) <- readCreateProcessWithExitCode (proc buildrExe ["theme", "use", "plain"]) ""
           afterToml <- BS.readFile tomlP
           pure (ec /= ExitSuccess && afterToml == badBytes)

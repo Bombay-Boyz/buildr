@@ -119,6 +119,8 @@ def main():
                 errs = validate_node(obj, schema, defs, f"{SPEC_PATH}:§3[{bi}.{ci}]")
                 errors.extend(errs[:3])
     print(f"schema validation: {checked} events across {checked_files} files + {spec_checked} spec §3 examples; errors: {len(errors)}")
+    if spec_checked == 0:
+        errors.append(f"{SPEC_PATH}: found 0 §3 Event Catalog examples (heading changed?)")
     for e in errors[:20]:
         print("  ERROR:", e)
     return 1 if errors else 0
