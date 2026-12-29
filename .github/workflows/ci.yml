@@ -49,6 +49,8 @@ jobs:
 
       - name: Test suite (properties, audit regressions)
         timeout-minutes: 3
+        env:
+          BUILDR_IPC_DEBUG: ${{ runner.os == 'Windows' && '1' || '' }}
         run: cabal --project-file=cabal.project.ci test --test-show-details=direct
 
       - name: End-to-end smoke test (cross-platform, incl. Windows)

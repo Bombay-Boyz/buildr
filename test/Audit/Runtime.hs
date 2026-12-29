@@ -708,7 +708,13 @@ runWindowsRuntimeTests = do
     Left _ -> pure False
     Right sessDir -> bracket (pure sessDir) (ignoreSync . removeDirectoryRecursive) $ \_ -> do
       let endpoint = sessionEndpoint sessDir
-      eSrv <- startIpcServer endpoint (\_ -> pure ())
+      seenRef <- newIORef (Map.empty :: Map.Map T.Text Int)
+      let onEv ev = case eventPayload ev of
+            PayloadModuleStarted _ (ModuleName m) _ _ _ _ _ ->
+              let cidTxt = T.takeWhile (/= '.') m
+               in atomicModifyIORef' seenRef (\mp -> (Map.insertWith (+) cidTxt 1 mp, ()))
+            _ -> pure ()
+      eSrv <- startIpcServer endpoint onEv
       case eSrv of
         Left _ -> pure False
         Right srv -> do
@@ -727,7 +733,9 @@ runWindowsRuntimeTests = do
             pure doneVar
           clientResults <- mapM takeMVar dones
           rep <- stopIpcServerReport srv
+          seen <- readIORef seenRef
           let st = isrStats rep
+              missing = [ "M" <> T.pack (show cid) | cid <- [1 .. nClients], Map.findWithDefault 0 ("M" <> T.pack (show cid)) seen /= nEvents ]
               ok = and clientResults
                 && isAccepted st == nClients * nEvents
                 && isMalformed st == 0
@@ -737,6 +745,8 @@ runWindowsRuntimeTests = do
           unless ok $
             putStrLn ("  M-07 ipc64 failure: oks=" <> show (length (filter id clientResults)) <> "/" <> show nClients
                       <> " stats=" <> show st
+                      <> " cbTotal=" <> show (sum (Map.elems seen))
+                      <> " missing=" <> show (map (\k -> (k, Map.findWithDefault 0 k seen)) missing)
                       <> " workerFailures=" <> show (isrWorkerFailures rep)
                       <> " forcedCancels=" <> show (isrForcedCancels rep))
           pure ok

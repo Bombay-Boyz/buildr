@@ -40,6 +40,7 @@ import Data.ByteString qualified as BS
 import Data.Char (toLower)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
+import Data.Maybe (isJust)
 import Data.Word (Word32, Word64)
 import Foreign.C.Types (CULong)
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
@@ -50,6 +51,7 @@ import Foreign.Storable (peek, poke, pokeByteOff, sizeOf)
 import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
 import System.Directory (createDirectory, getTemporaryDirectory)
+import System.Environment (lookupEnv)
 import System.FilePath (takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError)
@@ -147,8 +149,8 @@ peekPipeStatus handle_ =
 -- | Reads up to 4096 bytes from an overlapped Named Pipe handle with 0% idle
 -- CPU while waiting. Cancels pending kernel I/O safely before releasing stack
 -- buffers if an async exception interrupts the read.
-recvPipe :: HANDLE -> IO BS.ByteString
-recvPipe handle_ =
+recvPipe :: HANDLE -> (Word32 -> IO ()) -> IO BS.ByteString
+recvPipe handle_ onEmptyFirst =
   bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
     allocaBytes 4096 $ \buf ->
       alloca $ \(nReadPtr :: Ptr CULong) ->
@@ -159,13 +161,16 @@ recvPipe handle_ =
             poke errPtr 0
             ok <- c_ReadFileErr handle_ buf 4096 nReadPtr ov errPtr
             if ok /= 0
-              then readChunk buf nReadPtr
+              then do
+                bs <- readChunk buf nReadPtr
+                when (BS.null bs) (onEmptyFirst 0)
+                pure bs
               else do
                 e <- peek errPtr
                 case e of
                   234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
-                  109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
-                  233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
+                  109 -> onEmptyFirst e >> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
+                  233 -> onEmptyFirst e >> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
                   997 -> waitRead ev buf nReadPtr errPtr ov -- ERROR_IO_PENDING
                   _ -> ioError (userError ("ReadFile failed: " <> show e))
  where
@@ -190,13 +195,16 @@ recvPipe handle_ =
               poke errPtr 0
               ok <- c_GetOverlappedResultNowErr handle_ ov nReadPtr 0 errPtr
               if ok /= 0
-                then readChunk buf nReadPtr
+                then do
+                  bs <- readChunk buf nReadPtr
+                  when (BS.null bs) (onEmptyFirst 0)
+                  pure bs
                 else do
                   e <- peek errPtr
                   case e of
                     234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
-                    109 -> pure BS.empty -- ERROR_BROKEN_PIPE
-                    233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED
+                    109 -> onEmptyFirst e >> pure BS.empty -- ERROR_BROKEN_PIPE
+                    233 -> onEmptyFirst e >> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED
                     _ -> ioError (userError ("GetOverlappedResult(read) failed: " <> show e))
      in loop `onException` cancelPending ov nReadPtr errPtr
 
@@ -206,11 +214,29 @@ recvPipe handle_ =
 -- owner-only @SECURITY_ATTRIBUTES@ DACL.
 listenEndpoint :: FilePath -> IO (IO (), IO (Maybe PlatformConn), Int -> IO (Maybe PlatformConn), IO (), IO ())
 listenEndpoint name = do
+  dbg <- isJust <$> lookupEnv "BUILDR_IPC_DEBUG"
+  dbgCreated <- newIORef (0 :: Int)
+  dbgAcceptTrue <- newIORef (0 :: Int)
+  dbgAcceptFalse <- newIORef (0 :: Int)
+  dbgAcceptErr <- newIORef (0 :: Int)
+  dbgDrainTrue <- newIORef (0 :: Int)
+  dbgDrainFalse <- newIORef (0 :: Int)
+  dbgDrainErr <- newIORef (0 :: Int)
+  dbgClosedL <- newIORef (0 :: Int)
+  dbgEmptyFirst <- newIORef ([] :: [(String, Word32, Bool, Word32, Word32)])
+  dbgCancelStates <- newIORef ([] :: [(String, Word32, Bool, Word32, Word32)])
+  let bump ref = when dbg (atomicModifyIORef' ref (\n -> (n + 1, ())))
+      recordEmpty src handle_ e = when dbg $ do
+        (pOk, avail, pErr) <- peekPipeStatus handle_
+        atomicModifyIORef' dbgEmptyFirst (\xs -> (take 32 ((src, e, pOk, avail, pErr) : xs), ()))
+      recordCancel src e pOk avail pErr =
+        when dbg (atomicModifyIORef' dbgCancelStates (\xs -> (take 32 ((src, e, pOk, avail, pErr) : xs), ())))
+      newInst isFirst = newInstance isFirst <* bump dbgCreated
   stoppingRef <- newIORef False
   stopEvent <- createManualEvent
   acceptEvent <- createManualEvent
-  firstH <- newInstance True
-  restH <- replicateM (poolSize - 1) (newInstance False)
+  firstH <- newInst True
+  restH <- replicateM (poolSize - 1) (newInst False)
   let initialPool = firstH : restH
   pendingRef <- newIORef initialPool
   let waitReady = pure ()
@@ -229,6 +255,7 @@ listenEndpoint name = do
                   then pure True
                   else do
                     (pOk, avail, pErr) <- peekPipeStatus handle_
+                    recordCancel label e pOk avail pErr
                     if pOk && avail > 0
                       then do
                         hPutStrLn
@@ -375,12 +402,20 @@ listenEndpoint name = do
         unless st $ do
           cur <- length <$> readIORef pendingRef
           when (cur < poolSize) $ do
-            nextE <- trySync (newInstance False)
+            nextE <- trySync (newInst False)
             case nextE of
               Right nextH -> atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
               Left _ -> pure ()
-      wrapAccepted handle_ =
-        pure (PlatformConn (recvPipe handle_) (ignoreSync (closeHandle handle_)))
+      wrapAccepted src handle_ = do
+        firstRef <- newIORef True
+        let onEmpty e = do
+              wasFirst <- atomicModifyIORef' firstRef (\b -> (False, b))
+              when wasFirst (recordEmpty src handle_ e)
+            doRecv = do
+              bs <- recvPipe handle_ onEmpty
+              unless (BS.null bs) (writeIORef firstRef False)
+              pure bs
+        pure (PlatformConn doRecv (ignoreSync (closeHandle handle_)))
       acceptOne = acceptOneRetry (0 :: Int)
       acceptOneRetry consecErrs = do
         stopping0 <- readIORef stoppingRef
@@ -390,19 +425,22 @@ listenEndpoint name = do
             mH <- atomicModifyIORef' pendingRef $ \case
               [] -> ([], Nothing)
               (h : hs) -> (hs, Just h)
-            h <- maybe (newInstance False) pure mH
+            h <- maybe (newInst False) pure mH
             let requeue = atomicModifyIORef' pendingRef (\q -> (h : q, ()))
             res <- awaitConnect h `onException` requeue
             case res of
-              Right True ->
-                (ensurePool >> Just <$> wrapAccepted h) `onException` requeue
+              Right True -> do
+                bump dbgAcceptTrue
+                (ensurePool >> Just <$> wrapAccepted "accept" h) `onException` requeue
               Right False -> do
+                bump dbgAcceptFalse
                 requeue
                 stoppingNow <- readIORef stoppingRef
                 if stoppingNow
                   then pure Nothing
                   else acceptOneRetry consecErrs
               Left err -> do
+                bump dbgAcceptErr
                 hPutStrLn stderr ("buildr-ipc: " <> displayException err)
                 ignoreSync (closeHandle h)
                 if consecErrs >= 10
@@ -417,16 +455,19 @@ listenEndpoint name = do
           res <- tryConnectNow h
           case res of
             Right True -> do
-              eConn <- trySync (wrapAccepted h)
+              bump dbgDrainTrue
+              eConn <- trySync (wrapAccepted "drain" h)
               case eConn of
                 Right c -> do
                   atomicModifyIORef' pendingRef (\q -> (rest <> q, ()))
                   pure (Just c)
                 Left _ -> ignoreSync (closeHandle h) >> drainScan rest
             Right False -> do
+              bump dbgDrainFalse
               ignoreSync (closeHandle h)
               drainScan rest
             Left err -> do
+              bump dbgDrainErr
               hPutStrLn stderr ("buildr-ipc: drain " <> displayException err)
               ignoreSync (closeHandle h)
               drainScan rest
@@ -436,9 +477,47 @@ listenEndpoint name = do
         pure ()
       closeL = do
         hs <- atomicModifyIORef' pendingRef (\q -> ([], q))
+        when dbg (atomicModifyIORef' dbgClosedL (\n -> (n + length hs, ())))
         mapM_ (ignoreSync . closeHandle) hs
         ignoreSync (closeHandle acceptEvent)
         ignoreSync (closeHandle stopEvent)
+        when dbg $ do
+          aT <- readIORef dbgAcceptTrue
+          dT <- readIORef dbgDrainTrue
+          eFs <- readIORef dbgEmptyFirst
+          when (aT + dT >= 24 || not (null eFs)) $ do
+            cr <- readIORef dbgCreated
+            aF <- readIORef dbgAcceptFalse
+            aE <- readIORef dbgAcceptErr
+            dF <- readIORef dbgDrainFalse
+            dE <- readIORef dbgDrainErr
+            cL <- readIORef dbgClosedL
+            cs <- readIORef dbgCancelStates
+            hPutStrLn
+              stderr
+              ( "buildr-ipc-dbg: created="
+                  <> show cr
+                  <> " acceptTrue="
+                  <> show aT
+                  <> " acceptFalse="
+                  <> show aF
+                  <> " acceptErr="
+                  <> show aE
+                  <> " drainTrue="
+                  <> show dT
+                  <> " drainFalse="
+                  <> show dF
+                  <> " drainErr="
+                  <> show dE
+                  <> " closedL="
+                  <> show cL
+                  <> " emptyFirst="
+                  <> show (length eFs)
+                  <> " emptySample="
+                  <> show (take 4 eFs)
+                  <> " cancels="
+                  <> show (take 4 cs)
+              )
   pure (waitReady, acceptOne, drainOne, closeL, wakeL)
  where
   poolSize :: Int
