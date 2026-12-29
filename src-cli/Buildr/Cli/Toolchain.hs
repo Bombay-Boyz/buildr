@@ -13,7 +13,7 @@
 module Buildr.Cli.Toolchain
   ( resolveCompanionBinary
   , HistoryCtx (..)
-  , detectHistoryCtx
+  , detectHistoryCtxFor
   , toolVersion
   , optLevelFromArgs
 
@@ -113,12 +113,13 @@ data HistoryCtx = HistoryCtx
   -- ^ explicit -j slots, Nothing if implicit/unknown
   }
 
--- | Asks the tools themselves; "unknown" if a tool cannot be queried.
-detectHistoryCtx :: [String] -> IO HistoryCtx
-detectHistoryCtx cabalArgs = do
+-- | Asks the tools themselves, honoring an explicit compiler override (@-w@ / @--with-ghc@) (R-M10).
+detectHistoryCtxFor :: Maybe FilePath -> [String] -> IO HistoryCtx
+detectHistoryCtxFor mGhc cabalArgs = do
   pwd <- getCurrentDirectory
+  let ghcCmd = fromMaybe "ghc" mGhc
   -- both tools are asked at once; this sits on the critical path of every build
-  (g, c) <- concurrently (toolVersion "ghc") (toolVersion "cabal")
+  (g, c) <- concurrently (toolVersion ghcCmd) (toolVersion "cabal")
   pure (HistoryCtx pwd g c (optLevelFromArgs cabalArgs) (parseJobSlots cabalArgs))
 
 toolVersion :: String -> IO Text

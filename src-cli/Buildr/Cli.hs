@@ -124,7 +124,13 @@ import Buildr.Config
   )
 import Buildr.Dashboard (dashboardOptionsFromEvents, renderDashboard)
 import Buildr.Error (ConfigError (..), describeConfigError)
-import Buildr.Event (StreamFinality (..), StreamValidationResult (..), validateEventLines)
+import Buildr.Event
+  ( StreamFinality (..)
+  , StreamValidationResult (..)
+  , emptyStreamValidator
+  , finishStreamValidator
+  , stepStreamValidator
+  )
 import Buildr.Exception (tryIO, trySync)
 import Buildr.Export (parseShell, renderChromeTrace, renderSarif, renderShellCompletion)
 import Buildr.Hinsight (checkHinsightGate, formatGateNote)
@@ -173,8 +179,7 @@ import Buildr.Theme
 import Buildr.Utf8 (readUtf8File, readUtf8Strict, writeFileAtomic)
 import Buildr.View (ViewMode (ViewDashboard), renderSparkline, renderTimeline, renderViewWithDimsAndCaps)
 import Control.Monad (when)
-import Data.ByteString qualified as BS (getContents, readFile)
-import Data.ByteString.Char8 qualified as BSC8 (lines)
+import Data.ByteString.Char8 qualified as BSC8 (hGetLine)
 import Data.ByteString.Lazy qualified as BSL (fromStrict, writeFile)
 import Data.Char (isDigit)
 import Data.List (intercalate)
@@ -197,7 +202,7 @@ import System.Exit
   , exitWith
   )
 import System.FilePath (takeDirectory, (</>))
-import System.IO (hIsTerminalDevice, stderr, stdin, stdout)
+import System.IO (Handle, IOMode (ReadMode), hIsEOF, hIsTerminalDevice, stderr, stdin, stdout, withFile)
 import System.Process
   ( CreateProcess (..)
   , StdStream (..)
@@ -496,15 +501,31 @@ runDoctorWith con = do
         then conOutLn con ("Environment usable with " <> T.pack (show warnings) <> " warning(s).")
         else conOutLn con "Environment is ready for buildr."
 
+-- | Streams an Event Protocol v1 JSONL trace line-by-line so large traces do
+-- not require buffering the entire raw file in memory (R-M05).
+validateHandle :: Handle -> IO StreamValidationResult
+validateHandle h = go emptyStreamValidator
+ where
+  go !esv = do
+    eof <- hIsEOF h
+    if eof
+      then pure (finishStreamValidator esv)
+      else do
+        line <- BSC8.hGetLine h
+        go (stepStreamValidator esv line)
+
 -- | Renders a slot-by-time lane timeline from a recorded Event Protocol v1 trace.
 runTimelineWith :: Console -> TimelineOpts -> IO ()
 runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
-  eContent <- tryIO (if filePath == "-" then BS.getContents else BS.readFile filePath)
-  content <- case eContent of
+  eVr <-
+    tryIO $
+      if filePath == "-"
+        then validateHandle stdin
+        else withFile filePath ReadMode validateHandle
+  vr <- case eVr of
     Left err -> conErrLn con ("buildr timeline: failed to read " <> T.pack filePath <> ": " <> T.pack (show err)) >> exitFailure
-    Right bs -> pure bs
-  let vr = validateEventLines (BSC8.lines content)
-      events = svrAcceptedEvents vr
+    Right r -> pure r
+  let events = svrAcceptedEvents vr
   mapM_ (\a -> conErrLn con ("buildr timeline: " <> a)) (take 10 (svrAnomalies vr))
   if null events
     then conErrLn con "buildr timeline: no valid Event Protocol v1 events decoded." >> exitFailure
@@ -527,13 +548,15 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
       exitWith (ExitFailure 2)
   | isLanes = runTimelineWith con (TimelineOpts filePath Nothing cliTheme) >> exitSuccess
   | otherwise = do
-      eContent <- tryIO (if filePath == "-" then BS.getContents else BS.readFile filePath)
-      content <- case eContent of
+      eVr <-
+        tryIO $
+          if filePath == "-"
+            then validateHandle stdin
+            else withFile filePath ReadMode validateHandle
+      vr <- case eVr of
         Left err -> conErrLn con ("buildr replay: failed to read " <> T.pack filePath <> ": " <> T.pack (show err)) >> exitFailure
-        Right bs -> pure bs
-      let rawLines = BSC8.lines content
-          vr = validateEventLines rawLines
-          events = svrAcceptedEvents vr
+        Right r -> pure r
+      let events = svrAcceptedEvents vr
       -- no silent loss: report malformed lines, unknown kinds, and protocol anomalies
       mapM_ (\a -> conErrLn con ("buildr replay: " <> a)) (take 10 (svrAnomalies vr))
       when (length (svrAnomalies vr) > 10) $

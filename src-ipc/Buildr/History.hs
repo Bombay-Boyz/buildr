@@ -56,6 +56,7 @@ import Data.List (sort, sortBy)
 import Data.List.NonEmpty qualified as NE
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Ord (Down (..), comparing)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -154,20 +155,26 @@ maxHistoryEntries :: Int
 maxHistoryEntries = 50000
 
 -- | Computes the median duration in milliseconds across recent runs.
--- Total and returns Nothing if no history is recorded.
+-- Uses the average of the two middle values (overflow-safe via 'Integer') for
+-- even-length histories. Total and returns 'Nothing' if no history is recorded.
 computeUsualTime :: HistoryKey -> HistoryCache -> Maybe Int64
 computeUsualTime key (HistoryCache m) = do
   entry <- Map.lookup key m
-  let ds = mthDurationsMs entry
-  case ds of
-    [] -> Nothing
-    _ ->
-      let sorted = sort ds
-          len = length sorted
-          mid = len `div` 2
-       in case drop mid sorted of
-            (medianVal : _) -> Just medianVal
-            [] -> Nothing
+  medianInt64 (mthDurationsMs entry)
+
+medianInt64 :: [Int64] -> Maybe Int64
+medianInt64 [] = Nothing
+medianInt64 xs =
+  let sorted = sort xs
+      len = length sorted
+      mid = len `div` 2
+   in if odd len
+        then case drop mid sorted of
+          (v : _) -> Just v
+          [] -> Nothing
+        else case drop (mid - 1) sorted of
+          (lo : hi : _) -> Just (fromIntegral ((toInteger lo + toInteger hi) `div` 2))
+          _ -> Nothing
 
 -- | Checks if observed duration is slower than usual (> 1.5x median).
 isOverrun :: Int64 -> Int64 -> Bool
@@ -197,23 +204,24 @@ rollingOriginPairs entry =
     [_] -> []
     (d0 : ds) -> go [d0] ds
  where
-  upperMedian xs =
-    let s = sort xs
-     in case drop (length s `div` 2) s of
-          (v : _) -> v
-          [] -> 0
   go _ [] = []
   go prior (actual : rest) =
-    let predMs = upperMedian prior
+    let predMs = fromMaybe 0 (medianInt64 prior)
      in (actual, predMs) : go (actual : prior) rest
 
 medianOf :: [Double] -> Maybe Double
 medianOf [] = Nothing
 medianOf xs =
   let s = sort xs
-   in case drop (length s `div` 2) s of
-        (v : _) -> Just v
-        [] -> Nothing
+      len = length s
+      mid = len `div` 2
+   in if odd len
+        then case drop mid s of
+          (v : _) -> Just v
+          [] -> Nothing
+        else case drop (mid - 1) s of
+          (lo : hi : _) -> Just ((lo + hi) / 2.0)
+          _ -> Nothing
 
 -- | Computes out-of-sample rolling-origin Median Absolute Error (MAE in ms)
 -- across all modules with at least 2 recorded runs ( B6).

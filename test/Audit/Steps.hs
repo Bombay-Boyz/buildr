@@ -50,11 +50,11 @@ runStep2ATests :: IO Bool
 runStep2ATests = do
   -- F-07: rolling-origin forecast error (predict strictly from prior runs)
   let k1 = HistoryKey "/p" "u" "A" "9.10" "3.16" "-O1" Nothing
-      -- newest-first: chronological [100, 100, 200] -> errors |100-100|=0, |200-100|=100
+      -- newest-first: chronological [100, 100, 200] -> errors |100-100|=0, |200-100|=100 -> median 50.0
       cStep = HistoryCache (Map.singleton k1 (ModuleTimingHistory [200, 100, 100] [0, 0, 0]))
       okF07 =
-        computeMedianAbsoluteError cStep == Just 100.0
-          && computeMedianAbsolutePercentageError cStep == Just 100.0
+        computeMedianAbsoluteError cStep == Just 50.0
+          && computeMedianAbsolutePercentageError cStep == Just 50.0
 
   -- F-08: parseHiDiffs flushes before switching dep; unknown cause never invented
   let hiTxt =

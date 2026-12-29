@@ -22,6 +22,7 @@ module Buildr.Hinsight
   , parseHoleFitsFromText
   , formatExplanation
   , applyHoleFitToFileChecked
+  , applyHoleFitInRoot
   ) where
 
 import Buildr.Analytics (ghcCode)
@@ -34,15 +35,16 @@ import Data.Bits (xor)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
 import Data.Char (isAlphaNum, isDigit)
-import Data.List (unsnoc)
+import Data.List (isPrefixOf, unsnoc)
 import Data.Maybe (mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as TE
 import Data.Word (Word64)
 import GHC.Generics (Generic)
-import System.Directory (doesFileExist, findExecutable)
+import System.Directory (canonicalizePath, doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
+import System.FilePath (normalise, splitDirectories)
 import System.Process (readProcessWithExitCode)
 import System.Timeout (timeout)
 
@@ -191,6 +193,19 @@ formatExplanation expl =
  where
   formatFit (HoleFit idx expr ty) =
     "      [" <> T.pack (show idx) <> "] " <> expr <> " :: " <> ty
+
+-- | Like 'applyHoleFitToFileChecked', but first verifies that the canonicalized
+-- target path remains strictly within @rootDir@ so traversal or symlink escapes
+-- are refused (R-L05).
+applyHoleFitInRoot :: FilePath -> Maybe Word64 -> FilePath -> SourceSpan -> HoleFit -> IO (Either Text ())
+applyHoleFitInRoot rootDir mExpectedHash path sp fit = do
+  ePaths <- trySync ((,) <$> canonicalizePath rootDir <*> canonicalizePath path)
+  case ePaths of
+    Left err -> pure (Left ("Failed to resolve path containment: " <> renderException err))
+    Right (canonRoot, canonTarget)
+      | not (splitDirectories (normalise canonRoot) `isPrefixOf` splitDirectories (normalise canonTarget)) ->
+          pure (Left ("Refusing to edit path outside project root: " <> T.pack path))
+      | otherwise -> applyHoleFitToFileChecked mExpectedHash canonTarget sp fit
 
 -- | Stale-safe, atomic typed-hole substitution:
 --   * verifies optional source FNV-1a snapshot hash;

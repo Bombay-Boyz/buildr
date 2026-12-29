@@ -77,7 +77,7 @@ import Buildr.Cli.Toolchain
   ( CompilerSupport (..)
   , GhcCapabilities (..)
   , HistoryCtx (hcCabalVersion, hcGhcVersion, hcJobs, hcOptLevel, hcProject)
-  , detectHistoryCtx
+  , detectHistoryCtxFor
   , probeGhcCapabilitiesFor
   , resolveCompanionBinary
   )
@@ -280,7 +280,8 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           hFlush humanH
           pure (BuildInfrastructureFailure (BuildrIpcError ipcErr))
         Right sessDir -> do
-          hctx <- detectHistoryCtx cabalArgs
+          let (mUserGhc, cabalArgsNoW) = extractCompilerOverride cabalArgs
+          hctx <- detectHistoryCtxFor mUserGhc cabalArgs
           buildHistPath <- defaultBuildHistoryPath
           buildHist <- loadBuildHistory buildHistPath (hcProject hctx)
           let buildHistMs = map bsWallMs buildHist
@@ -321,8 +322,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           absWrapperPath <- resolveCompanionBinary "buildr-ghc"
           let ghcLink = wrapBinDir </> ("ghc" <> exeExtension)
           ensureShim absWrapperPath ghcLink
-          let (mUserGhc, cabalArgsNoW) = extractCompilerOverride cabalArgs
-              userHasGhcPkg =
+          let userHasGhcPkg =
                 any
                   ( \a ->
                       a `elem` ["--with-ghc-pkg", "--with-hc-pkg"]
@@ -351,16 +351,29 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
             if userHasGhcPkg
               then pure []
               else do
+                let hcVer = T.unpack (hcGhcVersion hctx)
+                    verNames =
+                      ["ghc-pkg-" <> hcVer | hcVer /= "unknown" && not (null hcVer)]
+                        <> ["ghc-pkg"]
+                    findFirstExe [] = pure Nothing
+                    findFirstExe (c : cs) = do
+                      ok <- doesFileExist c
+                      if ok then pure (Just c) else findFirstExe cs
                 mSiblingPkg <- case mRealGhcPath of
                   Just p -> do
                     absReal <- canonicalizePath p
-                    let cand = takeDirectory absReal </> ("ghc-pkg" <> exeExtension)
-                    exists <- doesFileExist cand
-                    pure (if exists then Just cand else Nothing)
+                    findFirstExe [takeDirectory absReal </> (n <> exeExtension) | n <- verNames]
                   Nothing -> pure Nothing
                 mGhcPkgPath <- case mSiblingPkg of
                   Just s -> pure (Just s)
-                  Nothing -> findExecutable "ghc-pkg"
+                  Nothing -> do
+                    let findOnPath [] = pure Nothing
+                        findOnPath (n : ns) = do
+                          m <- findExecutable n
+                          case m of
+                            Just x -> pure (Just x)
+                            Nothing -> findOnPath ns
+                    findOnPath verNames
                 case mGhcPkgPath of
                   Just pkgPath -> do
                     absPkgPath <- canonicalizePath pkgPath

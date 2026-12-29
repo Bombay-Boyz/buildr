@@ -27,13 +27,19 @@ import Buildr.Event
   , UnitStyle (..)
   , ValueKind (..)
   , decodeEventLine
+  , emptyStreamValidator
   , encodeEventLine
+  , finishStreamValidator
   , mkEvent
+  , stepStreamValidator
+  , validateEventLines
   )
 import Buildr.Event.GhcParse (GhcStdoutLine (..), parseGhcStdoutLine)
 import Buildr.Export (renderChromeTrace, renderSarif)
 import Buildr.Grammar (GlyphSet (GlyphRichUnicode), asciiChromeOnly, pureDetectGlyphSet)
 import Buildr.Graph (parseGhcMakefileDeps)
+import Buildr.Hinsight (HoleFit (..), applyHoleFitInRoot)
+import Buildr.History (HistoryKey (..), computeUsualTime, emptyHistoryCache, insertTiming)
 import Buildr.Model
   ( BuildModel (bmDiagnosticRecords, bmGraphCoverage, bmStoreLogs)
   , DiagnosticRecord (..)
@@ -47,7 +53,7 @@ import Control.Exception (bracket)
 import Data.ByteString.Lazy.Char8 qualified as BSLC
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
-import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive, removeFile)
 import System.FilePath ((</>))
 
 runPhase1Tests :: IO Bool
@@ -191,7 +197,46 @@ runPhase1Tests = do
                 && GraphEdge (Just "B") "A" False `elem` es
             Nothing -> False
       )
-  let allChecks = checks <> [("IMP-D09 discoverUnitGraphWithGhc real ghc -M", ghcMOk)]
+  let hk = HistoryKey "p" "u" "M" "9.10" "3.16" "-O1" Nothing
+      hcEven = insertTiming hk 200 0 (insertTiming hk 100 0 emptyHistoryCache)
+      evenMedianOk = computeUsualTime hk hcEven == Just 150
+      rawStreamLines =
+        [ encodeEventLine (mkEvent 1 10 SrcBuildr ValueObserved (PayloadBuildStarted "0.1" "3.16" "9.10" "-O1" []))
+        , encodeEventLine (mkEvent 2 20 SrcGhc ValueObserved (PayloadUnitStarted "u1"))
+        ]
+      streamEqOk =
+        finishStreamValidator (foldl' stepStreamValidator emptyStreamValidator rawStreamLines)
+          == validateEventLines rawStreamLines
+  holeRootOk <-
+    bracket
+      (createDirectoryIfMissing True (tmpBase </> "buildr-hole-root") >> pure (tmpBase </> "buildr-hole-root"))
+      removeDirectoryRecursive
+      ( \rootDir ->
+          bracket
+            ( do
+                let outside = tmpBase </> "buildr-hole-outside.hs"
+                writeFile outside "y = _\n"
+                pure outside
+            )
+            removeFile
+            ( \outside -> do
+                let inside = rootDir </> "Inside.hs"
+                    sp = SourceSpan inside 1 5 1 6
+                    spOut = SourceSpan outside 1 5 1 6
+                    fit = HoleFit 1 "42" "Int"
+                writeFile inside "x = _\n"
+                rIn <- applyHoleFitInRoot rootDir Nothing inside sp fit
+                rOut <- applyHoleFitInRoot rootDir Nothing outside spOut fit
+                pure (rIn == Right () && case rOut of Left _ -> True; Right () -> False)
+            )
+      )
+  let allChecks =
+        checks
+          <> [ ("IMP-D09 discoverUnitGraphWithGhc real ghc -M", ghcMOk)
+             , ("R-L05 computeUsualTime even median", evenMedianOk)
+             , ("R-M05 streaming validator matches batch", streamEqOk)
+             , ("R-L05 applyHoleFitInRoot enforces containment", holeRootOk)
+             ]
       failed = [nm | (nm, ok) <- allChecks, not ok]
   if null failed
     then pure True

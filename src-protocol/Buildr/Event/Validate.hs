@@ -10,6 +10,10 @@
 module Buildr.Event.Validate
   ( StreamFinality (..)
   , StreamValidationResult (..)
+  , EventStreamValidator
+  , emptyStreamValidator
+  , stepStreamValidator
+  , finishStreamValidator
   , validateEventLines
   , validateEventStream
   ) where
@@ -76,6 +80,60 @@ isWorkPayload = \case
   PayloadSlotsChanged{} -> False
   _ -> True
 
+-- | Incremental strict validator state for line-by-line streaming reads (R-M05).
+data EventStreamValidator = EventStreamValidator
+  { esvLineNo :: !Int
+  , esvAccepted :: ![Event]
+  , esvAll :: ![Event]
+  , esvAnoms :: ![Text]
+  , esvMalformed :: !Int
+  , esvUnknown :: !Int
+  , esvPrevSeq :: !(Maybe Int64)
+  , esvPrevT :: !(Maybe Int64)
+  , esvSawStart :: !Bool
+  , esvSawWork :: !Bool
+  , esvSawDone :: !Bool
+  }
+
+-- | Initial empty state for incremental Protocol v1 validation.
+emptyStreamValidator :: EventStreamValidator
+emptyStreamValidator =
+  EventStreamValidator 0 [] [] [] 0 0 Nothing Nothing False False False
+
+-- | Feeds one raw JSONL line into the incremental validator.
+stepStreamValidator :: EventStreamValidator -> BS.ByteString -> EventStreamValidator
+stepStreamValidator esv bs =
+  let lineNo = esvLineNo esv + 1
+      st0 =
+        ( esvAccepted esv
+        , esvAll esv
+        , esvAnoms esv
+        , esvMalformed esv
+        , esvUnknown esv
+        , esvPrevSeq esv
+        , esvPrevT esv
+        , esvSawStart esv
+        , esvSawWork esv
+        , esvSawDone esv
+        )
+      (acc, allEvs, anoms, mal, unk, pSeq, pT, sawStart, sawWork, sawDone) = stepLine st0 lineNo bs
+   in EventStreamValidator lineNo acc allEvs anoms mal unk pSeq pT sawStart sawWork sawDone
+
+-- | Finalizes an incremental stream validation into a 'StreamValidationResult'.
+finishStreamValidator :: EventStreamValidator -> StreamValidationResult
+finishStreamValidator esv =
+  let finality
+        | esvMalformed esv > 0 = StreamIncomplete ("stream contains " <> T.pack (show (esvMalformed esv)) <> " malformed JSON line(s)")
+        | not (esvSawDone esv) = StreamIncomplete "stream ended without BuildDone"
+        | otherwise = StreamComplete
+   in StreamValidationResult
+        (reverse (esvAccepted esv))
+        (reverse (esvAll esv))
+        (reverse (esvAnoms esv))
+        finality
+        (esvUnknown esv)
+        (esvMalformed esv)
+
 -- | Strictly validates raw JSONL lines against Protocol v1 rules:
 -- @v == 1@, strictly increasing @seq > 0@, non-negative @t@ (timestamp regressions
 -- are recorded as anomalies but never drop events so replay matches live order),
@@ -84,34 +142,33 @@ isWorkPayload = \case
 -- validated on common envelope fields then skipped with anomaly, malformed JSON
 -- marks stream 'StreamIncomplete'.
 validateEventLines :: [BS.ByteString] -> StreamValidationResult
-validateEventLines rawLines =
-  let (acc, allEvs, anoms, malformed, unk, _pSeq, _pT, _sawStart, _sawWork, sawDone) =
-        foldl' step ([], [], [], 0 :: Int, 0 :: Int, Nothing :: Maybe Int64, Nothing :: Maybe Int64, False, False, False) (zip [1 :: Int ..] rawLines)
-      finality
-        | malformed > 0 = StreamIncomplete ("stream contains " <> T.pack (show malformed) <> " malformed JSON line(s)")
-        | not sawDone = StreamIncomplete "stream ended without BuildDone"
-        | otherwise = StreamComplete
-   in StreamValidationResult (reverse acc) (reverse allEvs) (reverse anoms) finality unk malformed
+validateEventLines = finishStreamValidator . foldl' stepStreamValidator emptyStreamValidator
+
+stepLine ::
+  ([Event], [Event], [Text], Int, Int, Maybe Int64, Maybe Int64, Bool, Bool, Bool) ->
+  Int ->
+  BS.ByteString ->
+  ([Event], [Event], [Text], Int, Int, Maybe Int64, Maybe Int64, Bool, Bool, Bool)
+stepLine st@(acc, allEvs, anoms, mal, unk, pSeq, pT, sawStart, sawWork, sawDone) lineNo bs
+  | BS.all (\w -> w == 32 || w == 9 || w == 13 || w == 10) bs = st
+  | otherwise =
+      case decodeStrict bs :: Maybe Aeson.Value of
+        Nothing ->
+          (acc, allEvs, ("line " <> showT lineNo <> ": malformed JSON") : anoms, mal + 1, unk, pSeq, pT, sawStart, sawWork, sawDone)
+        Just val ->
+          case decodeStrict bs :: Maybe Event of
+            Just ev ->
+              acceptEvent ev
+            Nothing ->
+              case extractKind val of
+                Just k
+                  | k `notElem` knownEventKinds ->
+                      if hasValidEnvelope val
+                        then (acc, allEvs, ("line " <> showT lineNo <> ": unknown event kind '" <> k <> "' ignored") : anoms, mal, unk + 1, pSeq, pT, sawStart, sawWork, sawDone)
+                        else (acc, allEvs, ("line " <> showT lineNo <> ": unknown event kind '" <> k <> "' has invalid envelope") : anoms, mal + 1, unk, pSeq, pT, sawStart, sawWork, sawDone)
+                _ ->
+                  (acc, allEvs, ("line " <> showT lineNo <> ": invalid Event Protocol v1 record") : anoms, mal + 1, unk, pSeq, pT, sawStart, sawWork, sawDone)
  where
-  step st@(acc, allEvs, anoms, mal, unk, pSeq, pT, sawStart, sawWork, sawDone) (lineNo, bs)
-    | BS.all (\w -> w == 32 || w == 9 || w == 13 || w == 10) bs = st
-    | otherwise =
-        case decodeStrict bs :: Maybe Aeson.Value of
-          Nothing ->
-            (acc, allEvs, ("line " <> showT lineNo <> ": malformed JSON") : anoms, mal + 1, unk, pSeq, pT, sawStart, sawWork, sawDone)
-          Just val ->
-            case decodeStrict bs :: Maybe Event of
-              Just ev ->
-                acceptEvent st lineNo ev
-              Nothing ->
-                case extractKind val of
-                  Just k
-                    | k `notElem` knownEventKinds ->
-                        if hasValidEnvelope val
-                          then (acc, allEvs, ("line " <> showT lineNo <> ": unknown event kind '" <> k <> "' ignored") : anoms, mal, unk + 1, pSeq, pT, sawStart, sawWork, sawDone)
-                          else (acc, allEvs, ("line " <> showT lineNo <> ": unknown event kind '" <> k <> "' has invalid envelope") : anoms, mal + 1, unk, pSeq, pT, sawStart, sawWork, sawDone)
-                  _ ->
-                    (acc, allEvs, ("line " <> showT lineNo <> ": invalid Event Protocol v1 record") : anoms, mal + 1, unk, pSeq, pT, sawStart, sawWork, sawDone)
   extractKind (Aeson.Object o) =
     case Aeson.fromJSON (fromMaybe Aeson.Null (KM.lookup "kind" o)) of
       Aeson.Success (k :: Text) -> Just k
@@ -122,7 +179,7 @@ validateEventLines rawLines =
         isStr k = case KM.lookup k o of Just (Aeson.String _) -> True; _ -> False
      in isInt "v" && isInt "seq" && isInt "t" && isStr "src" && isStr "valueKind"
   hasValidEnvelope _ = False
-  acceptEvent (acc, allEvs, anoms, mal, unk, pSeq, pT, sawStart, sawWork, sawDone) lineNo ev =
+  acceptEvent ev =
     let vOk = eventVersion ev == currentProtocolVersion
         s = eventSeq ev
         t = eventTimestamp ev
