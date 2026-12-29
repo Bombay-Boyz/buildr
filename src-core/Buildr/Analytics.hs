@@ -72,6 +72,8 @@ import Buildr.Model
   , bmFinality
   )
 import Data.Int (Int64)
+import Data.IntMap.Strict qualified as IM
+import Data.IntSet qualified as IS
 import Data.List (sortBy, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -436,18 +438,66 @@ groupDiagnostics excerpts recs =
       (_, _, revGroups) = foldl' step (Map.empty, 1 :: Int, []) sorted
    in reverse revGroups
 
--- | Computes transitive dependent count per module inside each unit using BFS over a map.
+-- | Computes transitive dependent count per module inside each unit.
+-- Maps keys to compact @Int@ IDs and runs reverse-topological @IntSet@ DP on
+-- DAGs (word-level bitwise union, orders of magnitude faster than per-node
+-- @Set ModuleKey@ BFS); falls back to BFS only when cycles exist.
 computeBlockedCounts :: [(ModuleKey, [ModuleKey])] -> Map ModuleKey Int
 computeBlockedCounts revEdges =
   let revAdj = Map.fromListWith (<>) revEdges
-      countFrom start =
-        let go visited Empty = Set.size visited - 1
+      keys = Set.toAscList (Set.fromList (Map.keys revAdj <> concat (Map.elems revAdj)))
+      n = length keys
+      keyToId = Map.fromList (zip keys [0 .. n - 1])
+      adjInt =
+        IM.fromList
+          [ (i, [j | tgt <- Map.findWithDefault [] k revAdj, Just j <- [Map.lookup tgt keyToId]])
+          | (i, k) <- zip [0 .. n - 1] keys
+          ]
+      outDeg0 = IM.fromList [(i, length (IM.findWithDefault [] i adjInt)) | i <- [0 .. n - 1]]
+      -- Forward adjacency (dependent -> deps) so Kahn propagates from leaves up to roots.
+      fwdInt = IM.fromListWith (<>) [(j, [i]) | (i, js) <- IM.toList adjInt, j <- js]
+      ready0 = [i | (i, d) <- IM.toList outDeg0, d == 0]
+      kahn acc _ [] = reverse acc
+      kahn acc deg (q : qs) =
+        let (deg', nextReady) =
+              foldl'
+                ( \(dg, nr) p ->
+                    let d' = IM.findWithDefault 0 p dg - 1
+                     in (IM.insert p d' dg, if d' == 0 then p : nr else nr)
+                )
+                (deg, qs)
+                (IM.findWithDefault [] q fwdInt)
+         in kahn (q : acc) deg' nextReady
+      revOrder = kahn [] outDeg0 ready0
+      bfsCount start =
+        let go visited Empty = IS.size visited - 1
             go visited (q :<| qs) =
-              let nexts = [n | n <- Map.findWithDefault [] q revAdj, Set.notMember n visited]
-                  visited' = foldl' (flip Set.insert) visited nexts
+              let nexts = [v | v <- IM.findWithDefault [] q adjInt, not (IS.member v visited)]
+                  visited' = foldl' (flip IS.insert) visited nexts
                in go visited' (qs <> Seq.fromList nexts)
-         in go (Set.singleton start) (Seq.singleton start)
-   in Map.fromList [(k, max 0 (countFrom k)) | k <- Map.keys revAdj]
+         in go (IS.singleton start) (Seq.singleton start)
+   in if length revOrder == n
+        then
+          let descMap =
+                foldl'
+                  ( \dm u ->
+                      let children = IM.findWithDefault [] u adjInt
+                          ds = IS.unions [IS.insert v (IM.findWithDefault IS.empty v dm) | v <- children]
+                       in IM.insert u ds dm
+                  )
+                  IM.empty
+                  revOrder
+           in Map.fromList
+                [ (k, IS.size (IM.findWithDefault IS.empty i descMap))
+                | (i, k) <- zip [0 .. n - 1] keys
+                , Map.member k revAdj
+                ]
+        else
+          Map.fromList
+            [ (k, max 0 (bfsCount i))
+            | (i, k) <- zip [0 .. n - 1] keys
+            , Map.member k revAdj
+            ]
 
 -- | Derives honest 'ModuleStateView' keeping unit outcome consistent.
 -- Pending modules in a successfully completed unit become 'MsvUpToDate'.
