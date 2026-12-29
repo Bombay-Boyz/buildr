@@ -38,7 +38,7 @@ import Control.Monad (replicateM, unless, when)
 import Data.Bits ((.|.))
 import Data.ByteString qualified as BS
 import Data.Char (toLower)
-import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Word (Word32, Word64)
 import Foreign.C.Types (CULong)
@@ -147,27 +147,8 @@ peekPipeStatus handle_ =
 -- | Reads up to 4096 bytes from an overlapped Named Pipe handle with 0% idle
 -- CPU while waiting. Cancels pending kernel I/O safely before releasing stack
 -- buffers if an async exception interrupts the read.
-recvPipe :: IORef Bool -> HANDLE -> IO BS.ByteString
-recvPipe firstRef handle_ = do
-  isFirst <- readIORef firstRef
-  writeIORef firstRef False
-  let finishChunk bs errCode
-        | isFirst && BS.null bs = do
-            (pOk, avail, pErr) <- peekPipeStatus handle_
-            hPutStrLn
-              stderr
-              ( "buildr-ipc: first read returned EOF (err="
-                  <> show errCode
-                  <> ", peekOk="
-                  <> show pOk
-                  <> ", avail="
-                  <> show avail
-                  <> ", peekErr="
-                  <> show pErr
-                  <> ")"
-              )
-            pure BS.empty
-        | otherwise = pure bs
+recvPipe :: HANDLE -> IO BS.ByteString
+recvPipe handle_ =
   bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
     allocaBytes 4096 $ \buf ->
       alloca $ \(nReadPtr :: Ptr CULong) ->
@@ -178,14 +159,14 @@ recvPipe firstRef handle_ = do
             poke errPtr 0
             ok <- c_ReadFileErr handle_ buf 4096 nReadPtr ov errPtr
             if ok /= 0
-              then readChunk buf nReadPtr >>= (`finishChunk` (0 :: Word32))
+              then readChunk buf nReadPtr
               else do
                 e <- peek errPtr
                 case e of
-                  234 -> readChunk buf nReadPtr >>= (`finishChunk` e) -- ERROR_MORE_DATA
-                  109 -> finishChunk BS.empty e -- ERROR_BROKEN_PIPE (true EOF)
-                  233 -> finishChunk BS.empty e -- ERROR_PIPE_NOT_CONNECTED (EOF)
-                  997 -> waitRead finishChunk ev buf nReadPtr errPtr ov -- ERROR_IO_PENDING
+                  234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
+                  109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
+                  233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
+                  997 -> waitRead ev buf nReadPtr errPtr ov -- ERROR_IO_PENDING
                   _ -> ioError (userError ("ReadFile failed: " <> show e))
  where
   readChunk buf nReadPtr = do
@@ -199,7 +180,7 @@ recvPipe firstRef handle_ = do
     poke errPtr 0
     _ <- c_GetOverlappedResultErr handle_ ov nReadPtr 1 errPtr
     pure ()
-  waitRead finishChunk ev buf nReadPtr errPtr ov =
+  waitRead ev buf nReadPtr errPtr ov =
     let loop = do
           w <- c_WaitForSingleObject ev 25
           if w == 258 -- WAIT_TIMEOUT: check for AsyncCancelled promptly (<= 25 ms)
@@ -209,13 +190,13 @@ recvPipe firstRef handle_ = do
               poke errPtr 0
               ok <- c_GetOverlappedResultNowErr handle_ ov nReadPtr 0 errPtr
               if ok /= 0
-                then readChunk buf nReadPtr >>= (`finishChunk` (0 :: Word32))
+                then readChunk buf nReadPtr
                 else do
                   e <- peek errPtr
                   case e of
-                    234 -> readChunk buf nReadPtr >>= (`finishChunk` e) -- ERROR_MORE_DATA
-                    109 -> finishChunk BS.empty e -- ERROR_BROKEN_PIPE
-                    233 -> finishChunk BS.empty e -- ERROR_PIPE_NOT_CONNECTED
+                    234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
+                    109 -> pure BS.empty -- ERROR_BROKEN_PIPE
+                    233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED
                     _ -> ioError (userError ("GetOverlappedResult(read) failed: " <> show e))
      in loop `onException` cancelPending ov nReadPtr errPtr
 
@@ -398,9 +379,8 @@ listenEndpoint name = do
             case nextE of
               Right nextH -> atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
               Left _ -> pure ()
-      wrapAccepted handle_ = do
-        firstRef <- newIORef True
-        pure (PlatformConn (recvPipe firstRef handle_) (ignoreSync (closeHandle handle_)))
+      wrapAccepted handle_ =
+        pure (PlatformConn (recvPipe handle_) (ignoreSync (closeHandle handle_)))
       acceptOne = acceptOneRetry (0 :: Int)
       acceptOneRetry consecErrs = do
         stopping0 <- readIORef stoppingRef
