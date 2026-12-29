@@ -350,6 +350,8 @@ data BuildReport = BuildReport
   , brUsualBuildSamples :: !Int
   , brComparisonLine :: !(Maybe Text)
   , brGraphComplete :: !Bool
+  , brLinking :: ![(UnitId, Text)]
+  , brCabalLogs :: ![Text]
   , brAnomalies :: ![Text]
   , brUnresolvedUnits :: ![(UnitId, Int)]
   }
@@ -586,6 +588,8 @@ buildReport opts model =
         , brUsualBuildSamples = aoUsualBuildSamples opts
         , brComparisonLine = aoComparisonLine opts
         , brGraphComplete = graphComplete
+        , brLinking = Map.toAscList (bmLinking model)
+        , brCabalLogs = reverse (bmCabalLogs model)
         , brAnomalies = reverse (bmAnomalies model)
         , brUnresolvedUnits = Map.toAscList (bmUnresolved model)
         }

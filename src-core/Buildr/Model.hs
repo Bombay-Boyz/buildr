@@ -210,6 +210,8 @@ data BuildModel = BuildModel
   -- not applied, with occurrence counts (no silent first-match).
   , bmStartedMeta :: !(Maybe BuildStartedMeta)
   , bmGraphCoverage :: !(Map UnitId GraphCoverage)
+  , bmLinking :: !(Map UnitId Text)
+  , bmCabalLogs :: ![Text]
   , bmAnomalies :: ![Text]
   }
   deriving stock (Eq, Show)
@@ -255,6 +257,8 @@ initialModel =
     , bmUnresolved = Map.empty
     , bmStartedMeta = Nothing
     , bmGraphCoverage = Map.empty
+    , bmLinking = Map.empty
+    , bmCabalLogs = []
     , bmAnomalies = []
     }
 
@@ -727,11 +731,14 @@ applyPayload model ev = case eventPayload ev of
      in if null mismatches
           then model1
           else recordAnomaly ("BuildDone count mismatch for: " <> T.intercalate ", " mismatches) model1
-  PayloadOpaque _ stream _ cls
+  PayloadLinking uid tgt ->
+    model{bmLinking = Map.insert (resolvedUid (UnitId uid) model) tgt (bmLinking model)}
+  PayloadOpaque _ stream lines' cls
     | "unrecognised-" `T.isPrefixOf` cls ->
         recordAnomaly ("Unrecognised GHC " <> stream <> " output (" <> cls <> ")") model
+    | cls == "cabal-stdout" ->
+        model{bmCabalLogs = take 20 (reverse lines' <> bmCabalLogs model)}
     | otherwise -> model
-  _ -> model
  where
   applyUnitFailure uid code logPath m =
     case resolveUnitRef uid (bmUnits m) of

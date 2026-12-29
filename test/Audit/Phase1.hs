@@ -9,7 +9,7 @@ module Audit.Phase1
   ( runPhase1Tests
   ) where
 
-import Buildr.Analytics (buildReport, defaultAnalyticsOptions)
+import Buildr.Analytics (BuildReport (brCabalLogs, brLinking), buildReport, defaultAnalyticsOptions)
 import Buildr.Caps (TerminalDimensions (tdCols), defaultCaps, defaultDimensions)
 import Buildr.Editor (LspPosition (..), LspRange (..), pathToFileUri, spanToLspRange)
 import Buildr.Event
@@ -127,6 +127,19 @@ runPhase1Tests = do
     -- R-M25: Mosaic returns empty string when cols <= 0
     rm25Ok = renderMosaicViewWithDimsAndCaps defaultCaps rasikaTheme (defaultDimensions{tdCols = 0}) evModel == ""
 
+    -- IMP-A03 / IMP-R03a: PayloadLinking & cabal-stdout flow into BuildReport
+    mLinkLog =
+      foldEvents
+        initialModel
+        [ mkEvent 1 10 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u1 "pkg" "0.1" "lib" StyleLocal [] Nothing])
+        , mkEvent 2 20 SrcGhc ValueObserved (PayloadLinking (unUnitId u1) "dist/build/app")
+        , mkEvent 3 30 SrcCabal ValueObserved (PayloadOpaque Nothing "stdout" ["Resolving dependencies..."] "cabal-stdout")
+        ]
+    rLinkLog = buildReport defaultAnalyticsOptions mLinkLog
+    linkAndCabalOk =
+      brLinking rLinkLog == [(u1, "dist/build/app")]
+        && brCabalLogs rLinkLog == ["Resolving dependencies..."]
+
     checks =
       [ ("IMP-D09 parseGhcMakefileDeps continuations/.hi/.hi-boot", impD09Ok)
       , ("IMP-R03b/R-M25 asciiChromeOnly & lowercase UTF-8 locale", impR03bOk)
@@ -134,6 +147,7 @@ runPhase1Tests = do
       , ("R-M23 GhcParse balanced parens & 0<k<=n", rm23Ok)
       , ("R-M24 Editor URI/clamp, Export SARIF/tid/UnitStopped, Model resolvedUid", rm24Ok)
       , ("R-M25 Mosaic returns empty when cols <= 0", rm25Ok)
+      , ("IMP-A03/IMP-R03a linking & cabal stdout in BuildReport", linkAndCabalOk)
       ]
     failed = [nm | (nm, ok) <- checks, not ok]
   if null failed

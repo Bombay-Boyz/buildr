@@ -287,6 +287,12 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
             emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stdout" [raw] (unrecognisedClassTag kind))
             -- Always forward unrecognised stdout lines verbatim for wrapper transparency (R-H10).
             TIO.putStrLn sanOut >> hFlush stdout
+          OutProse prose
+            | Just rest <- T.stripPrefix "Linking " (T.stripStart prose) -> do
+                let target = T.stripEnd (T.dropWhileEnd (== '.') rest)
+                unless (T.null target) $
+                  emit ValueObserved (PayloadLinking (unUnitId unitId) target)
+                TIO.putStrLn sanOut >> hFlush stdout
           _ -> TIO.putStrLn sanOut >> hFlush stdout -- everything else, or a dump the user asked for
 
   -- The timing dump is ours to hide only if the user did not ask for it

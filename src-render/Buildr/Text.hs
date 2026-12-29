@@ -58,6 +58,8 @@ renderBuildReportText caps rep =
       <> analyticsLines
       <> unitLines
       <> diagLines
+      <> linkLines
+      <> cabalLogLines
       <> anomalyLines
  where
   outcomeWord = case brFinality rep of
@@ -204,6 +206,16 @@ renderBuildReportText caps rep =
             else 1
         caretLine = "       │ " <> T.replicate (col - 1) " " <> T.replicate width "^"
      in if showCarets then [base, caretLine] else [base]
+
+  linkLines =
+    if null (brLinking rep)
+      then []
+      else "" : "Linking:" : map (\(u, tgt) -> "  " <> san (unUnitId u) <> " → " <> san tgt) (brLinking rep)
+
+  cabalLogLines =
+    if null (brCabalLogs rep)
+      then []
+      else "" : "Cabal output:" : map (\l -> "  " <> san l) (brCabalLogs rep)
 
   anomalyLines =
     let items =

@@ -15,7 +15,9 @@ module Buildr.Cli.Build.Plan
   , gatedEvent
   , openPlanGate
   , deferredPlanLoader
+  , deferredPlanLoaderFrom
   , discoverLocalUnitGraphs
+  , discoverLocalUnitGraphsFrom
   ) where
 
 import Buildr.Event
@@ -153,22 +155,23 @@ openPlanGate (PlanGate v) handler applyPlan = uninterruptibleMask_ $ do
       mapM_ handler q
       modifyMVar_ v (const (pure GateOpen))
 
--- | Waits for the running @cabal build@ to write a new plan.json (newer than
--- @before@) that parses, then opens the gate with it. If no new plan appears
--- within 1.5 s the existing one is used: cabal does not rewrite an unchanged
--- plan. Cancelled by the caller when cabal exits.
+-- | Waits for the running @cabal build@ to write a new plan.json at @defaultPlanPath@.
 deferredPlanLoader :: Maybe UTCTime -> ([PlanUnit] -> IO ()) -> IO ()
-deferredPlanLoader before open = go (0 :: Int)
+deferredPlanLoader = deferredPlanLoaderFrom defaultPlanPath
+
+-- | Waits for the running @cabal build@ to write a new plan.json at @planPath@ (R-M02).
+deferredPlanLoaderFrom :: FilePath -> Maybe UTCTime -> ([PlanUnit] -> IO ()) -> IO ()
+deferredPlanLoaderFrom planPath before open = go (0 :: Int)
  where
   go n = do
-    t <- planModTime defaultPlanPath
+    t <- planModTime planPath
     let newer = case (t, before) of
           (Just a, Just b) -> a > b
           (Just _, Nothing) -> True
           _ -> False
     if newer || (n >= 50 && isJust t)
       then do
-        r <- loadPlanJson defaultPlanPath
+        r <- loadPlanJson planPath
         case r of
           Right us -> open us
           Left _ -> threadDelay 30000 >> go (n + 1) -- still being written
@@ -179,11 +182,15 @@ planModTime p = do
   e <- doesFileExist p
   if e then either (const Nothing) Just <$> tryIO (getModificationTime p) else pure Nothing
 
--- | Upfront discovery of module dependency graphs for local Cabal units.
+-- | Upfront discovery of module dependency graphs using 'defaultPlanPath'.
 discoverLocalUnitGraphs :: [PlanUnit] -> IO [Event]
-discoverLocalUnitGraphs units = do
+discoverLocalUnitGraphs = discoverLocalUnitGraphsFrom defaultPlanPath
+
+-- | Upfront discovery of module dependency graphs for local Cabal units from @planPath@ (R-M02, R-L03).
+discoverLocalUnitGraphsFrom :: FilePath -> [PlanUnit] -> IO [Event]
+discoverLocalUnitGraphsFrom planPath units = do
   let localUnits = filter (\u -> puStyle u == StyleLocal) units
-  pkgDirs <- loadLocalPackageDirs defaultPlanPath
+  pkgDirs <- loadLocalPackageDirs planPath
   fmap concat (mapM (discoverForUnit pkgDirs) localUnits)
  where
   -- Where the component's sources are: the package directory from
@@ -206,6 +213,8 @@ discoverLocalUnitGraphs units = do
           comp
             | "exe:" `T.isPrefixOf` comp -> [T.unpack (T.drop 4 comp), "app", "exe", "src"]
             | "test:" `T.isPrefixOf` comp -> [T.unpack (T.drop 5 comp), "test", "tests"]
+            | "bench:" `T.isPrefixOf` comp -> [T.unpack (T.drop 6 comp), "bench", "benchmarks"]
+            | "flib:" `T.isPrefixOf` comp -> [T.unpack (T.drop 5 comp), "src", "flib"]
             | otherwise -> ["src"]
         candidates = map (pkgDir </>) (fromMaybe guessed fromCabal)
     dirsExist <- filterM doesDirectoryExist candidates

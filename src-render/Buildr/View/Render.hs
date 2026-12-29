@@ -269,6 +269,14 @@ renderBuildOverview rep =
            then ["Phases —"]
            else "Phases (reported sum)" : map (\p -> "  " <> san (prName p) <> "  " <> formatMsPrecise (prTimeMs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 6 (brPhaseTotals rep))
        )
+    <> ( if null (brLinking rep)
+           then []
+           else "" : "Linking" : map (\(u, tgt) -> "  " <> san (unUnitId u) <> " → " <> san tgt) (take 6 (brLinking rep))
+       )
+    <> ( if null (brCabalLogs rep)
+           then []
+           else "" : "Cabal output" : map (\l -> "  " <> san l) (take 8 (brCabalLogs rep))
+       )
 
 renderCriticalPathInspector :: BuildReport -> [Text]
 renderCriticalPathInspector rep = case brCriticalPath rep of

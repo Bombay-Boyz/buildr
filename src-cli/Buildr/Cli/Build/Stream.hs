@@ -21,7 +21,7 @@ import Buildr.Cli.Tui (LiveConsole, consolePrintAbove)
 import Buildr.Event
   ( DiagnosticPayload (diagHints, diagMessage, diagSpan)
   , Event (eventPayload)
-  , EventPayload (PayloadDiagnostic, PayloadModuleFinished)
+  , EventPayload (PayloadDiagnostic, PayloadModuleFinished, PayloadOpaque)
   , EventSource (SrcCabal)
   , ModuleName (unModuleName)
   , SourceSpan (spanFile)
@@ -138,7 +138,14 @@ readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef = do
         nowNs <- getMonotonicTimeNSec
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
         handler ev
-      Nothing -> pure ()
+      Nothing
+        | viewMode /= ViewPlain
+        , not (T.null (T.strip line))
+        , T.strip line /= "Up to date" -> do
+            nowNs <- getMonotonicTimeNSec
+            let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved (PayloadOpaque Nothing "stdout" [safeLine] "cabal-stdout")
+            handler ev
+        | otherwise -> pure ()
     readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef
 
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus

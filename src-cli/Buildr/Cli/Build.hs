@@ -54,8 +54,9 @@ import Buildr.Cli.Build.Finalize
   , runBuildResultToExitCode
   )
 import Buildr.Cli.Build.Plan
-  ( deferredPlanLoader
+  ( deferredPlanLoaderFrom
   , discoverLocalUnitGraphs
+  , discoverLocalUnitGraphsFrom
   , ensureShim
   , gatedEvent
   , newPlanGate
@@ -252,7 +253,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           m0 = foldEvents initialModel ([planEvent | isJust upfront] <> [slotsEvent])
 
       -- Discover upfront module dependency graph for local units
-      graphEvents <- if isJust upfront then discoverLocalUnitGraphs units else pure []
+      graphEvents <- if isJust upfront then discoverLocalUnitGraphsFrom planPath units else pure []
       let m1 = foldEvents m0 graphEvents
 
       -- Single writer of the trace and JSON sink; seq is stamped in write order.
@@ -412,7 +413,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 writeIORef unitMetaRef (Map.fromList [(puId pu, pu) | pu <- us])
                 planNow <- getMonotonicTimeNSec
                 let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
-                ges <- discoverLocalUnitGraphs us
+                ges <- discoverLocalUnitGraphsFrom planPath us
                 forM_ (pe : ges) $ \e -> modifyMVar_ modelVar (pure . (`applyEvent` e)) >> logEvent e
               finalizePlan mLoader = do
                 mapM_ cancel mLoader
@@ -576,7 +577,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                           (_, Just hOut, mErr, ph) -> do
                             mapM_ tolerantInput (hOut : maybe [] pure mErr)
                             withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
-                              withAsync (unless (isJust upfront) (deferredPlanLoader planBefore openWith)) $ \loader ->
+                              withAsync (unless (isJust upfront) (deferredPlanLoaderFrom planPath planBefore openWith)) $ \loader ->
                                 withAsync (readCabalStdout sanPol humanH gated hOut (if useBrick then ViewDashboard else viewMode) nonTtyNoteRef) $ \cabalWorker -> do
                                   res <- finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker cabalWorker ph
                                   when useBrick $ do
@@ -585,7 +586,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                   pure res
                           (_, Nothing, mErr, ph) -> do
                             withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
-                              withAsync (unless (isJust upfront) (deferredPlanLoader planBefore openWith)) $ \loader ->
+                              withAsync (unless (isJust upfront) (deferredPlanLoaderFrom planPath planBefore openWith)) $ \loader ->
                                 withAsync (pure ()) $ \noopWorker -> do
                                   res <- finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker noopWorker ph
                                   when useBrick $ do
