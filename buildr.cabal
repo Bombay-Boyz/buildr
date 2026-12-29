@@ -349,6 +349,7 @@ test-suite buildr-test
         Audit.Tier2
         Audit.Tier3
         Audit.Tier4
+        Audit.Tier5
         Audit.Tufte
         TestPaths
     hs-source-dirs:   test

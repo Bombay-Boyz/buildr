@@ -23,6 +23,7 @@ module Buildr.Cli.Build
   , attachFailedStoreLogs
   , discoverLocalUnitGraphs
   , planIsFresh
+  , resolvePlanPath
   , readCabalStdout
   , lookupModule
   , onIpcEvent
@@ -121,7 +122,7 @@ import Buildr.History
   )
 import Buildr.Ipc (createPrivateSessionDir, sessionEndpoint, startIpcServer, stopIpcServerReport)
 import Buildr.Model (BuildModel (bmDiagnosticRecords), applyEvent, foldEvents, initialModel)
-import Buildr.Plan (defaultPlanPath, loadPlanJson)
+import Buildr.Plan (loadPlanJson)
 import Buildr.Signal
   ( forwardAbortSignals
   , withProcessGroupSignals
@@ -140,6 +141,7 @@ import Control.Exception (bracket)
 import Control.Monad (forM_, unless, void, when)
 import Data.ByteString qualified as BS (hPut)
 import Data.ByteString.Lazy qualified as BSL (writeFile)
+import Data.Char (toLower)
 import Data.Either (fromRight)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
@@ -174,6 +176,22 @@ runBuild opts@(BuildOpts _ _ _ _ jsonSink recordFile _ _ _ _ _ _ _) =
       pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
     Right () -> runBuildValidated opts
 
+-- | Resolves @plan.json@ path honoring Cabal @--builddir@ and @--project-dir@ flags (R-M02).
+resolvePlanPath :: [String] -> FilePath
+resolvePlanPath args =
+  let (mBuildDir, mProjDir) = scanDirs Nothing Nothing args
+      baseDir = fromMaybe "dist-newstyle" mBuildDir
+      root = fromMaybe "." mProjDir
+   in if null root || root == "." then baseDir </> "cache" </> "plan.json" else root </> baseDir </> "cache" </> "plan.json"
+ where
+  scanDirs bd pd [] = (bd, pd)
+  scanDirs _ pd ("--builddir" : v : rest) = scanDirs (Just v) pd rest
+  scanDirs bd _ ("--project-dir" : v : rest) = scanDirs bd (Just v) rest
+  scanDirs bd pd (tok : rest)
+    | "--builddir=" `T.isPrefixOf` T.pack tok = scanDirs (Just (drop 11 tok)) pd rest
+    | "--project-dir=" `T.isPrefixOf` T.pack tok = scanDirs bd (Just (drop 14 tok)) rest
+    | otherwise = scanDirs bd pd rest
+
 runBuildValidated :: BuildOpts -> IO BuildRunResult
 runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile _themeNameOpt targets cabalArgs fullSummary noWait) = do
   startNs <- getMonotonicTimeNSec
@@ -182,6 +200,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
   let nonTtyFallback = not outTty && jsonSink /= Just "-" && reqViewMode /= ViewPlain && reqViewMode /= ViewLinear
       viewMode = if nonTtyFallback then ViewPlain else reqViewMode
       useBrick = outTty && inTty && jsonSink /= Just "-" && not noWait
+      planPath = resolvePlanPath cabalArgs
   nonTtyNoteRef <- if nonTtyFallback then Just <$> newIORef False else pure Nothing
   let outPlan = makeOutputPlan jsonSink viewMode outTty
       humanH = opHumanHandle outPlan
@@ -191,9 +210,9 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
   --    Otherwise there is no separate `cabal build --dry-run` any more: cabal
   --    build itself writes plan.json before compiling, and events are held
   --    until it appears (see 'PlanGate').
-  fresh <- if null cabalArgs then planIsFresh defaultPlanPath else pure False
-  planBefore <- planModTime defaultPlanPath
-  upfront <- if fresh then either (const Nothing) Just <$> loadPlanJson defaultPlanPath else pure Nothing
+  fresh <- if null cabalArgs then planIsFresh planPath else pure False
+  planBefore <- planModTime planPath
+  upfront <- if fresh then either (const Nothing) Just <$> loadPlanJson planPath else pure Nothing
   let units = fromMaybe [] upfront
   withOptionalTraceSink False recordFile $ \mRecordH ->
     withOptionalTraceSink True jsonSink $ \mJsonH -> do
@@ -255,6 +274,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 )
             )
           when (isJust upfront) (logEvent planEvent)
+          logEvent slotsEvent
           mapM_ logEvent graphEvents
           let sockPath = sessionEndpoint sessDir
               -- Keep shim dir inside the exclusive 0700 session dir (R-H01).
@@ -371,7 +391,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 mapM_ cancel mLoader
                 stillClosed <- planGateClosed gate
                 when stillClosed $ do
-                  r <- loadPlanJson defaultPlanPath
+                  r <- loadPlanJson planPath
                   openWith (fromRight [] r)
           bracket (startIpcServer sockPath gated) cleanupServer $ \case
             Left ipcErr -> do
@@ -407,12 +427,13 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                             TIO.hPutStrLn stderr ("buildr: " <> reason <> "; running compiler in passthrough mode") >> hFlush stderr
                         curEnv <- getEnvironment
                         let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
+                            stripKeys = ["buildr_socket", "buildr_why", "buildr_error_style", "buildr_ghc_passthrough", "buildr_ghc_reason", "buildr_real_ghc"]
                             buildrEnv =
                               ("BUILDR_SOCKET", sockPath)
                                 : ("BUILDR_ERROR_STYLE", styleName)
                                 : realGhcEnv
                                   <> passthroughEnv
-                                  <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON", "BUILDR_REAL_GHC"]) . fst) curEnv
+                                  <> filter ((`notElem` stripKeys) . map toLower . fst) curEnv
                             cabalArgsAll =
                               ["build", "-w", ghcLink]
                                 <> ghcPkgArgs

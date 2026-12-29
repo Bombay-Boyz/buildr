@@ -34,9 +34,11 @@ module Buildr.Plan
 
 import Buildr.Error (PlanError (..))
 import Buildr.Event (PackageName (..), PlanUnit (..), UnitId (..), UnitStyle (..))
+import Buildr.Exception (tryIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), eitherDecodeStrict, withObject, (.:), (.:?))
 import Data.Aeson.KeyMap qualified as KeyMap
 import Data.ByteString qualified as BS
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -136,23 +138,27 @@ loadPlanJson path = do
   if not exists
     then pure (Left (PlanJsonNotFound path))
     else do
-      content <- BS.readFile path
-      case eitherDecodeStrict content of
-        Left err -> pure (Left (PlanJsonParseFailure path (T.pack err)))
-        Right (RawPlan rawUnits) -> pure (Right (map translateUnit rawUnits))
+      eContent <- tryIO (BS.readFile path)
+      case eContent of
+        Left err -> pure (Left (PlanJsonParseFailure path (T.pack (show err))))
+        Right content -> case eitherDecodeStrict content of
+          Left err -> pure (Left (PlanJsonParseFailure path (T.pack err)))
+          Right (RawPlan rawUnits) -> pure (Right (map translateUnit rawUnits))
 
 -- | Unit id → package directory, for local units (from @pkg-src.path@).
 -- Used to find module sources in multi-package projects, where they are not
 -- under the project root.
-loadLocalPackageDirs :: FilePath -> IO (Map.Map Text FilePath)
+loadLocalPackageDirs :: FilePath -> IO (Map Text FilePath)
 loadLocalPackageDirs path = do
   exists <- doesFileExist path
   if not exists
     then pure Map.empty
     else do
-      content <- BS.readFile path
-      pure $ case eitherDecodeStrict content of
-        Right (RawPlan raws) -> Map.fromList [(rawUnitId r', d) | r' <- raws, Just d <- [rawUnitPkgDir r']]
+      eContent <- tryIO (BS.readFile path)
+      pure $ case eContent of
+        Right content -> case eitherDecodeStrict content of
+          Right (RawPlan raws) -> Map.fromList [(rawUnitId r', d) | r' <- raws, Just d <- [rawUnitPkgDir r']]
+          Left _ -> Map.empty
         Left _ -> Map.empty
 
 -- | Parses @hs-source-dirs@ of one component in a .cabal file, including
@@ -261,10 +267,11 @@ parseHiDiffs rawText =
           || ("Source file modified" `T.isPrefixOf` l)
 
       flush Nothing _ _ acc = acc
+      flush (Just _) _ [] acc = acc
       flush (Just m) mDep changes acc =
         RebuildDiff m mDep (reverse changes) : acc
 
-      (finalMod, finalDep, finalChanges, finalAcc) = foldl step (Nothing, Nothing, [], []) ls
+      (finalMod, finalDep, finalChanges, finalAcc) = foldl' step (Nothing, Nothing, [], []) ls
    in reverse (flush finalMod finalDep finalChanges finalAcc)
 
 -- | Classifies why @targetMod@ rebuilt from parsed @-ddump-hi-diffs@ records.

@@ -23,6 +23,7 @@ import Audit.Tier1 (runTier1Tests)
 import Audit.Tier2 (runTier2Tests)
 import Audit.Tier3 (runTier3Tests)
 import Audit.Tier4 (runTier4Tests)
+import Audit.Tier5 (runTier5Tests)
 import TestPaths (requireFixture)
 import Buildr.Cli
 import Buildr.Config
@@ -1483,6 +1484,7 @@ main = do
           , check "Tier 2 data truth/model/validate/history" runTier2Tests
           , check "Tier 3 IPC/concurrency/lifecycle hardening" runTier3Tests
           , check "Tier 4 security/sanitize/caps/width/args/export" runTier4Tests
+          , check "Tier 5 CLI/config/hinsight/graph/plan hardening" runTier5Tests
           ]
       , auditTestTree qcOverride
       , testGroup "properties"

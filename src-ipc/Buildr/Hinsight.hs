@@ -28,6 +28,7 @@ module Buildr.Hinsight
   , requestExplanation
   ) where
 
+import Buildr.Analytics (ghcCode)
 import Buildr.Event (DiagnosticPayload (..), SourceSpan (..))
 import Buildr.Exception (renderException, trySync)
 import Buildr.Utf8 (writeFileAtomic)
@@ -47,6 +48,7 @@ import GHC.Generics (Generic)
 import System.Directory (doesFileExist, findExecutable)
 import System.Exit (ExitCode (..))
 import System.Process (readProcessWithExitCode)
+import System.Timeout (timeout)
 
 -- | Outcome of evaluating the exact GHC version gate.
 data HinsightGate
@@ -115,16 +117,17 @@ checkHinsightGate projectGhc = do
   case mExe of
     Nothing -> pure GateMissing
     Just exePath -> do
-      result <- trySync (readProcessWithExitCode exePath ["--supported-ghc"] "")
+      result <- trySync (timeout 10_000_000 (readProcessWithExitCode exePath ["--supported-ghc"] ""))
       case result of
         Left err -> pure (GateFailed (renderException err))
-        Right (ExitSuccess, stdoutStr, _) ->
+        Right Nothing -> pure (GateFailed "hinsight --supported-ghc timed out after 10s")
+        Right (Just (ExitSuccess, stdoutStr, _)) ->
           let supported = safeHeadLine stdoutStr
               proj = T.strip projectGhc
            in if not (T.null supported) && supported == proj
                 then pure (GateMatched supported)
                 else pure (GateMismatched supported proj)
-        Right (ExitFailure c, _, stderrStr) ->
+        Right (Just (ExitFailure c, _, stderrStr)) ->
           let msg = if null stderrStr then "exit code " <> show c else safeFirstLine stderrStr
            in pure (GateFailed (T.pack msg))
  where
@@ -180,7 +183,7 @@ parseHoleFitsFromText fullText =
 -- | Formats diagnostic explanation and any available hole fits for rendering.
 formatExplanation :: DiagnosticExplanation -> Text
 formatExplanation expl =
-  let header = "  [Explanation" <> maybe "" (\c -> " (GHC-" <> T.pack (show c) <> ")") (deCode expl) <> "]"
+  let header = "  [Explanation" <> maybe "" (\c -> " (" <> ghcCode c <> ")") (deCode expl) <> "]"
       summaryLines = map ("    " <>) (T.lines (deSummary expl))
       fitLines =
         if null (deHoleFits expl)
@@ -207,24 +210,26 @@ requestExplanation gate diag = case gate of
               Nothing -> []
             args =
               [ "explain"
-              , "--file"
-              , spanFile sp
-              , "--line"
-              , show (spanStartLine sp)
-              , "--col"
-              , show (spanStartCol sp)
+              , "--file=" <> spanFile sp
+              , "--line=" <> show (spanStartLine sp)
+              , "--col=" <> show (spanStartCol sp)
               ]
                 <> codeArgs
-        res <- trySync (readProcessWithExitCode exe args "")
+        res <- trySync (timeout 10_000_000 (readProcessWithExitCode exe args ""))
         case res of
-          Right (ExitSuccess, stdoutStr, _) ->
+          Right (Just (ExitSuccess, stdoutStr, _)) ->
             let fits = parseHoleFits (diagMessage diag <> diagHints diag)
                 summary = T.pack stdoutStr
              in pure (Right (DiagnosticExplanation sp (diagCode diag) summary fits Nothing))
-          _ ->
-            let fits = parseHoleFits (diagMessage diag <> diagHints diag)
-                fallbackSummary = T.intercalate "\n" (diagMessage diag)
-             in pure (Right (DiagnosticExplanation sp (diagCode diag) fallbackSummary fits Nothing))
+          Right (Just (ExitFailure c, _, stderrStr)) ->
+            let msg = if null stderrStr then "exit code " <> show c else safeHeadLine' stderrStr
+             in pure (Left ("hinsight explain failed: " <> T.pack msg))
+          Right Nothing ->
+            pure (Left "hinsight explain timed out after 10s")
+          Left err ->
+            pure (Left ("hinsight explain failed: " <> renderException err))
+       where
+        safeHeadLine' s = case lines s of (l : _) -> l; [] -> "unknown error"
   otherGate ->
     -- When gate is not matched, policy requires NEVER invoking hinsight.
     -- However, GHC's own typed-hole fits are safely extracted.

@@ -17,3 +17,10 @@ haskell-engineering-standard.md
 buildr - Forensic Audit Report*.md
 buildr-solutions-report.md
 ai/
+bench-results.csv
+build-v2.log
+stackage-lts.config
+cabal.project.stackage
+fourmolu.zip
+dist-release/
+*.tix

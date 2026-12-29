@@ -115,10 +115,6 @@ resolveBuildConfig cli proj user =
         , resThemeName = cfgThemeName merged <|> resThemeName defaultBuildConfig
         }
 
--- | Recognized section names whose keys configure 'BuildConfig'.
-activeSections :: [Text]
-activeSections = ["build", "buildr", "defaults"]
-
 -- | Accepted key names (normalized: lowercase, dashes instead of underscores).
 acceptedKeys :: [Text]
 acceptedKeys = ["view", "errors", "keep-going", "explain-holes", "theme"]
@@ -171,7 +167,8 @@ applyTomlEntry rawKey val = case normalizeKey rawKey of
   expectBool k v = Left ("Expected boolean for '" <> k <> "', got: " <> TOML.renderValue v)
 
 -- | Strict TOML 1.0 parser converting configuration text into 'BuildConfig'.
--- Accepts top-level keys and tables named @[build]@, @[buildr]@, or @[defaults]@.
+-- Applies active sections in explicit precedence order:
+-- @[defaults]@ < @[buildr]@ < @[build]@ < top-level keys (R-M20).
 -- Unknown keys inside top-level or active sections are rejected; other top-level
 -- sections (e.g. @[custom]@) are left untouched.
 parseTomlConfig :: Text -> Either Text BuildConfig
@@ -180,14 +177,17 @@ parseTomlConfig input =
     Left err -> Left (TOML.renderTOMLError err)
     Right tbl -> decodeRoot tbl
  where
-  decodeRoot tbl = foldM stepRoot emptyBuildConfig (Map.toList tbl)
-  stepRoot acc (k, v) = case v of
-    TOML.Table sub
-      | T.toLower k `elem` activeSections -> decodeSection acc sub
-      | otherwise -> Right acc
-    _ -> do
-      f <- applyTomlEntry k v
-      pure (f acc)
+  lookupSec name tbl =
+    case [sub | (k, TOML.Table sub) <- Map.toList tbl, T.toLower k == name] of
+      (s : _) -> Just s
+      [] -> Nothing
+  decodeRoot tbl = do
+    let entries = Map.toList tbl
+        topScalars = [(k, v) | (k, v) <- entries, case v of TOML.Table _ -> False; _ -> True]
+    c0 <- maybe (Right emptyBuildConfig) (decodeSection emptyBuildConfig) (lookupSec "defaults" tbl)
+    c1 <- maybe (Right c0) (decodeSection c0) (lookupSec "buildr" tbl)
+    c2 <- maybe (Right c1) (decodeSection c1) (lookupSec "build" tbl)
+    foldM (\c (k, v) -> ($ c) <$> applyTomlEntry k v) c2 topScalars
   decodeSection acc sub = foldM (\c (k, v) -> ($ c) <$> applyTomlEntry k v) acc (Map.toList sub)
 
 -- | Loads and parses a TOML configuration file from disk.
@@ -195,33 +195,36 @@ loadConfigFile :: FilePath -> IO (Either ConfigError BuildConfig)
 loadConfigFile path = do
   eContent <- tryIO (readUtf8File path)
   case eContent of
-    Left _ -> pure (Left (ConfigFileReadError path "Failed to read file"))
+    Left ex -> pure (Left (ConfigFileReadError path (T.pack (show ex))))
     Right content -> case parseTomlConfig content of
       Left err -> pure (Left (ConfigParseError path err))
       Right cfg -> pure (Right cfg)
 
 -- | Discovers the project-level @buildr.toml@ starting from the current directory
--- and searching up to project markers or root.
+-- and stopping at @$HOME@, @cabal.project@, @.git@, or filesystem root (R-M20).
 findProjectConfigFile :: IO (Maybe FilePath)
 findProjectConfigFile = do
   cwd <- getCurrentDirectory
-  searchDir cwd
+  home <- getHomeDirectory
+  homeCanon <- canonicalizePath home
+  searchDir homeCanon cwd
  where
-  searchDir dir = do
+  searchDir homeCanon dir = do
     let candidate = dir </> "buildr.toml"
     exists <- doesFileExist candidate
     if exists
       then Just <$> canonicalizePath candidate
       else do
+        curCanon <- canonicalizePath dir
         let parent = takeDirectory dir
-        if parent == dir
+        if parent == dir || curCanon == homeCanon
           then pure Nothing
           else do
-            let isBoundary = dir </> "cabal.project"
-            hasBoundary <- doesFileExist isBoundary
-            if hasBoundary
+            hasProj <- doesFileExist (dir </> "cabal.project")
+            hasGit <- doesFileExist (dir </> ".git")
+            if hasProj || hasGit
               then pure Nothing
-              else searchDir parent
+              else searchDir homeCanon parent
 
 -- | Discovers the user-level @config.toml@:
 -- Checks @$XDG_CONFIG_HOME/buildr/config.toml@, falling back to @~/.config/buildr/config.toml@.

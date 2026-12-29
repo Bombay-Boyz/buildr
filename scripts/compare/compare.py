@@ -9,13 +9,14 @@
 #    what the user could see during the build and what is left afterwards.
 # Needs: pip install pyte rich. Results are facts about these displays on this
 # workload only; "not provided" means the display has no such information.
-import os, pty, sys, time, select, fcntl, termios, struct, re, json, subprocess
+import argparse, os, pty, shutil, sys, tempfile, time, select, fcntl, termios, struct, re, json, subprocess
 import pyte
 ROWS, COLS = 30, 120
 here = os.path.dirname(os.path.abspath(__file__))
-def run_pty(cmd):
+def run_pty(cmd, cwd):
     pid, fd = pty.fork()
     if pid == 0:
+        os.chdir(cwd)
         os.environ['TERM'] = 'xterm-256color'; os.environ['COLUMNS'] = str(COLS)
         os.execvp(cmd[0], cmd)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', ROWS, COLS, 0, 0))
@@ -35,34 +36,47 @@ def final_transcript(data):
     while lines and not lines[-1]: lines.pop()
     return lines
 def seen(data): return re.sub(r'\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07', '', data.decode('utf8', 'replace'))
-buildr = sys.argv[1]; trace = '/tmp/compare-trace.jsonl'
-for f in ['/tmp/compare-warm.jsonl', trace]:
-    if os.path.exists(f): os.remove(f)
-subprocess.run(['rm', '-rf', 'dist-newstyle']); run_pty([buildr, 'build', '--record', '/tmp/compare-warm.jsonl'])
-subprocess.run(['rm', '-rf', 'dist-newstyle']); bdata, bwall = run_pty([buildr, 'build', '--record', trace])
-runs = {'buildr (live)': (bdata, bwall)}
-for m, label in [('rich', 'Rich 15 (real library)'), ('cargo', 'Cargo format (emulated)')]:
-    runs[label] = run_pty([sys.executable, os.path.join(here, 'renderers.py'), m, trace])
-err = next(json.loads(l)['diagnostic']['span'] for l in open(trace) if '"severity":"Error"' in l)
-errloc = f"{err['file']}:{err['startLine']}:"
-rows = []
-for name, (data, wall) in runs.items():
-    s = seen(data); fin = final_transcript(data); fint = '\n'.join(fin)
-    yesno = lambda b: 'yes' if b else 'not provided'
-    rows.append((name, [
-        ('module being compiled shown', yesno(re.search(r'(Compiling|◐) B\d{3}', s))),
-        ('progress n/N shown', yesno(re.search(r'\b\d+/\d+\b', s))),
-        ('names the bottleneck while building', yesno('Bottleneck' in s)),
-        ('time left', 'history-based, labelled' if 'Time left' in s else ('linear extrapolation (ETA column)' if name.startswith('Rich') else 'not provided')),
-        ('error location in final scrollback', yesno(errloc in fint)),
-        ('says how many modules the error blocks', yesno(re.search(r'blocks \d+ module', fint))),
-        ('groups the warnings', yesno(re.search(r'Warnings: \d+|GHC-\d+\s+×\d+|generated \d+ warnings', fint))),
-        ('final scrollback lines', str(len([l for l in fin if l.strip()]))),
-        ('bytes written to the terminal', str(len(data))),
-        ('wall time (s)', f"{wall:.1f}"),
-    ]))
-nstart = sum(1 for l in open(trace) if '"ModuleStarted"' in l)
-print(f"workload: {nstart} modules started, error at {errloc}, terminal {ROWS}x{COLS}")
+ap = argparse.ArgumentParser()
+ap.add_argument('buildr', help='path to buildr binary')
+ap.add_argument('--project-dir', default='.', help='project directory to build')
+ap.add_argument('--clean', action='store_true', help='remove dist-newstyle before each run')
+args = ap.parse_args()
+proj = os.path.abspath(args.project_dir)
+if not args.clean:
+    sys.exit('refusing to run without --clean (pass --clean to remove dist-newstyle inside --project-dir)')
+dist_dir = os.path.join(proj, 'dist-newstyle')
+with tempfile.TemporaryDirectory(prefix='buildr-compare-') as tmpdir:
+    warm = os.path.join(tmpdir, 'compare-warm.jsonl')
+    trace = os.path.join(tmpdir, 'compare-trace.jsonl')
+    if os.path.isdir(dist_dir): shutil.rmtree(dist_dir)
+    run_pty([args.buildr, 'build', '--no-wait', '--record', warm], proj)
+    if os.path.isdir(dist_dir): shutil.rmtree(dist_dir)
+    bdata, bwall = run_pty([args.buildr, 'build', '--no-wait', '--record', trace], proj)
+    runs = {'buildr (live)': (bdata, bwall)}
+    for m, label in [('rich', 'Rich 15 (real library)'), ('cargo', 'Cargo format (emulated)')]:
+        runs[label] = run_pty([sys.executable, os.path.join(here, 'renderers.py'), m, trace], proj)
+    with open(trace, encoding='utf8') as tf:
+        trace_lines = tf.readlines()
+    err = next((json.loads(l)['diagnostic']['span'] for l in trace_lines if '"severity":"Error"' in l), None)
+    errloc = f"{err['file']}:{err['startLine']}:" if err else None
+    rows = []
+    for name, (data, wall) in runs.items():
+        s = seen(data); fin = final_transcript(data); fint = '\n'.join(fin)
+        yesno = lambda b: 'yes' if b else 'not provided'
+        rows.append((name, [
+            ('module being compiled shown', yesno(re.search(r'(Compiling|◐) B\d{3}', s))),
+            ('progress n/N shown', yesno(re.search(r'\b\d+/\d+\b', s))),
+            ('names the bottleneck while building', yesno('Bottleneck' in s)),
+            ('time left', 'history-based, labelled' if 'Time left' in s else ('linear extrapolation (ETA column)' if name.startswith('Rich') else 'not provided')),
+            ('error location in final scrollback', yesno(errloc in fint) if errloc else 'n/a'),
+            ('says how many modules the error blocks', yesno(re.search(r'blocks \d+ module', fint))),
+            ('groups the warnings', yesno(re.search(r'Warnings: \d+|GHC-\d+\s+×\d+|generated \d+ warnings', fint))),
+            ('final scrollback lines', str(len([l for l in fin if l.strip()]))),
+            ('bytes written to the terminal', str(len(data))),
+            ('wall time (s)', f"{wall:.1f}"),
+        ]))
+    nstart = sum(1 for l in trace_lines if '"ModuleStarted"' in l)
+print(f"workload: {nstart} modules started, error at {errloc or 'none'}, terminal {ROWS}x{COLS}")
 print()
 names = [n for n, _ in rows]
 print('| | ' + ' | '.join(names) + ' |'); print('|---|' + '---|' * len(names))

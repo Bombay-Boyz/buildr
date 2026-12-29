@@ -40,7 +40,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
 import System.FilePath ((</>))
 
 -- | Extracts Bird-style literate Haskell code lines (@> ...@), dropping prose.
@@ -72,6 +72,10 @@ stripHaskellComments = T.pack . go 0 False . T.unpack
   go 0 True ('\\' : c : rest) = '\\' : c : go 0 True rest
   go 0 True ('"' : rest) = '"' : go 0 False rest
   go 0 False ('"' : rest) = '"' : go 0 True rest
+  -- Character literals (so '"' and '\'' do not toggle string state)
+  go 0 False ('\'' : '\\' : c : '\'' : rest) = '\'' : '\\' : c : '\'' : go 0 False rest
+  go 0 False ('\'' : c : '\'' : rest)
+    | c /= '\\' && c /= '\n' = '\'' : c : '\'' : go 0 False rest
   go d inStr (c : rest) = c : go d inStr rest
 
   copyPragma [] = []
@@ -103,14 +107,11 @@ parseImports :: Text -> [(Text, Bool)]
 parseImports content =
   let ls = map T.strip (T.lines (stripHaskellComments content))
       isImportLine l = "import " `T.isPrefixOf` l
-      stripSource t =
-        if "{-# SOURCE #-}" `T.isPrefixOf` t
-          then (True, T.stripStart (T.drop 14 t))
-          else (False, t)
-      stripQualified t =
-        if "qualified " `T.isPrefixOf` t
-          then T.stripStart (T.drop 10 t)
-          else t
+      stripModifiers isSrc t
+        | "{-# SOURCE #-}" `T.isPrefixOf` t = stripModifiers True (T.stripStart (T.drop 14 t))
+        | "qualified " `T.isPrefixOf` t = stripModifiers isSrc (T.stripStart (T.drop 10 t))
+        | "safe " `T.isPrefixOf` t = stripModifiers isSrc (T.stripStart (T.drop 5 t))
+        | otherwise = (isSrc, t)
       stripPkg t =
         if "\"" `T.isPrefixOf` t
           then
@@ -119,12 +120,10 @@ parseImports content =
           else t
       extractImport l =
         let rest0 = T.stripStart (T.drop 7 l)
-            (isSrc1, rest1) = stripSource rest0
-            rest2 = stripQualified rest1
-            (isSrc2, rest3) = stripSource rest2
-            rest4 = stripPkg rest3
-            modName = T.takeWhile (\c -> c /= '(' && c /= ' ' && c /= '\t') rest4
-         in if T.null modName then Nothing else Just (modName, isSrc1 || isSrc2)
+            (isSrc, rest1) = stripModifiers False rest0
+            rest2 = stripPkg rest1
+            modName = T.takeWhile (\c -> c /= '(' && c /= ' ' && c /= '\t') rest2
+         in if T.null modName then Nothing else Just (modName, isSrc)
    in mapMaybe extractImport (filter isImportLine ls)
 
 -- | Implements Kahn's algorithm (1962) returning @Left cycleNodes@ when the
@@ -205,33 +204,48 @@ data GraphScanResult = GraphScanResult
   deriving stock (Eq, Show)
 
 -- | Recursively discovers Haskell source files (@.hs@, @.lhs@, @.hs-boot@),
--- returning both discovered files and any unreadable directories.
+-- guarding against symlink cycles (R-H08) and returning unreadable paths.
 discoverSourceFilesReport :: FilePath -> IO ([FilePath], [FilePath])
-discoverSourceFilesReport dir = do
-  exists <- doesDirectoryExist dir
-  if not exists
-    then pure ([], [])
-    else do
-      entriesRes <- trySync (listDirectory dir)
-      case entriesRes of
-        Left _ -> pure ([], [dir])
-        Right entries -> do
-          let validEntries = filter (\e -> not (e == ".git" || e == "dist-newstyle" || e == "_build")) entries
-          results <-
-            mapM
-              ( \e -> do
-                  let fullPath = dir </> e
-                  isDir <- doesDirectoryExist fullPath
-                  isFile <- doesFileExist fullPath
-                  if isDir
-                    then discoverSourceFilesReport fullPath
-                    else
-                      if isFile && any (`isSuffixOf` e) [".hs", ".lhs", ".hs-boot"]
-                        then pure ([fullPath], [])
-                        else pure ([], [])
-              )
-              validEntries
-          pure (concatMap fst results, concatMap snd results)
+discoverSourceFilesReport = go Set.empty
+ where
+  go visited dir = do
+    eExists <- trySync (doesDirectoryExist dir)
+    case eExists of
+      Left _ -> pure ([], [dir])
+      Right False -> pure ([], [])
+      Right True -> do
+        eCanon <- trySync (canonicalizePath dir)
+        case eCanon of
+          Left _ -> pure ([], [dir])
+          Right cd
+            | Set.member cd visited -> pure ([], [])
+            | otherwise -> do
+                entriesRes <- trySync (listDirectory dir)
+                case entriesRes of
+                  Left _ -> pure ([], [dir])
+                  Right entries -> do
+                    let validEntries = filter (\e -> not (e == ".git" || e == "dist-newstyle" || e == "_build")) entries
+                        visited' = Set.insert cd visited
+                    results <-
+                      mapM
+                        ( \e -> do
+                            let fullPath = dir </> e
+                            eLink <- trySync (pathIsSymbolicLink fullPath)
+                            case eLink of
+                              Right True -> pure ([], [])
+                              Left _ -> pure ([], [fullPath])
+                              Right False -> do
+                                isDir <- doesDirectoryExist fullPath
+                                isFile <- doesFileExist fullPath
+                                if isDir
+                                  then go visited' fullPath
+                                  else
+                                    if isFile && any (`isSuffixOf` e) [".hs", ".lhs", ".hs-boot"]
+                                      then pure ([fullPath], [])
+                                      else pure ([], [])
+                        )
+                        validEntries
+                    pure (concatMap fst results, concatMap snd results)
 
 -- | Recursively traverses a directory path to discover Haskell source files.
 discoverSourceFiles :: FilePath -> IO [FilePath]

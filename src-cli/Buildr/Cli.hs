@@ -125,7 +125,7 @@ import Buildr.Config
 import Buildr.Dashboard (dashboardOptionsFromEvents, renderDashboard)
 import Buildr.Error (ConfigError (..), describeConfigError)
 import Buildr.Event (StreamFinality (..), StreamValidationResult (..), validateEventLines)
-import Buildr.Exception (trySync)
+import Buildr.Exception (tryIO, trySync)
 import Buildr.Export (parseShell, renderChromeTrace, renderSarif, renderShellCompletion)
 import Buildr.Hinsight (checkHinsightGate, formatGateNote)
 import Buildr.History
@@ -494,7 +494,10 @@ runDoctorWith con = do
 -- | Renders a slot-by-time lane timeline from a recorded Event Protocol v1 trace.
 runTimelineWith :: Console -> TimelineOpts -> IO ()
 runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
-  content <- if filePath == "-" then BS.getContents else BS.readFile filePath
+  eContent <- tryIO (if filePath == "-" then BS.getContents else BS.readFile filePath)
+  content <- case eContent of
+    Left err -> conErrLn con ("buildr timeline: failed to read " <> T.pack filePath <> ": " <> T.pack (show err)) >> exitFailure
+    Right bs -> pure bs
   let vr = validateEventLines (BSC8.lines content)
       events = svrAcceptedEvents vr
   mapM_ (\a -> conErrLn con ("buildr timeline: " <> a)) (take 10 (svrAnomalies vr))
@@ -514,9 +517,15 @@ runReplay = runReplayWith ioConsole
 -- | Replays a recorded Event Protocol v1 JSON log file using the provided 'Console' sink.
 runReplayWith :: Console -> ReplayOpts -> IO ()
 runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaused finalOnly sarifOut chromeOut)
+  | isLanes && (isJust sarifOut || isJust chromeOut) = do
+      conErrLn con "buildr replay: --lanes cannot be combined with --sarif or --chrome-trace"
+      exitWith (ExitFailure 2)
   | isLanes = runTimelineWith con (TimelineOpts filePath Nothing cliTheme) >> exitSuccess
   | otherwise = do
-      content <- if filePath == "-" then BS.getContents else BS.readFile filePath
+      eContent <- tryIO (if filePath == "-" then BS.getContents else BS.readFile filePath)
+      content <- case eContent of
+        Left err -> conErrLn con ("buildr replay: failed to read " <> T.pack filePath <> ": " <> T.pack (show err)) >> exitFailure
+        Right bs -> pure bs
       let rawLines = BSC8.lines content
           vr = validateEventLines rawLines
           events = svrAcceptedEvents vr
@@ -527,9 +536,9 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
       case svrFinality vr of
         StreamIncomplete msg -> conErrLn con ("buildr replay: trace incomplete (" <> msg <> ")")
         StreamComplete -> pure ()
-      if null events && not (null rawLines)
+      if null events
         then do
-          conOutLn con "Warning: no valid Event Protocol v1 events decoded from log."
+          conErrLn con "buildr replay: no valid Event Protocol v1 events decoded from log."
           exitFailure
         else do
           let partialConfig =
@@ -553,10 +562,10 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
           caps <- detectTerminalCaps
           outTty <- hIsTerminalDevice stdout
           inTty <- hIsTerminalDevice stdin
+          let finalModel = foldEvents initialModel events
           if finalOnly || not outTty || not inTty
             then do
-              let finalModel = foldEvents initialModel events
-                  effMode = effectiveViewMode viewMode dims
+              let effMode = effectiveViewMode viewMode dims
               if effMode == ViewDashboard
                 then do
                   let opts = dashboardOptionsFromEvents events
@@ -567,19 +576,27 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
                 else do
                   let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
                   conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
-              mapM_
-                ( \p -> do
-                    createDirectoryIfMissing True (takeDirectory p)
-                    BSL.writeFile p (renderSarif (T.pack buildrVersionString) finalModel)
-                )
-                sarifOut
-              mapM_
-                ( \p -> do
-                    createDirectoryIfMissing True (takeDirectory p)
-                    BSL.writeFile p (renderChromeTrace events)
-                )
-                chromeOut
             else runTimedReplay caps theme viewMode speed startPaused events
+          mapM_
+            ( \p -> do
+                eWrite <- tryIO $ do
+                  createDirectoryIfMissing True (takeDirectory p)
+                  BSL.writeFile p (renderSarif (T.pack buildrVersionString) finalModel)
+                case eWrite of
+                  Left err -> conErrLn con ("buildr replay: failed to write SARIF '" <> T.pack p <> "': " <> T.pack (show err)) >> exitFailure
+                  Right () -> pure ()
+            )
+            sarifOut
+          mapM_
+            ( \p -> do
+                eWrite <- tryIO $ do
+                  createDirectoryIfMissing True (takeDirectory p)
+                  BSL.writeFile p (renderChromeTrace events)
+                case eWrite of
+                  Left err -> conErrLn con ("buildr replay: failed to write Chrome trace '" <> T.pack p <> "': " <> T.pack (show err)) >> exitFailure
+                  Right () -> pure ()
+            )
+            chromeOut
           exitSuccess
 
 -- | Why mode showing rebuild reasons and interface diffs.
@@ -684,12 +701,16 @@ runThemeWith con = \case
     isFile <- doesFileExist name
     if isFile
       then do
-        content <- readUtf8File name
-        case parseThemeToml content of
+        eContent <- tryIO (readUtf8File name)
+        case eContent of
           Left err -> do
-            conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+            conErrLn con ("Failed to read theme TOML file '" <> T.pack name <> "': " <> T.pack (show err))
             exitFailure
-          Right t -> conOut con (previewTheme t)
+          Right content -> case parseThemeToml content of
+            Left err -> do
+              conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+              exitFailure
+            Right t -> conOut con (previewTheme t)
       else case getThemeByName (T.pack name) of
         Just t -> conOut con (previewTheme t)
         Nothing -> do
@@ -698,29 +719,10 @@ runThemeWith con = \case
   ["preview"] ->
     conOut con (previewTheme rasikaTheme)
   ("check" : name : _) -> do
-    isFile <- doesFileExist name
-    if isFile
-      then do
-        content <- readUtf8File name
-        case parseThemeToml content of
-          Left err -> do
-            conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
-            exitFailure
-          Right t -> do
-            conOutLn con ("Checking contrast ratios for theme file '" <> T.pack name <> "' against WCAG 2.1 (minimum 4.5:1):")
-            let results = checkThemeContrast t
-            mapM_
-              ( \(role, ratio, pass) ->
-                  let status = if pass then "PASS" else "FAIL"
-                      ratioVal = roundTo1dp ratio
-                      ratioStr = T.pack (show ratioVal) <> ":1"
-                   in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
-              )
-              results
-      else case getThemeByName (T.pack name) of
-        Just t -> do
-          conOutLn con ("Checking contrast ratios for theme '" <> T.pack name <> "' against WCAG 2.1 (minimum 4.5:1):")
+    let printAndVerify label t = do
+          conOutLn con ("Checking contrast ratios for " <> label <> " against WCAG 2.1 (minimum 4.5:1):")
           let results = checkThemeContrast t
+              anyFailed = any (\(_, _, pass) -> not pass) results
           mapM_
             ( \(role, ratio, pass) ->
                 let status = if pass then "PASS" else "FAIL"
@@ -729,6 +731,22 @@ runThemeWith con = \case
                  in conOutLn con ("  [" <> status <> "] " <> role <> ": " <> ratioStr)
             )
             results
+          when anyFailed exitFailure
+    isFile <- doesFileExist name
+    if isFile
+      then do
+        eContent <- tryIO (readUtf8File name)
+        case eContent of
+          Left err -> do
+            conErrLn con ("Failed to read theme TOML file '" <> T.pack name <> "': " <> T.pack (show err))
+            exitFailure
+          Right content -> case parseThemeToml content of
+            Left err -> do
+              conErrLn con ("Failed to parse theme TOML file '" <> T.pack name <> "': " <> err)
+              exitFailure
+            Right t -> printAndVerify ("theme file '" <> T.pack name <> "'") t
+      else case getThemeByName (T.pack name) of
+        Just t -> printAndVerify ("theme '" <> T.pack name <> "'") t
         Nothing -> do
           conErrLn con ("Unknown theme or file not found: " <> T.pack name)
           exitFailure
@@ -749,8 +767,13 @@ runThemeWith con = \case
                   exitFailure
                 Right content -> pure (updateThemeInToml (T.pack name) content)
             else pure ("# buildr project configuration\ntheme = \"" <> T.pack name <> "\"\n")
-        writeFileAtomic projectConfPath (BSL.fromStrict (TE.encodeUtf8 updated))
-        conOutLn con ("Active theme set to: " <> T.pack name <> " (persisted to " <> T.pack projectConfPath <> ")")
+        eWrite <- tryIO (writeFileAtomic projectConfPath (BSL.fromStrict (TE.encodeUtf8 updated)))
+        case eWrite of
+          Left err -> do
+            conErrLn con ("Failed to persist active theme to " <> T.pack projectConfPath <> ": " <> T.pack (show err))
+            exitFailure
+          Right () ->
+            conOutLn con ("Active theme set to: " <> T.pack name <> " (persisted to " <> T.pack projectConfPath <> ")")
       Nothing -> do
         let accepted = T.intercalate ", " (map themeName builtinThemes)
         conErrLn con ("Unknown theme: " <> T.pack name <> ". Available themes: " <> accepted)
