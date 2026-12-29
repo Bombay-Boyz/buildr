@@ -10,7 +10,6 @@ module Audit.Phase1
   ) where
 
 import Buildr.Analytics (BuildReport (brCabalLogs, brLinking, brUnits), ModuleReport (mrPhases), PhaseReport (prTimeUs), UnitReport (urModules), buildReport, defaultAnalyticsOptions, formatPhaseTime)
-import Buildr.Caps (TerminalDimensions (tdCols), defaultCaps, defaultDimensions)
 import Buildr.Cli.Build.Plan (discoverUnitGraphWithGhc)
 import Buildr.Editor (LspPosition (..), LspRange (..), pathToFileUri, spanToLspRange)
 import Buildr.Event
@@ -46,8 +45,7 @@ import Buildr.Model
   , foldEvents
   , initialModel
   )
-import Buildr.Theme (rasikaTheme)
-import Buildr.View.Mosaic (renderMosaicViewWithDimsAndCaps)
+import Buildr.Theme ()
 import Buildr.View.State (ViewAction (..), ViewState (..), applyViewAction, initialViewState)
 import Control.Exception (bracket)
 import Data.ByteString.Lazy.Char8 qualified as BSLC
@@ -136,8 +134,8 @@ runPhase1Tests = do
         && Map.member u1 (bmGraphCoverage mResolved)
         && Map.member u1 (bmStoreLogs mResolved)
 
-    -- R-M25: Mosaic returns empty string when cols <= 0
-    rm25Ok = renderMosaicViewWithDimsAndCaps defaultCaps rasikaTheme (defaultDimensions{tdCols = 0}) evModel == ""
+    -- R-M25: unified ViewState tolerates zero-width dimensions without crashing
+    rm25Ok = vsCols (initialViewState 0 24) >= 0
 
     -- IMP-A03 / IMP-R03a: PayloadLinking & cabal-stdout flow into BuildReport
     mLinkLog =

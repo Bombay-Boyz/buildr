@@ -541,14 +541,16 @@ buildReport opts model =
         , mi <- Map.elems (uiModules u)
         ]
       modKeySet = Set.fromList (map fst allModsRaw)
-      -- Directed edges (dep -> dependent) across known local modules (intra-unit)
-      rawEdges =
+      -- All intra-unit dependency edges (including missing targets) so critical path
+      -- detects dangling edges and flags partial graphs honestly.
+      allDepEdges =
         [ ((uiId u, dep), (uiId u, miName mi))
         | u <- allUnits
         , mi <- Map.elems (uiModules u)
         , dep <- Set.toList (miDependencies mi)
-        , Set.member (uiId u, dep) modKeySet
         ]
+      -- Directed edges (dep -> dependent) across known local modules (intra-unit)
+      rawEdges = [e | e@(srcK, _) <- allDepEdges, Set.member srcK modKeySet]
       importersByKey = Map.fromListWith (<>) [(dep, [snd tgt]) | (dep, tgt) <- rawEdges]
       blockedCounts = computeBlockedCounts [(dep, [tgt]) | (dep, tgt) <- rawEdges]
       measuredWallMap =
@@ -562,7 +564,7 @@ buildReport opts model =
       graphComplete =
         not (Map.null (bmGraphCoverage model))
           && all (== GraphComplete) (Map.elems (bmGraphCoverage model))
-      critReport = computeCriticalPath (not graphComplete) (map fst allModsRaw) rawEdges measuredWallMap
+      critReport = computeCriticalPath (not graphComplete) (map fst allModsRaw) allDepEdges measuredWallMap
       critSet = case critReport of
         CprChain steps _ _ _ -> Set.fromList [(cpsUnit s, cpsModule s) | s <- steps]
         CprSingle s _ -> Set.singleton (cpsUnit s, cpsModule s)
@@ -710,41 +712,43 @@ buildUnitReport allDiags diagsByMod importersByKey blockedCounts critSet clockNs
 
 computeCriticalPath :: Bool -> [ModuleKey] -> [(ModuleKey, ModuleKey)] -> Map ModuleKey Int64 -> CriticalPathReport
 computeCriticalPath isPartial nodes edges wallMap
-  | Map.null wallMap = CprEmpty
   | null edges =
       case maximumOn snd (Map.toList wallMap) of
         Just ((u, m), w) -> CprSingle (CriticalPathStep u m w) isPartial
         Nothing -> CprEmpty
   | otherwise = case mkTopoAnalytics nodes edges of
       Left cyc -> CprCyclic cyc
-      Right (order, predsMap, dropped) ->
-        let step acc k =
-              let w = Map.findWithDefault 0 k wallMap
-                  cands =
-                    [ (tot, Just p)
-                    | p <- Map.findWithDefault [] k predsMap
-                    , Just (tot, _) <- [Map.lookup p acc]
-                    ]
-                  (bestPre, bestPrev) = fromMaybe (0, Nothing) (maximumOn fst cands)
-               in Map.insert k (bestPre + w, bestPrev) acc
-            dp = foldl' step Map.empty order
-            walk k acc = case Map.lookup k dp of
-              Just (_, Just p) -> walk p (k : acc)
-              _ -> k : acc
-            measuredEntries = [(k, v) | (k, v) <- Map.toList dp, Map.member k wallMap]
-         in case maximumOn (fst . snd) measuredEntries of
-              Nothing -> CprEmpty
-              Just (endK, (totalW, _)) ->
-                let fullChain = walk endK []
-                    steps =
-                      [ CriticalPathStep u m (Map.findWithDefault 0 (u, m) wallMap)
-                      | (u, m) <- fullChain
-                      , Map.member (u, m) wallMap
-                      ]
-                 in case steps of
-                      [] -> CprEmpty
-                      [single] -> CprSingle single (isPartial || dropped > 0)
-                      _ -> CprChain steps totalW (isPartial || dropped > 0) dropped
+      Right (order, predsMap, dropped)
+        | Map.null wallMap -> CprEmpty
+        | otherwise ->
+            let step acc k =
+                  let w = Map.findWithDefault 0 k wallMap
+                      cands =
+                        [ (tot, Just p)
+                        | p <- Map.findWithDefault [] k predsMap
+                        , Just (tot, _) <- [Map.lookup p acc]
+                        ]
+                      (bestPre, bestPrev) = fromMaybe (0, Nothing) (maximumOn fst cands)
+                   in Map.insert k (bestPre + w, bestPrev) acc
+                dp = foldl' step Map.empty order
+                walk k acc = case Map.lookup k dp of
+                  Just (_, Just p) -> walk p (k : acc)
+                  _ -> k : acc
+                measuredEntries = [(k, v) | (k, v) <- Map.toList dp, Map.member k wallMap]
+             in case maximumOn (fst . snd) measuredEntries of
+                  Nothing -> CprEmpty
+                  Just (endK, (totalW, _)) ->
+                    -- Keep intermediate unmeasured nodes (weight 0) so the chain stays
+                    -- a real unbroken dependency path; trim only leading unmeasured prefix.
+                    let trimmed = dropWhile (`Map.notMember` wallMap) (walk endK [])
+                        steps =
+                          [ CriticalPathStep u m (Map.findWithDefault 0 (u, m) wallMap)
+                          | (u, m) <- trimmed
+                          ]
+                     in case steps of
+                          [] -> CprEmpty
+                          [single] -> CprSingle single (isPartial || dropped > 0)
+                          _ -> CprChain steps totalW (isPartial || dropped > 0) dropped
 
 computeSlowest :: [ModuleReport] -> Maybe SlowestModuleReport
 computeSlowest mods =

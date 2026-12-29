@@ -1,6 +1,6 @@
 cabal-version:      3.0
 name:               buildr
-version:            0.1.0.0
+version:            0.2.0.0
 synopsis:           A compilation renderer and build front-end for Haskell
 description:
     buildr is a high-performance build front-end and visual compilation interface
@@ -126,25 +126,14 @@ library buildr-render
     visibility:       private
     exposed-modules:
         Buildr.Caps
-        Buildr.Dashboard
-        Buildr.Dashboard.Layout
-        Buildr.Dashboard.Projection
-        Buildr.Dashboard.Render
         Buildr.Grammar
         Buildr.Render.Diagnostic
         Buildr.Terminal.Sanitize
         Buildr.Text
         Buildr.Theme
-        Buildr.View
-        Buildr.View.Common
-        Buildr.View.Graph
-        Buildr.View.Mosaic
-        Buildr.View.Plain
         Buildr.View.Render
         Buildr.View.State
-        Buildr.View.Summary
         Buildr.View.Timeline
-        Buildr.View.Zen
         Buildr.Width
     hs-source-dirs:   src-render
     build-depends:
@@ -220,6 +209,10 @@ library buildr-cli
         Buildr.Cli.Tui
         Buildr.Cli.Watch
         Buildr.Term
+    other-modules:
+        Paths_buildr
+    autogen-modules:
+        Paths_buildr
     hs-source-dirs:   src-cli
     build-depends:
         base >=4.20 && <4.23,
@@ -245,16 +238,22 @@ library
     import:           warnings
     exposed-modules:
         Buildr.Core
+    other-modules:
+        Paths_buildr
+    autogen-modules:
+        Paths_buildr
     reexported-modules:
-        Buildr.Dashboard,
         Buildr.Editor,
         Buildr.Error,
         Buildr.Event,
         Buildr.Grammar,
         Buildr.Model,
         Buildr.Render.Diagnostic,
+        Buildr.Text,
         Buildr.Theme,
-        Buildr.View
+        Buildr.View.Render,
+        Buildr.View.State,
+        Buildr.View.Timeline
     hs-source-dirs:   src
     build-depends:
         base >=4.20 && <4.23,

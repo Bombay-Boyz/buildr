@@ -12,8 +12,7 @@ module Buildr.View.Timeline
   , renderTimeline
   ) where
 
-import Buildr.Caps (TerminalCaps (tcGlyphSet))
-import Buildr.Dashboard.Projection (Topo (topoOrder, topoPreds), mkTopo)
+import Buildr.Caps (TerminalCaps (tcColorDepth, tcGlyphSet))
 import Buildr.Event
   ( Event (eventPayload, eventTimestamp)
   , EventPayload (..)
@@ -28,10 +27,16 @@ import Buildr.Model
   , foldEvents
   , initialModel
   )
-import Buildr.Theme (SemanticRole (RoleChromeAccent, RoleStateCompiling, RoleStateDone), Theme)
-import Buildr.View.Common (formatDurationMs, paintBoldWithCaps, paintRoleWithCaps)
+import Buildr.Theme
+  ( ColorDepth (DepthMonochrome)
+  , SemanticRole (RoleChromeAccent, RoleStateCompiling, RoleStateDone)
+  , Theme (themeName, themePalette)
+  , renderColorByDepth
+  , semanticRoleToAnsi16
+  )
 import Data.Int (Int64)
 import Data.List (sortOn)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
 import Data.Set (Set)
@@ -42,6 +47,68 @@ import Data.Text qualified as T
 maxBy :: (a -> a -> Ordering) -> [a] -> Maybe a
 maxBy _ [] = Nothing
 maxBy cmp (x0 : xs) = Just (foldl' (\best x -> if cmp x best == GT then x else best) x0 xs)
+
+data Topo a = Topo
+  { topoOrder :: ![a]
+  , topoPreds :: !(Map a [a])
+  }
+
+mkTopo :: (Ord a) => [a] -> [(a, a)] -> Either [a] (Topo a)
+mkTopo rawNodes rawEdges =
+  let nodeSet = Set.fromList rawNodes
+      nodes = Set.toAscList nodeSet
+      classify seen e@(u, v)
+        | u == v || not (Set.member u nodeSet) || not (Set.member v nodeSet) = seen
+        | otherwise = Set.insert e seen
+      edges = Set.toAscList (foldl' classify Set.empty rawEdges)
+      adj = Map.fromListWith (flip (<>)) [(u, [v]) | (u, v) <- edges]
+      predsMap = Map.fromListWith (flip (<>)) [(v, [u]) | (u, v) <- edges]
+      inDeg0 = Map.fromListWith (+) ([(n, 0 :: Int) | n <- nodes] <> [(v, 1) | (_, v) <- edges])
+      ready0 = Set.fromList [n | (n, d) <- Map.toList inDeg0, d == 0]
+      goKahn acc deg ready
+        | Set.null ready = reverse acc
+        | otherwise =
+            let (cur, rest0) = Set.deleteFindMin ready
+                nbrs = Map.findWithDefault [] cur adj
+                (deg', ready') = foldl' dec (deg, rest0) nbrs
+             in goKahn (cur : acc) deg' ready'
+      dec (deg, rq) v =
+        let d' = Map.findWithDefault 0 v deg - 1
+            rq' = if d' == 0 then Set.insert v rq else rq
+         in (Map.insert v d' deg, rq')
+      order = goKahn [] inDeg0 ready0
+      orderSet = Set.fromList order
+   in if length order /= Set.size nodeSet
+        then Left [n | n <- nodes, Set.notMember n orderSet]
+        else Right (Topo order predsMap)
+
+paintRoleWithCaps :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
+paintRoleWithCaps caps theme role txt
+  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = txt
+  | otherwise =
+      let depth = tcColorDepth caps
+          esc = case Map.lookup role (themePalette theme) of
+            Just col -> renderColorByDepth depth col role
+            Nothing -> semanticRoleToAnsi16 role
+       in if T.null esc then txt else esc <> txt <> "\ESC[0m"
+
+paintBoldWithCaps :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
+paintBoldWithCaps caps theme role txt
+  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = txt
+  | otherwise =
+      let depth = tcColorDepth caps
+          esc = case Map.lookup role (themePalette theme) of
+            Just col -> renderColorByDepth depth col role
+            Nothing -> semanticRoleToAnsi16 role
+       in "\ESC[1m" <> esc <> txt <> "\ESC[0m"
+
+formatDurationMs :: Int64 -> Text
+formatDurationMs ms
+  | ms < 1000 = T.pack (show ms) <> "ms"
+  | otherwise =
+      let secs = fromIntegral ms / 1000.0 :: Double
+          rounded = (fromIntegral (round (secs * 10.0) :: Int) / 10.0) :: Double
+       in T.pack (show rounded) <> "s"
 
 -- | One module compilation interval extracted from an event stream.
 data TimelineSpan = TimelineSpan
@@ -81,7 +148,7 @@ rawTimelineSpans events =
           _ -> (openM, doneAcc, maxT')
 
 -- | Computes @(isDependencyChain, criticalKeys)@ from the event stream and
--- extracted spans using 'Buildr.Dashboard.Projection.mkTopo' longest-path DP.
+-- extracted spans using longest-path DP over 'mkTopo'.
 criticalChain :: [Event] -> [TimelineSpan] -> (Bool, Set (UnitId, ModuleName))
 criticalChain events spans =
   let durMap = Map.fromListWith max [((tsUnit sp, tsModule sp), max 0 (tsEndNs sp - tsStartNs sp)) | sp <- spans]

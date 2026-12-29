@@ -75,6 +75,7 @@ module Buildr.Cli
   , formatCliVersion
   ) where
 
+import Buildr.Analytics (buildReport, defaultAnalyticsOptions)
 import Buildr.Cli.Args
   ( BuildOpts (..)
   , CabalQueryType (..)
@@ -122,7 +123,6 @@ import Buildr.Config
   , ResolvedBuildConfig (..)
   , resolveEffectiveConfig
   )
-import Buildr.Dashboard (dashboardOptionsFromEvents, renderDashboard)
 import Buildr.Error (ConfigError (..), describeConfigError)
 import Buildr.Event
   ( StreamFinality (..)
@@ -151,21 +151,20 @@ import Buildr.Ipc
   , detectIpcTransport
   , resolveIpcPath
   )
-import Buildr.Model (BuildFinality (FinalInterrupted), bmFinality, foldEvents, initialModel)
+import Buildr.Model (foldEvents, initialModel)
 import Buildr.Plan (formatRebuildDiff, parseHiDiffs)
 import Buildr.Terminal
   ( TerminalCaps
       ( tcColorDepth
-      , tcGlyphSet
       , tcOsc8Hyperlinks
       , tcOsc9Progress
       , tcUndercurl
       )
   , TerminalDimensions (tdCols, tdRows)
   , detectTerminalCaps
-  , effectiveViewMode
   , getTerminalDimensions
   )
+import Buildr.Text (renderBuildReportText)
 import Buildr.Theme
   ( ColorDepth (..)
   , Theme (..)
@@ -177,7 +176,8 @@ import Buildr.Theme
   , rasikaTheme
   )
 import Buildr.Utf8 (readUtf8File, readUtf8Strict, writeFileAtomic)
-import Buildr.View (ViewMode (ViewDashboard), renderSparkline, renderTimeline, renderViewWithDimsAndCaps)
+import Buildr.View.Render (renderBuildSparkline)
+import Buildr.View.Timeline (renderTimeline)
 import Control.Monad (when)
 import Data.ByteString.Char8 qualified as BSC8 (hGetLine)
 import Data.ByteString.Lazy qualified as BSL (fromStrict, writeFile)
@@ -586,24 +586,14 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
               conErrLn con (describeConfigError err)
               exitWith (ExitFailure 2)
 
-          dims <- getTerminalDimensions
           caps <- detectTerminalCaps
           outTty <- hIsTerminalDevice stdout
           inTty <- hIsTerminalDevice stdin
           let finalModel = foldEvents initialModel events
           if finalOnly || not outTty || not inTty
             then do
-              let effMode = effectiveViewMode viewMode dims
-              if effMode == ViewDashboard
-                then do
-                  let opts = dashboardOptionsFromEvents events
-                      finality = case svrFinality vr of
-                        StreamIncomplete _ -> FinalInterrupted
-                        StreamComplete -> bmFinality finalModel
-                  conOut con (renderDashboard caps theme dims opts finality finalModel)
-                else do
-                  let out = renderViewWithDimsAndCaps caps theme dims effMode Nothing finalModel
-                  conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
+              let out = renderBuildReportText caps (buildReport defaultAnalyticsOptions finalModel)
+              conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
             else runTimedReplay caps theme viewMode speed startPaused events
           mapM_
             ( \p -> do
@@ -677,7 +667,6 @@ runStatsWith con maybeDir = do
   conOutLn con ("History file: " <> T.pack histPath)
   conOutLn con ("Total recorded modules: " <> T.pack (show (length entries)))
   conOutLn con "\n--- Top Slowest Modules (by median compile time) ---"
-  caps <- detectTerminalCaps
   let slowest = take 5 (getSlowestModules cache)
   if null slowest
     then conOutLn con "  No module timings recorded yet."
@@ -689,7 +678,7 @@ runStatsWith con maybeDir = do
                     | not (null (mthDurationsMs entry)) ->
                         let samples = reverse (mthDurationsMs entry)
                          in "  "
-                              <> renderSparkline (tcGlyphSet caps) samples
+                              <> renderBuildSparkline samples
                               <> " ("
                               <> T.pack (show (length samples))
                               <> (if length samples == 1 then " run)" else " runs)")

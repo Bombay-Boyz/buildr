@@ -113,7 +113,10 @@ import Buildr.Event
   )
 import Buildr.Exception (ignoreSync, tryIO)
 import Buildr.Export (renderChromeTrace, renderSarif, renderStepSummary)
-import Buildr.Grammar (asciiFor)
+import Buildr.Grammar
+  ( ViewMode (ViewDashboard, ViewLinear, ViewPlain)
+  , asciiFor
+  )
 import Buildr.History
   ( HistoryCache (hcEntries)
   , HistoryKey (hkCabalVersion, hkGhcVersion, hkJobs, hkModule, hkOptLevel, hkProjectPath, hkUnitId)
@@ -134,9 +137,8 @@ import Buildr.Signal
 import Buildr.Term (TermEvent (TeBuildFinished, TeReport), captureDiagnosticExcerpts, runUnifiedBrickUi)
 import Buildr.Terminal (detectTerminalCaps, getTerminalDimensions, tolerantInput)
 import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitizeLine, unSafeText)
-import Buildr.Text (renderBuildReportText)
+import Buildr.Text (isNoOpBuild, renderBuildReportText)
 import Buildr.Theme (ColorDepth (DepthMonochrome))
-import Buildr.View (ViewMode (ViewDashboard, ViewLinear, ViewPlain), isNoOpBuild)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (Async, cancel, wait, withAsync)

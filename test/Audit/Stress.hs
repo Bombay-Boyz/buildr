@@ -9,6 +9,7 @@ module Audit.Stress
   ( stressTestTree
   ) where
 
+import Buildr.Analytics (buildReport, defaultAnalyticsOptions)
 import Buildr.Config (BuildConfig, parseTomlConfig)
 import Buildr.Core
 import Buildr.Exception (ignoreSync)
@@ -167,7 +168,11 @@ prop_allViewsExtremeDims =
               , mkEvent 2 10 SrcGhc ValueObserved (PayloadModuleStarted "u1" "Mod.A" 1 1 "src/A.hs" "A.o" Nothing)
               ]
           caps = TerminalCaps False False False False False DepthMonochrome GlyphAscii7
-          rendered = [renderViewWithDimsAndCaps caps plainTheme dims vm Nothing m | vm <- allViewModes]
+          rep = buildReport defaultAnalyticsOptions m
+          rendered =
+            [ renderBuildReportText caps rep
+            , T.unlines (vfHeader (renderUnifiedFrame rep (initialViewState (tdCols dims) (tdRows dims))))
+            ]
           res = unsafePerformIO (try (evaluate (sum (map T.length rendered))) :: IO (Either SomeException Int))
        in case res of
             Right _ -> property True

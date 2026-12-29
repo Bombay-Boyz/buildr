@@ -14,10 +14,10 @@ module Buildr.Cli.Replay
   ( runTimedReplay
   ) where
 
+import Buildr.Analytics (buildReport, defaultAnalyticsOptions)
 import Buildr.Caps
   ( TerminalCaps (tcGlyphSet)
   , TerminalDimensions (tdCols, tdRows)
-  , effectiveViewMode
   )
 import Buildr.Cli.Tui (KeyEvent (..), readKeyNonBlocking)
 import Buildr.Event (Event)
@@ -34,11 +34,10 @@ import Buildr.Replay
   )
 import Buildr.Signal (withTerminalRestored)
 import Buildr.Terminal (getTerminalDimensions, paintFrame)
+import Buildr.Text (renderBuildReportText)
 import Buildr.Theme (Theme)
-import Buildr.View (renderViewWithDimsAndCaps)
 import Control.Concurrent (threadDelay)
 import Data.Int (Int64)
-import Data.Text qualified as T (isInfixOf, lines, unlines)
 import Data.Text.IO qualified as TIO (putStr)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.IO (hFlush, stdout)
@@ -46,19 +45,16 @@ import System.IO (hFlush, stdout)
 -- | Plays @events@ in the terminal. Returns when the user quits, or at the end
 -- of the trace if playback was never paused.
 runTimedReplay :: TerminalCaps -> Theme -> ViewMode -> Double -> Bool -> [Event] -> IO ()
-runTimedReplay caps theme viewMode speed startPaused events =
+runTimedReplay caps theme _viewMode speed startPaused events =
   withTerminalRestored True $ do
     t0 <- getMonotonicTimeNSec
     loop (newReplay speed startPaused events) startPaused 0 t0
  where
+  _ = theme
   loop st everPaused prevLines lastNs = do
     dims <- getTerminalDimensions
-    let mode = effectiveViewMode viewMode dims
-        body = renderViewWithDimsAndCaps caps theme dims mode Nothing (rsModel st)
-        -- The live view's own key hints (view switching, detach) do not
-        -- apply during replay; the status line lists the replay keys.
-        body' = T.unlines (filter (not . T.isInfixOf "[Keys:") (T.lines body))
-        frame = asciiFor (tcGlyphSet caps) (body' <> replayStatusLine st)
+    let body = renderBuildReportText caps (buildReport defaultAnalyticsOptions (rsModel st))
+        frame = asciiFor (tcGlyphSet caps) (body <> replayStatusLine st)
         (bytes, n) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
     TIO.putStr bytes >> hFlush stdout
     if replayAtEnd st && not everPaused

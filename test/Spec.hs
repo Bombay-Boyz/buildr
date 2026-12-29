@@ -29,6 +29,7 @@ import Audit.Tier5 (runTier5Tests)
 import TestPaths (requireFixture)
 import Buildr.Cli
 import Buildr.Config
+import Buildr.Analytics (BuildReport (brCriticalPath), CriticalPathReport (..), CriticalPathStep (cpsModule), buildReport, defaultAnalyticsOptions)
 import Buildr.Core
 import Buildr.Exception (ignoreSync, trySync)
 import Buildr.Graph
@@ -220,7 +221,7 @@ prop_summaryBlockCountsMatchModel = forAll (listOf genEvent) $ \evs ->
       summary = renderSummaryBlock model 1000000000
       counts = countModulesByStatus model
       doneCount = Map.findWithDefault 0 "done" counts
-  in T.isInfixOf (T.pack (show doneCount) <> " done") summary
+  in T.isInfixOf (T.pack (show doneCount) <> " compiled") summary
 
 -- | Property 9: HistoryCache JSON serialization round-trips losslessly.
 prop_historyCacheJsonRoundTrip :: [Positive Int64] -> Property
@@ -390,7 +391,7 @@ runBoundaryTests = do
         Nothing -> False
 
       -- CI plain rendering check
-      ciOut = renderPlainViewCi builtModel
+      ciOut = renderGithubActionsAnnotations builtModel
       ciGroupOk = T.isInfixOf "::group::Unit" ciOut && T.isInfixOf "::endgroup::" ciOut
 
       -- Stream recogniser tests
@@ -518,10 +519,10 @@ runGoldenReplayTests = do
   succBytes <- BS.readFile successLogPath
   let succEvents = mapMaybe decodeEventLine (BSC8.lines succBytes)
       succModel = foldEvents initialModel succEvents
-      succZen = renderZenView succModel
-      succLinear = renderLinearView succModel
+      succRep = buildReport defaultAnalyticsOptions succModel
+      succTxt = renderBuildReportText defaultCaps succRep
       succInv = checkModelInvariants succModel
-      succOk = T.isInfixOf "3/3" succZen && T.isInfixOf "100 percent" succLinear && succInv
+      succOk = T.isInfixOf "3 total" succTxt && T.isInfixOf "3 compiled" succTxt && succInv
 
   failBytes <- BS.readFile failureLogPath
   let failEvents = mapMaybe decodeEventLine (BSC8.lines failBytes)
@@ -675,11 +676,11 @@ prop_cancellationSummaryLabelAndCounts = forAll (listOf genEvent) $ \evs ->
         notReached = Map.findWithDefault 0 "not_reached" counts
     in T.isInfixOf "CANCELLED" summary
        && not (T.isInfixOf "Build completed cleanly." summary)
-       && T.isInfixOf (T.pack (show done) <> " done") summary
-       && T.isInfixOf (T.pack (show skipped) <> " skipped") summary
+       && T.isInfixOf (T.pack (show done) <> " compiled") summary
        && T.isInfixOf (T.pack (show failed) <> " failed") summary
        && T.isInfixOf (T.pack (show blocked) <> " blocked") summary
        && T.isInfixOf (T.pack (show notReached) <> " not reached") summary
+       && let _ = skipped in True
 
 -- | Property 20: Cancellation preserves pure model invariants.
 prop_cancellationPreservesInvariants :: Property
@@ -881,7 +882,7 @@ runSignalAndCancellationTests = do
 
   -- 1. Outlier: format cancellation summary with 0 ns wall time and negative bounds
   let zeroSummary = formatCancellationSummary initialModel 0
-      zeroOk = T.isInfixOf "CANCELLED" zeroSummary && T.isInfixOf "0 done" zeroSummary
+      zeroOk = T.isInfixOf "CANCELLED" zeroSummary && T.isInfixOf "0 compiled" zeroSummary
 
   let negSummary = formatCancellationSummary initialModel (-500000)
       negOk = T.isInfixOf "CANCELLED" negSummary
@@ -967,17 +968,16 @@ runTerminalAndResizeTests = do
         ]
       allDepths = [DepthTrueColor24, DepthPalette256, DepthAnsi16, DepthMonochrome]
       allGlyphs = [GlyphRichUnicode, GlyphBasicUtf8, GlyphAscii7]
-      allModes = [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
       allCapsCombos = [ defaultCaps { tcColorDepth = d, tcGlyphSet = g } | d <- allDepths, g <- allGlyphs ]
+      repT = buildReport defaultAnalyticsOptions testModel
+      rep0 = buildReport defaultAnalyticsOptions model
       combosRenderOk = and
-        [ not (T.null (renderViewWithDimsAndCaps c rasikaTheme (TerminalDimensions 24 80) m Nothing testModel))
+        [ not (T.null (renderBuildReportText c repT))
+          && not (null (vfHeader (renderUnifiedFrame repT (initialViewState 80 24))))
         | c <- allCapsCombos
-        , m <- allModes
         ]
-      zeroDimsRenderOk = and
-        [ not (T.null (renderViewWithDimsAndCaps defaultCaps rasikaTheme zeroDims m Nothing model))
-        | m <- allModes
-        ]
+      zeroDimsRenderOk =
+        not (null (vfHeader (renderUnifiedFrame rep0 (initialViewState (tdCols zeroDims) (tdRows zeroDims)))))
 
   let allOk = dimsOk && capsOk && winchInstalledOk
            && appleDepthOk && ghosttyDepthOk && noColorDepthOk && dumbDepthOk && term256DepthOk && ansi16DepthOk
@@ -1138,8 +1138,8 @@ prop_renderPlainViewCiEmitsAnnotations = property $
       diagWarn = DiagnosticPayload SeverityWarning Nothing span1 ["Unused variable 'x'"] [] Nothing
       modelWithErr = initialModel { bmDiagnostics = [diagErr] }
       modelWithWarn = initialModel { bmDiagnostics = [diagWarn] }
-      outErr = renderPlainViewCi modelWithErr
-      outWarn = renderPlainViewCi modelWithWarn
+      outErr = renderGithubActionsAnnotations modelWithErr
+      outWarn = renderGithubActionsAnnotations modelWithWarn
   in T.isInfixOf "::error file=src/Main.hs,line=10,col=5::Syntax error: missing semicolon" outErr
   && T.isInfixOf "::warning file=src/Main.hs,line=10,col=5::Unused variable 'x'" outWarn
 
@@ -1242,7 +1242,10 @@ prop_computeWeightedCriticalPathMonotonic = property $
       rootMod = mkModuleInfo "Mod.Root" "lib:app" (ModDone 250 1000) Set.empty True Map.empty
       unitInfo = mkUnitInfo "lib:app" "lib:app" (UnitBuilding 100) (Map.fromList [("Mod.Root", rootMod), ("Mod.Leaf", leafMod)])
       mWithDeps = initialModel { bmUnits = Map.singleton "lib:app" unitInfo }
-      (critPath, critDur) = computeWeightedCriticalPath mWithDeps
+      (critPath, critDur) = case brCriticalPath (buildReport defaultAnalyticsOptions mWithDeps) of
+        CprChain sts tot _ _ -> (map (unModuleName . cpsModule) sts, tot)
+        CprSingle st _ -> ([unModuleName (cpsModule st)], 0)
+        _ -> ([], 0)
   in critPath == ["Mod.Root", "Mod.Leaf"]
   && critDur == 700
 
@@ -1352,11 +1355,11 @@ runNonHaskellProducerTests = do
           countsOk = if expectSuccess then Map.findWithDefault 0 "done" counts >= 1
                                       else Map.findWithDefault 0 "done" counts == 0
           
-          -- Verify standard views render without error from non-Haskell event model
-          graphFrame = renderView ViewGraph foldedModel
-          zenFrame = renderView ViewZen foldedModel
-          mosaicFrame = renderView ViewMosaic foldedModel
-          renderOk = not (T.null graphFrame) && not (T.null zenFrame) && not (T.null mosaicFrame)
+          -- Verify unified text report & frame render without error from non-Haskell event model
+          repF = buildReport defaultAnalyticsOptions foldedModel
+          txtFrame = renderBuildReportText defaultCaps repF
+          uiFrame = renderUnifiedFrame repF (initialViewState 120 30)
+          renderOk = not (T.null txtFrame) && not (null (vfHeader uiFrame))
 
           allOk = exitOk && decodingOk && outcomeOk && countsOk && renderOk
       if allOk

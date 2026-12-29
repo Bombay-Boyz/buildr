@@ -40,6 +40,7 @@ import Control.Applicative (many, optional, (<|>))
 import Data.List (isPrefixOf)
 import Data.Text (Text)
 import Data.Text qualified as T (intercalate, pack, unpack)
+import Data.Version (showVersion)
 import Options.Applicative
   ( CommandFields
   , Mod
@@ -73,12 +74,13 @@ import Options.Applicative
   , value
   , (<**>)
   )
+import Paths_buildr (version)
 import System.FilePath (normalise)
 import Text.Read (readMaybe)
 
--- | Current buildr library release version string.
+-- | Current buildr library release version string (sourced from @buildr.cabal@).
 buildrVersionString :: String
-buildrVersionString = "0.1.0.0"
+buildrVersionString = showVersion version
 
 -- | Known Cabal query and informational flags passed directly through to Cabal.
 data CabalQueryType

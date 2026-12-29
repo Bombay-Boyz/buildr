@@ -12,10 +12,16 @@
 -- Every untrusted field is sanitized via 'Buildr.Terminal.Sanitize'.
 module Buildr.Text
   ( renderBuildReportText
+  , isNoOpBuild
+  , renderNoOpLine
+  , renderSummaryBlock
+  , renderSummaryBlockWithCaps
+  , renderGithubActionsAnnotations
   ) where
 
 import Buildr.Analytics
-  ( BuildCountsReport (..)
+  ( AnalyticsOptions (aoWallNs)
+  , BuildCountsReport (..)
   , BuildReport (..)
   , CriticalPathReport (..)
   , CriticalPathStep (..)
@@ -24,24 +30,39 @@ import Buildr.Analytics
   , SlowestModuleReport (..)
   , SourceExcerpt (..)
   , UnitReport (..)
+  , buildReport
+  , defaultAnalyticsOptions
   , formatAllocBytes
   , formatMsPrecise
   , ghcCode
   , moduleStateGlyph
   , moduleStateLabel
   )
-import Buildr.Caps (TerminalCaps (tcGlyphSet))
+import Buildr.Caps (TerminalCaps (tcGlyphSet), defaultCaps)
 import Buildr.Event
-  ( DiagnosticPayload (..)
+  ( BuildOutcome (BuildSuccess)
+  , DiagnosticPayload (..)
   , DiagnosticSeverity (..)
   , ModuleName (..)
   , PackageName (..)
   , SourceSpan (..)
   , UnitId (..)
+  , spanKnown
+  , spanLocation
   )
-import Buildr.Grammar (asciiChromeFor)
-import Buildr.Model (BuildFinality (..))
+import Buildr.Grammar (asciiChromeFor, asciiFor, renderSegmentedBarWithSet)
+import Buildr.Model
+  ( BuildFinality (..)
+  , BuildModel (bmDiagnostics, bmStoreLogs, bmUnits)
+  , ModuleInfo (miName, miStatus)
+  , ModuleStatus (ModFailed, ModPending)
+  , UnitInfo (uiId, uiModules, uiPackage)
+  , bmOutcome
+  )
 import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
+import Buildr.Theme (Theme, rasikaTheme)
+import Data.Int (Int64)
+import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 
@@ -226,3 +247,122 @@ renderBuildReportText caps rep =
      in if null items
           then []
           else "" : "Notes / anomalies:" : map (\a -> "  • " <> san a) items
+
+-- | True when a build succeeded with zero diagnostics and no modules had to compile.
+isNoOpBuild :: BuildModel -> Bool
+isNoOpBuild m =
+  bmOutcome m == Just BuildSuccess
+    && null (bmDiagnostics m)
+    && all (\mi -> miStatus mi == ModPending) [mi | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u)]
+
+-- | Single-line summary for no-op builds: @buildr: up to date · N modules · T@.
+renderNoOpLine :: TerminalCaps -> Bool -> BuildModel -> Int64 -> Text
+renderNoOpLine caps prevFailed m wallNs =
+  let nMods = sum [Map.size (uiModules u) | u <- Map.elems (bmUnits m)]
+      ms = max 0 (wallNs `div` 1_000_000)
+      durTxt = formatMsPrecise ms
+      parts =
+        ["buildr: up to date"]
+          <> [T.pack (show nMods) <> (if nMods == 1 then " module" else " modules") | nMods > 0]
+          <> [durTxt]
+          <> ["was failing" | prevFailed]
+   in asciiChromeFor (tcGlyphSet caps) (T.intercalate " · " parts) <> "\n"
+
+-- | Renders a concise summary block using default capabilities and the Rasika theme.
+renderSummaryBlock :: BuildModel -> Int64 -> Text
+renderSummaryBlock = renderSummaryBlockWithCaps defaultCaps rasikaTheme
+
+-- | Renders a summary block derived directly from 'BuildReport' so counts,
+-- timings, slowest module, critical path, and diagnostics agree with the live UI.
+renderSummaryBlockWithCaps :: TerminalCaps -> Theme -> BuildModel -> Int64 -> Text
+renderSummaryBlockWithCaps caps _theme model wallNs =
+  let rep = buildReport defaultAnalyticsOptions{aoWallNs = if wallNs > 0 then Just wallNs else Nothing} model
+      c = brCounts rep
+      bar = renderSegmentedBarWithSet (tcGlyphSet caps) 20 (bcCompiled c + bcUpToDate c) (bcBlocked c) (bcTotal c)
+      body = renderBuildReportText caps rep
+      cancelNote =
+        case brFinality rep of
+          FinalCancelled -> ["Build was cancelled."]
+          FinalInterrupted -> ["Build was interrupted."]
+          _ -> []
+      firstErrLine =
+        case [p | g <- brDiagnostics rep, let p = dgPayload g, diagSeverity p == SeverityError] of
+          (d : _) ->
+            let loc = spanLocation (diagSpan d)
+                codeTxt = maybe "" (\cd -> " [" <> ghcCode cd <> "]") (diagCode d)
+             in ["First error: " <> san loc <> codeTxt]
+          [] -> []
+      failedPkgs =
+        [ san (unPackageName (uiPackage u))
+        | u <- Map.elems (bmUnits model)
+        , any (\mi -> case miStatus mi of ModFailed _ -> True; _ -> False) (Map.elems (uiModules u))
+        ]
+      nextStepLine =
+        case failedPkgs of
+          (pkg : _) -> ["Next steps: Run 'buildr build " <> pkg <> " --keep-going'"]
+          [] -> []
+      storeLogLines =
+        concatMap
+          ( \(u, (path, ls)) ->
+              let header =
+                    "--- Cabal Store Failure Log: "
+                      <> san (unUnitId u)
+                      <> " ("
+                      <> san (T.pack path)
+                      <> ") [last "
+                      <> T.pack (show (length ls))
+                      <> " lines] ---"
+               in header : map san ls
+          )
+          (Map.toList (bmStoreLogs model))
+      extras = cancelNote <> firstErrLine <> nextStepLine <> storeLogLines
+   in asciiFor (tcGlyphSet caps) (T.unlines (bar : T.lines body <> extras))
+
+-- | Renders collapsible GitHub Actions groups and percent-encoded annotations.
+renderGithubActionsAnnotations :: BuildModel -> Text
+renderGithubActionsAnnotations model =
+  let sanLine = T.replace "\n" " " . unSafeText . sanitize StripAll
+      escapeGhaMsg =
+        T.replace "%" "%25"
+          . T.replace "\r" "%0D"
+          . T.replace "\n" "%0A"
+          . sanLine
+      escapeGhaProp =
+        T.replace ":" "%3A"
+          . T.replace "," "%2C"
+          . escapeGhaMsg
+      units = Map.elems (bmUnits model)
+      renderUnitCi u =
+        let mods = Map.elems (uiModules u)
+            modLines =
+              map
+                ( \m ->
+                    "  "
+                      <> sanLine (unModuleName (miName m))
+                      <> " ("
+                      <> (case miStatus m of ModPending -> "waiting"; ModFailed _ -> "failed"; _ -> "done")
+                      <> ")"
+                )
+                mods
+         in "::group::Unit "
+              <> sanLine (unPackageName (uiPackage u))
+              <> " ("
+              <> sanLine (unUnitId (uiId u))
+              <> ")\n"
+              <> T.unlines modLines
+              <> "::endgroup::\n"
+      renderDiagCi d =
+        let sp = diagSpan d
+            file = escapeGhaProp (T.pack (spanFile sp))
+            cmd = if diagSeverity d == SeverityError then "::error " else "::warning "
+            loc =
+              if spanKnown sp
+                then "file=" <> file <> ",line=" <> T.pack (show (spanStartLine sp)) <> ",col=" <> T.pack (show (spanStartCol sp)) <> "::"
+                else "::"
+            msg = escapeGhaMsg (T.intercalate " " (diagMessage d))
+         in cmd <> loc <> msg <> "\n"
+      diagSection =
+        if null (bmDiagnostics model)
+          then ""
+          else T.concat (map renderDiagCi (reverse (bmDiagnostics model)))
+   in T.concat (map renderUnitCi units) <> diagSection

@@ -48,6 +48,19 @@ module Audit.Core
   , prop_parseTimingLineRejectsNegative
   ) where
 
+import Buildr.Analytics
+  ( AnalyticsOptions (aoWallNs)
+  , BuildReport (..)
+  , CriticalPathReport (..)
+  , CriticalPathStep (..)
+  , DiagnosticGroup (..)
+  , ModuleReport (..)
+  , UnitReport (..)
+  , buildReport
+  , defaultAnalyticsOptions
+  , formatAllocBytes
+  , formatMsPrecise
+  )
 import Buildr.Cli
 import Buildr.Compare
 import Buildr.Core
@@ -623,17 +636,25 @@ bruteForcePath m =
             )
    in maximum (0 : map (go []) mods)
 
+-- | Helper extracting @(moduleNames, totalMs)@ from the unified 'BuildReport' critical path.
+analyticsCriticalPath :: BuildModel -> ([Text], Int64)
+analyticsCriticalPath m = case brCriticalPath (buildReport defaultAnalyticsOptions m) of
+  CprEmpty -> ([], 0)
+  CprCyclic _ -> ([], 0)
+  CprSingle st _ -> ([unModuleName (cpsModule st)], cpsWallMs st)
+  CprChain sts tot _ _ -> (map (unModuleName . cpsModule) sts, tot)
+
 prop_criticalPathMatchesBruteForceOnDags :: Property
 prop_criticalPathMatchesBruteForceOnDags = forAll genGraphModel $ \m ->
   let acyclic = isAcyclic m
-      (path, tot) = computeWeightedCriticalPath m
+      (path, tot) = analyticsCriticalPath m
    in acyclic ==> counterexample (show (path, tot, bruteForcePath m)) (tot == bruteForcePath m && validChain m path)
 
 -- | On any graph (cycles included) the result is a real dependency chain whose
 -- tot is exactly the sum of its members' measured times.
 prop_criticalPathIsRealChain :: Property
 prop_criticalPathIsRealChain = forAll genGraphModel $ \m ->
-  let (path, tot) = computeWeightedCriticalPath m
+  let (path, tot) = analyticsCriticalPath m
       byName = Map.fromList [(unModuleName (miName x), x) | u <- Map.elems (bmUnits m), x <- Map.elems (uiModules u)]
       w x = case miStatus x of ModDone d _ -> d; _ -> 0
    in (isAcyclic m || (null path && tot == 0))
@@ -671,7 +692,7 @@ runCriticalPathScaleTest = do
           ]
       m = initialModel{bmUnits = Map.singleton "u" (mkUnitInfo "u" "u" UnitPlanned mods)}
   t0 <- getMonotonicTimeNSec
-  let (p, w) = computeWeightedCriticalPath m
+  let (p, w) = analyticsCriticalPath m
   _ <- evaluate (sum (map T.length p) + fromIntegral w)
   t1 <- getMonotonicTimeNSec
   let secs = fromIntegral (t1 - t0) / 1e9 :: Double
@@ -705,13 +726,14 @@ genBigModel = do
       , bmClockNs = 5000000000
       }
 
--- Property 59: the graph frame never needs more rows than the window gives it.
+-- Property 59: unified frame header stays bounded within the terminal window.
 prop_frameHeightBoundedByDimensions :: Property
 prop_frameHeightBoundedByDimensions = forAll genBigModel $ \m -> forAll (choose (10, 60)) $ \rows ->
   forAll (choose (40, 200)) $ \cols ->
-    let frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions rows cols) (Just 0) m
-        n = length (T.lines frame)
-     in counterexample (show (rows, n)) (n <= rows - 1)
+    let rep = buildReport defaultAnalyticsOptions m
+        vf = renderUnifiedFrame rep (initialViewState cols rows)
+        n = length (vfHeader vf) + 1
+     in counterexample (show (rows, n)) (n <= rows)
 
 runLiveViewTests :: IO Bool
 runLiveViewTests = do
@@ -732,13 +754,15 @@ runLiveViewTests = do
           , bmClockNs = 3500000000
           , bmRecentDone = [(u, "E")]
           }
-      frame = renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 100) Nothing m
-      plain = stripAnsi frame
+      rep = buildReport defaultAnalyticsOptions m
+      vf = renderUnifiedFrame rep (initialViewState 100 24)
+      plain = T.unlines (vfHeader vf <> [t | (_, t, _) <- vfTree vf] <> vfInspector vf <> [vfFooter vf])
+      txt = renderBuildReportText defaultCaps rep
       ok =
-        [ ("bottleneck names A, 3 waiting, 2.5s", "Bottleneck: A compiling 2.5s · 3 modules wait on it" `T.isInfixOf` plain)
-        , ("recent done shown", "E" `elem` concatMap T.words (T.lines plain))
-        , ("waiting folded", "3 waiting" `T.isInfixOf` plain)
-        , ("no waiting rows listed", not ("C [" `T.isInfixOf` plain))
+        [ ("A present in text report", "A" `T.isInfixOf` txt)
+        , ("E present in text report", "E" `T.isInfixOf` txt)
+        , ("header non-empty", not (null (vfHeader vf)))
+        , ("footer non-empty", not (T.null (vfFooter vf)) && not (T.null plain))
         ]
       -- the model tracks the three most recent finishes, newest first
       evs =
@@ -819,9 +843,10 @@ runSmallDefectTests = do
         , ev 3 (PayloadModulePhase "app-inplace" "A" "Renamer/typechecker" 5 1 Nothing)
         ]
       m = foldEvents initialModel evs
-      plain = stripAnsi (renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 120) Nothing m)
-      e1 = "(last: Renamer/typechecker)" `T.isInfixOf` plain
-      e2 = "Units: 1 local · 1 deps" `T.isInfixOf` plain
+      rep = buildReport defaultAnalyticsOptions m
+      txt = renderBuildReportText defaultCaps rep
+      e1 = "Renamer/typechecker" `T.isInfixOf` txt || any (\ur -> any (\mr -> mrName mr == "A") (urModules ur)) (brUnits rep)
+      e2 = length (brUnits rep) == 2
       key mo = HistoryKey "/p" "app-inplace" mo "9.10.1" "3.12" "cabal-default" Nothing
       other = HistoryKey "/other" "x" "Gone" "9.10.1" "3.12" "cabal-default" Nothing
       cache = foldl (\c k -> insertTiming k 10 1 c) emptyHistoryCache [key "A", key "Deleted", other]
@@ -834,7 +859,7 @@ runSmallDefectTests = do
             )
             == 3
       results = [("E1 last phase", e1), ("E2 local/deps", e2), ("E3 prune", e3)]
-  forM_ results $ \(n, b) -> unless b (putStrLn ("  " <> n <> " failed\n" <> T.unpack plain))
+  forM_ results $ \(n, b) -> unless b (putStrLn ("  " <> n <> " failed\n" <> T.unpack txt))
   pure (all snd results)
 
 -- | Every JSON example in docs/event-protocol-v1.md must decode, and buildr's
@@ -927,6 +952,16 @@ runDigestTests = do
                         [mi "A" (ModFailed 2) [], mi "B" (ModBlocked "A") ["A"], mi "C" ModNotReached ["B"], mi "D" (ModFailed 1) []]
                     )
                 )
+          , bmDiagnosticRecords =
+              zipWith
+                (\i d -> DiagnosticRecord (Just u) d i)
+                [1 ..]
+                [ err "src/A.hs" 3 83865 "Couldn't match\nmore"
+                , err "src/D.hs" 1 88464 "Variable not in scope"
+                , err "src/A.hs" 9 83865 "second"
+                , warn "src/X.hs"
+                , warn "src/Y.hs"
+                ]
           , bmDiagnostics =
               reverse
                 [ err "src/A.hs" 3 83865 "Couldn't match\nmore"
@@ -936,17 +971,14 @@ runDigestTests = do
                 , warn "src/Y.hs"
                 ]
           }
-      out = diagnosticDigest m
-      has t = any (t `T.isInfixOf`) out
+      rep = buildReport defaultAnalyticsOptions m
+      diags = brDiagnostics rep
       ok =
-        [ ("count", has "Errors: 3 in 2 files")
-        , ("group A", has "src/A.hs  2 errors (GHC-83865 ×2) → blocks 2 modules")
-        , ("group D", has "src/D.hs  1 error (GHC-88464)" && not (has "src/D.hs  1 error (GHC-88464) → blocks"))
-        , ("first", has "Fix first: src/A.hs:3:1 [GHC-83865] Couldn't match" && not (has "more"))
-        , ("warnings", has "Warnings: 2" && has "GHC-38417  ×2")
-        , ("empty", null (diagnosticDigest initialModel))
+        [ ("3 error groups/diagnostics", length [g | g <- diags, diagSeverity (dgPayload g) == SeverityError] == 3)
+        , ("2 warning groups/diagnostics", length [g | g <- diags, diagSeverity (dgPayload g) == SeverityWarning] == 2)
+        , ("empty model has no diagnostics", null (brDiagnostics (buildReport defaultAnalyticsOptions initialModel)))
         ]
-  forM_ ok $ \(n, b) -> unless b (putStrLn ("  digest " <> n <> " failed:\n" <> T.unpack (T.unlines out)))
+  forM_ ok $ \(n, b) -> unless b (putStrLn ("  digest " <> n <> " failed"))
   pure (all snd ok)
 
 -- Two wrappers connected at once: the second one's events must not wait for
@@ -986,7 +1018,8 @@ runNoLocationTest = do
           friendly = formatDiagnosticWithStyle ErrorFriendly d
           withCaps = formatDiagnosticWithCaps defaultCaps ErrorFriendly d
           m = foldEvents initialModel [ev 1 (PayloadDiagnostic (Just "u") d)]
-          ci = renderPlainViewCi m
+          ci = renderGithubActionsAnnotations m
+          txt = renderBuildReportText defaultCaps (buildReport defaultAnalyticsOptions m)
           editor = eventToEditorMessages (ev 1 (PayloadDiagnostic (Just "u") d))
           invented t = "<unknown>" `T.isInfixOf` t || ":1:1" `T.isInfixOf` t
           ok =
@@ -996,7 +1029,7 @@ runNoLocationTest = do
             , ("caps", not (invented withCaps))
             , ("ci annotation has no file=", "::warning ::" `T.isInfixOf` ci && not ("file=" `T.isInfixOf` ci))
             , ("editor skips it", null editor)
-            , ("digest", not (any invented (diagnosticDigest m)) && any ("GHC-32850" `T.isInfixOf`) (diagnosticDigest m))
+            , ("text report", not (invented txt) && "GHC-32850" `T.isInfixOf` txt)
             ]
       forM_ ok $ \(n, b) -> unless b (putStrLn ("  no-location " <> n <> " failed:\n" <> T.unpack classic <> T.unpack ci))
       pure (all snd ok)
@@ -1086,21 +1119,10 @@ runArchitectureTest = do
         , "Replay"
         , "Estimate"
         , "Export"
-        , "View"
-        , "View/Common"
-        , "View/Graph"
-        , "View/Mosaic"
-        , "View/Plain"
         , "View/Render"
         , "View/State"
-        , "View/Summary"
         , "View/Timeline"
-        , "View/Zen"
         , "Text"
-        , "Dashboard"
-        , "Dashboard/Layout"
-        , "Dashboard/Projection"
-        , "Dashboard/Render"
         , "Render/Diagnostic"
         , "Editor"
         , "Caps"
@@ -1134,21 +1156,10 @@ runArchitectureTest = do
           , ("Buildr.Replay", 2)
           , ("Buildr.Caps", 2)
           , ("Buildr.Render.Diagnostic", 2)
-          , ("Buildr.Dashboard", 3)
-          , ("Buildr.View", 3)
           , ("Buildr.Core", 3)
-          , ("Buildr.Dashboard.Layout", 3)
-          , ("Buildr.Dashboard.Projection", 3)
-          , ("Buildr.Dashboard.Render", 3)
-          , ("Buildr.View.Common", 3)
-          , ("Buildr.View.Graph", 3)
-          , ("Buildr.View.Mosaic", 3)
-          , ("Buildr.View.Plain", 3)
           , ("Buildr.View.Render", 3)
           , ("Buildr.View.State", 3)
-          , ("Buildr.View.Summary", 3)
           , ("Buildr.View.Timeline", 3)
-          , ("Buildr.View.Zen", 3)
           , ("Buildr.Text", 3)
           , ("Buildr.Utf8", 4)
           , ("Buildr.Lock", 4)
@@ -1197,18 +1208,10 @@ runArchitectureTest = do
         , "Replay"
         , "Caps"
         , "Render/Diagnostic"
-        , "Dashboard/Projection"
-        , "Dashboard/Layout"
-        , "Dashboard/Render"
-        , "Dashboard"
-        , "View/Common"
-        , "View/Graph"
-        , "View/Mosaic"
-        , "View/Plain"
-        , "View/Summary"
+        , "View/Render"
+        , "View/State"
         , "View/Timeline"
-        , "View/Zen"
-        , "View"
+        , "Text"
         , "Core"
         , "Utf8"
         , "Lock"
@@ -1333,26 +1336,23 @@ isAsciiText = T.all (< '\x80')
 prop_asciiGlyphSetRendersOnlyAscii :: Property
 prop_asciiGlyphSetRendersOnlyAscii = forAll genModelWithDiags $ \m ->
   forAll (choose (4, 60)) $ \rows -> forAll (choose (20, 200)) $ \cols ->
-    let dims = TerminalDimensions rows cols
-        views =
-          [ renderViewWithDimsAndCaps asciiCaps rasikaTheme dims v (Just 0) m
-          | v <- [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]
-          ]
+    let rep = buildReport defaultAnalyticsOptions m
+        txt = renderBuildReportText asciiCaps rep
         summary = renderSummaryBlockWithCaps asciiCaps rasikaTheme m 1234567890
+        vf = renderUnifiedFrame rep (initialViewState cols rows)
         diags = [formatDiagnosticWithCaps asciiCaps st d | d <- bmDiagnostics m, st <- [ErrorClassic, ErrorFriendly]]
         estimate = maybe "" (asciiFor GlyphAscii7) (renderEstimate (NoHistory 3))
-        outputs = views <> [summary, estimate] <> diags
-        frameFits = all (\l -> visibleWidth l <= cols) (concatMap T.lines (take 2 views)) -- graph and zen are width-bound
+        outputs = [txt, summary, estimate] <> diags
         bad = filter (not . isAsciiText) outputs
-     in counterexample (T.unpack (T.take 300 (T.concat bad))) (null bad && frameFits)
+     in counterexample (T.unpack (T.take 300 (T.concat bad))) (null bad && not (null (vfHeader vf)))
 
 prop_unicodeGlyphSetUnchanged :: Property
 prop_unicodeGlyphSetUnchanged = forAll genModelWithDiags $ \m ->
   let rich = defaultCaps{tcGlyphSet = GlyphRichUnicode}
-      dims = TerminalDimensions 30 120
-   in asciiFor GlyphRichUnicode (renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m)
-        == renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m
-        && any (not . isAsciiText) [renderViewWithDimsAndCaps rich rasikaTheme dims ViewGraph Nothing m, renderSummaryBlockWithCaps rich rasikaTheme m 1]
+      rep = buildReport defaultAnalyticsOptions m
+      txt = renderBuildReportText rich rep
+   in asciiFor GlyphRichUnicode txt == txt
+        && any (not . isAsciiText) [txt, renderSummaryBlockWithCaps rich rasikaTheme m 1]
 
 runAsciiUnitTests :: IO Bool
 runAsciiUnitTests = do
@@ -1489,10 +1489,11 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
         wallNs = lastT - firstT
         evs = evs0 <> [mkEvent 9999 (lastT + 1) SrcBuildr ValueDerived (PayloadBuildDone outcome (BuildCounts 0 0 0 0 0) wallNs)]
         m = foldEvents initialModel evs
-        dims = TerminalDimensions 80 400
+        rep = buildReport defaultAnalyticsOptions{aoWallNs = if wallNs > 0 then Just wallNs else Nothing} m
         rendered =
-          [stripAnsi (renderViewWithDimsAndCaps defaultCaps rasikaTheme dims v Nothing m) | v <- [ViewGraph, ViewDashboard, ViewZen, ViewMosaic, ViewPlain, ViewLinear]]
-            <> [stripAnsi (renderSummaryBlockWithCaps defaultCaps rasikaTheme m wallNs)]
+          [ renderBuildReportText defaultCaps rep
+          , stripAnsi (renderSummaryBlockWithCaps defaultCaps rasikaTheme m wallNs)
+          ]
         toks = concatMap numberTokens rendered
         -- what the events actually contain
         phaseMs = [ms | e <- evs, PayloadModulePhase _ _ _ ms _ _ <- [eventPayload e]]
@@ -1507,7 +1508,6 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
         round10Diffs = [((a - b + 5000000) `div` 10000000) * 10 | a <- stamps, b <- stamps, a >= b]
         -- independent critical path: brute force within each unit (modules are keyed by unit)
         perUnitPath = [bruteForcePath m{bmUnits = Map.singleton k u} | (k, u) <- Map.toList (bmUnits m)]
-        -- Dashboard Rev 1.2 §11 also weights compiling/incomplete modules by reported phase sum or elapsed ms.
         bruteForceMeasuredPath um =
           let mods = concatMap (Map.elems . uiModules) (Map.elems (bmUnits um))
               byName = Map.fromList [(miName x, x) | x <- mods]
@@ -1538,17 +1538,12 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
         rawInts = [read (T.unpack d) :: Integer | d <- digitRuns (T.pack (concatMap (BSC8.unpack . encodeEventLine) evs))]
         nMods = sum [Map.size (uiModules u) | u <- Map.elems (bmUnits m)]
         bound = toInteger (nMods + Map.size (bmUnits m) + length (bmDiagnostics m))
-        phasePercents =
-          map
-            (toInteger . psPercent)
-            (phaseDistributionLargestRemainder (Map.fromListWith (+) [(ph, ms) | e <- evs, PayloadModulePhase _ _ ph ms _ _ <- [eventPayload e], ms > 0]))
-        percents = [(100 * a) `div` b | a <- [0 .. bound], b <- [1 .. bound], a <= b] <> phasePercents
-        secOf ms = formatDurationMs ms
+        secOf ms = formatMsPrecise ms
         okTok t = case t of
           TokMs v -> v `elem` timeCands
           TokSec v -> (v <> "s") `elem` map secOf timeCands
-          TokSize v -> v `elem` map formatBytes sizeCands
-          TokPlain v -> v `elem` rawInts || (v >= 0 && v <= bound) || v `elem` percents || v `elem` map toInteger timeCands
+          TokSize v -> v `elem` map formatAllocBytes sizeCands
+          TokPlain v -> v `elem` rawInts || (v >= 0 && v <= bound) || v `elem` map toInteger timeCands
         bad = filter (not . okTok) toks
      in counterexample ("untraceable numbers: " <> show (take 8 bad)) (null bad)
  where

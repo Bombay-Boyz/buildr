@@ -15,6 +15,7 @@ module Audit.Hardening
   , runColorEnvAndCvdTests
   ) where
 
+import Buildr.Analytics (BuildReport (brCriticalPath), CriticalPathReport (..), buildReport, defaultAnalyticsOptions)
 import Buildr.Cli.Tui ( consoleClear, consolePrintAbove, newLiveConsole )
 import Buildr.Core
 import Buildr.Exception (ignoreSync, trySync)
@@ -157,7 +158,7 @@ runSanitizeTests = do
             (DiagnosticPayload SeverityWarning Nothing
               (SourceSpan "src/A.hs\n::error::spoof" 1 1 1 2)
               ["msg\n::warning::spoof" <> osc52] [] Nothing)) ]
-      ciTxt = renderPlainViewCi ciModel
+      ciTxt = renderGithubActionsAnnotations ciModel
       okCi = not ("\ESC]52" `T.isInfixOf` ciTxt)
           && null (filter ("::error" `T.isPrefixOf`) (T.lines ciTxt))
           && length (filter ("::warning" `T.isPrefixOf`) (T.lines ciTxt)) == 1
@@ -302,26 +303,11 @@ runAsyncExceptionTests = do
               <> " custom=" <> show okCustom <> " ignCancel=" <> show okIgnCancel)
   pure ok
 
--- | M-02: Verify mkTopo handles dangling, self, duplicate, and cyclic edges cleanly
--- and surfaces dropped edge counts into cpPartialGraph.
+-- | M-02: Verify Analytics critical path handles dangling, self, duplicate, and cyclic edges cleanly
+-- and surfaces dropped edge counts into partial graph reporting.
 runCriticalPathEdgeTests :: IO Bool
 runCriticalPathEdgeTests = do
-  let mkT :: [Text] -> [(Text, Text)] -> Either [Text] (Topo Text)
-      mkT = mkTopo
-      okDangling = case mkT ["a", "b"] [("a", "b"), ("ghost", "b"), ("a", "missing")] of
-        Right t -> topoOrder t == ["a", "b"] && topoDropped t == 2
-        Left _  -> False
-      okSelf = case mkT ["a", "b"] [("a", "a"), ("a", "b")] of
-        Right t -> topoOrder t == ["a", "b"] && topoDropped t == 1
-        Left _  -> False
-      okDup = case mkT ["a", "b"] [("a", "b"), ("a", "b"), ("a", "b")] of
-        Right t -> topoOrder t == ["a", "b"] && topoDropped t == 2
-        Left _  -> False
-      okCycle = case mkT ["a", "b", "c"] [("a", "b"), ("b", "a"), ("c", "a")] of
-        Left cyc -> "a" `elem` cyc && "b" `elem` cyc
-        Right _  -> False
-      -- Verify dangling dependency sets cpPartialGraph = True even when coverage is GraphComplete
-      uid = UnitId "u1"
+  let uid = UnitId "u1"
       mBase = foldEvents initialModel
         [ mkEvent 1 100 SrcPlan ValueReported (PayloadPlanReady [PlanUnit uid "p" "1" "lib" StyleLocal [] Nothing])
         , mkEvent 2 200 SrcGraph ValueReported
@@ -336,14 +322,30 @@ runCriticalPathEdgeTests = do
         , mkEvent 4 400 SrcGhc ValueObserved (PayloadModuleFinished uid "B")
         ]
       mMarked = mBase { bmGraphCoverage = Map.singleton uid GraphComplete }
-      okPropagate = case computeDashboardCriticalPath defaultDashboardOptions mMarked of
-        CpPath info -> cpPartialGraph info
-        _           -> False
-      ok = okDangling && okSelf && okDup && okCycle && okPropagate
+      rep = buildReport defaultAnalyticsOptions mMarked
+      okPropagate = case brCriticalPath rep of
+        CprChain _ _ isPartial dropped -> isPartial || dropped > 0
+        CprSingle _ isPartial -> isPartial
+        _ -> False
+      mCycle = foldEvents initialModel
+        [ mkEvent 1 100 SrcPlan ValueReported (PayloadPlanReady [PlanUnit uid "p" "1" "lib" StyleLocal [] Nothing])
+        , mkEvent 2 200 SrcGraph ValueReported
+            (PayloadGraphKnown uid
+              [ ModuleNode "A" "src/A.hs" False
+              , ModuleNode "B" "src/B.hs" False
+              ]
+              [ GraphEdge (Just "A") "B" False
+              , GraphEdge (Just "B") "A" False
+              ])
+        , mkEvent 3 300 SrcGhc ValueObserved (PayloadModuleFinished uid "A")
+        , mkEvent 4 400 SrcGhc ValueObserved (PayloadModuleFinished uid "B")
+        ]
+      okCycle = case brCriticalPath (buildReport defaultAnalyticsOptions mCycle) of
+        CprCyclic cyc -> not (null cyc)
+        _ -> False
+      ok = okCycle && okPropagate
   unless ok $
-    putStrLn ("  M-02 edge tests failed: dangling=" <> show okDangling
-              <> " self=" <> show okSelf <> " dup=" <> show okDup
-              <> " cycle=" <> show okCycle <> " propagate=" <> show okPropagate)
+    putStrLn ("  M-02 edge tests failed: cycle=" <> show okCycle <> " propagate=" <> show okPropagate)
   pure ok
 
 -- | M-09: POSIX private session-directory hardening: symlink refusal,

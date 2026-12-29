@@ -14,6 +14,8 @@
 -- rebuilds) lives in @buildr-test@ so it stays a hard correctness gate.
 module Main (main) where
 
+import Buildr.Analytics (buildReport, defaultAnalyticsOptions)
+import Buildr.Caps (defaultCaps)
 import Buildr.Error (describeIpcError)
 import Buildr.Event
   ( DiagnosticPayload (..)
@@ -41,13 +43,9 @@ import Buildr.Ipc
   )
 import Buildr.Model (BuildModel, applyEvent, initialModel)
 import Buildr.Render.Diagnostic (formatDiagnostic)
-import Buildr.Terminal (defaultDimensions)
-import Buildr.View
-  ( renderGraphViewWithDims
-  , renderLinearView
-  , renderMosaicViewWithDims
-  , renderZenView
-  )
+import Buildr.Text (renderBuildReportText)
+import Buildr.View.Render (ViewFrame (..), renderUnifiedFrame)
+import Buildr.View.State (initialViewState)
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, evaluate, throwIO)
 import Data.Int (Int64)
@@ -72,10 +70,8 @@ main = do
           whnfIO (runB2RoundTrips (sessionEndpoint sessDir) var 100)
       , bgroup
           "B8-render-1000-modules"
-          [ bench "graph" $ whnf (T.length . renderGraphViewWithDims defaultDimensions Nothing) model1000
-          , bench "zen" $ whnf (T.length . renderZenView) model1000
-          , bench "mosaic" $ whnf (T.length . renderMosaicViewWithDims defaultDimensions) model1000
-          , bench "linear" $ whnf (T.length . renderLinearView) model1000
+          [ bench "text-report" $ whnf (T.length . renderBuildReportText defaultCaps . buildReport defaultAnalyticsOptions) model1000
+          , bench "unified-frame" $ whnf (\m -> length (vfTree (renderUnifiedFrame (buildReport defaultAnalyticsOptions m) (initialViewState 120 40)))) model1000
           ]
       ]
 
@@ -109,7 +105,7 @@ runB1Single :: DiagnosticPayload -> Int
 runB1Single d =
   let ev = mkEvent 0 0 SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
       m' = applyEvent initialModel ev
-   in T.length (formatDiagnostic d) + T.length (renderZenView m')
+   in T.length (formatDiagnostic d) + T.length (renderBuildReportText defaultCaps (buildReport defaultAnalyticsOptions m'))
 
 runB1Batch :: [DiagnosticPayload] -> IO Int
 runB1Batch = go initialModel 0 0
@@ -119,7 +115,7 @@ runB1Batch = go initialModel 0 0
     let ev = mkEvent (i :: Int64) i SrcGhc ValueReported (PayloadDiagnostic (Just "unit-1") d)
     model' <- evaluate (applyEvent model ev)
     n1 <- evaluate (T.length (formatDiagnostic d))
-    n2 <- evaluate (T.length (renderZenView model'))
+    n2 <- evaluate (T.length (renderBuildReportText defaultCaps (buildReport defaultAnalyticsOptions model')))
     go model' (i + 1) (acc + n1 + n2) ds
 
 setupIpc :: IO (FilePath, IpcServerHandle, MVar ())

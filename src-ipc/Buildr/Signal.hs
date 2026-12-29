@@ -44,7 +44,7 @@ import Buildr.Platform.Signal
   , withProcessGroupSignals
   , withWindowResizeHandler
   )
-import Buildr.View (renderSummaryBlock)
+import Buildr.Text (renderSummaryBlock)
 import Control.Exception (bracket_)
 import Control.Monad (when)
 import Data.Int (Int64)

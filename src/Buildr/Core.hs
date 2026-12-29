@@ -7,31 +7,38 @@
 -- Stability   : experimental
 module Buildr.Core
   ( -- * Stable Public API (audit F-24)
-    module Buildr.Dashboard
-  , module Buildr.Editor
+    module Buildr.Editor
   , module Buildr.Error
   , module Buildr.Event
   , module Buildr.Grammar
   , module Buildr.Model
   , module Buildr.Render.Diagnostic
+  , module Buildr.Text
   , module Buildr.Theme
-  , module Buildr.View
+  , module Buildr.View.Render
+  , module Buildr.View.State
+  , module Buildr.View.Timeline
 
     -- * Versioning
   , buildrVersion
   ) where
 
-import Buildr.Dashboard
 import Buildr.Editor
 import Buildr.Error
 import Buildr.Event
 import Buildr.Grammar
 import Buildr.Model
 import Buildr.Render.Diagnostic
+import Buildr.Text
 import Buildr.Theme
-import Buildr.View
+import Buildr.View.Render
+import Buildr.View.State
+import Buildr.View.Timeline
 import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Version (showVersion)
+import Paths_buildr (version)
 
--- | Current buildr version string.
+-- | Current buildr version string (sourced from @buildr.cabal@ via @Paths_buildr@).
 buildrVersion :: Text
-buildrVersion = "0.1.0.0"
+buildrVersion = T.pack (showVersion version)
