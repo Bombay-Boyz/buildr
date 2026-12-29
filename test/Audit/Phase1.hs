@@ -11,6 +11,7 @@ module Audit.Phase1
 
 import Buildr.Analytics (BuildReport (brCabalLogs, brLinking, brUnits), ModuleReport (mrPhases), PhaseReport (prTimeUs), UnitReport (urModules), buildReport, defaultAnalyticsOptions, formatPhaseTime)
 import Buildr.Caps (TerminalDimensions (tdCols), defaultCaps, defaultDimensions)
+import Buildr.Cli.Build.Plan (discoverUnitGraphWithGhc)
 import Buildr.Editor (LspPosition (..), LspRange (..), pathToFileUri, spanToLspRange)
 import Buildr.Event
   ( DiagnosticPayload (..)
@@ -42,9 +43,12 @@ import Buildr.Model
 import Buildr.Theme (rasikaTheme)
 import Buildr.View.Mosaic (renderMosaicViewWithDimsAndCaps)
 import Buildr.View.State (ViewAction (..), ViewState (..), applyViewAction, initialViewState)
+import Control.Exception (bracket)
 import Data.ByteString.Lazy.Char8 qualified as BSLC
 import Data.Map.Strict qualified as Map
 import Data.Text qualified as T
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
+import System.FilePath ((</>))
 
 runPhase1Tests :: IO Bool
 runPhase1Tests = do
@@ -170,7 +174,25 @@ runPhase1Tests = do
       , ("IMP-A03/IMP-R03a linking & cabal stdout in BuildReport", linkAndCabalOk)
       , ("IMP-D02 microsecond phase timing wire round-trip", impD02Ok)
       ]
-    failed = [nm | (nm, ok) <- checks, not ok]
+  tmpBase <- getTemporaryDirectory
+  let depSrc = tmpBase </> "buildr-phase1-ghcm"
+  ghcMOk <-
+    bracket
+      (createDirectoryIfMissing True depSrc >> pure depSrc)
+      removeDirectoryRecursive
+      ( \dir -> do
+          writeFile (dir </> "A.hs") "module A where\na :: Int\na = 1\n"
+          writeFile (dir </> "B.hs") "module B where\nimport A\nb :: Int\nb = a\n"
+          mG <- discoverUnitGraphWithGhc "ghc" dir
+          pure $ case mG of
+            Just (ns, es) ->
+              ModuleName "A" `elem` map mnName ns
+                && ModuleName "B" `elem` map mnName ns
+                && GraphEdge (Just "B") "A" False `elem` es
+            Nothing -> False
+      )
+  let allChecks = checks <> [("IMP-D09 discoverUnitGraphWithGhc real ghc -M", ghcMOk)]
+      failed = [nm | (nm, ok) <- allChecks, not ok]
   if null failed
     then pure True
     else do

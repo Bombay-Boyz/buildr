@@ -18,12 +18,15 @@ module Buildr.Cli.Build.Plan
   , deferredPlanLoaderFrom
   , discoverLocalUnitGraphs
   , discoverLocalUnitGraphsFrom
+  , discoverUnitGraphWithGhc
   ) where
 
 import Buildr.Event
   ( Event
   , EventPayload (PayloadGraphKnown)
   , EventSource (SrcGraph)
+  , GraphEdge
+  , ModuleNode
   , PlanUnit (puComponent, puId, puStyle)
   , UnitId (unUnitId)
   , UnitStyle (StyleLocal)
@@ -31,13 +34,13 @@ import Buildr.Event
   , mkEvent
   )
 import Buildr.Exception (tryIO)
-import Buildr.Graph (discoverUnitGraph)
+import Buildr.Graph (discoverSourceFiles, discoverUnitGraph, parseGhcMakefileDeps)
 import Buildr.Plan (defaultPlanPath, loadLocalPackageDirs, loadPlanJson, parseHsSourceDirs)
 import Buildr.Platform.Shim (ensureShim)
 import Buildr.Utf8 (readUtf8File)
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
-import Control.Exception (uninterruptibleMask_)
+import Control.Exception (bracket, uninterruptibleMask_)
 import Control.Monad (filterM, foldM)
 import Data.Either (fromRight)
 import Data.Map.Strict qualified as Map (elems, findWithDefault)
@@ -48,12 +51,18 @@ import Data.Time (UTCTime)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory
   ( canonicalizePath
+  , createDirectoryIfMissing
   , doesDirectoryExist
   , doesFileExist
   , getModificationTime
+  , getTemporaryDirectory
   , listDirectory
+  , removeDirectoryRecursive
   )
+import System.Exit (ExitCode (ExitSuccess))
 import System.FilePath (takeExtension, takeFileName, (</>))
+import System.Process (readProcessWithExitCode)
+import System.Timeout (timeout)
 
 -- | True when plan.json exists and is newer than every project/package file
 -- that can change the plan (.cabal files, cabal.project, cabal.project.local,
@@ -182,6 +191,40 @@ planModTime p = do
   e <- doesFileExist p
   if e then either (const Nothing) Just <$> tryIO (getModificationTime p) else pure Nothing
 
+-- | Runs @ghc -M@ on a single source directory with a 10s timeout and parses
+-- the resulting Makefile dependencies via 'parseGhcMakefileDeps' (IMP-D09).
+-- Returns 'Nothing' when GHC is unavailable, fails, times out, or yields no
+-- modules so callers can fall back cleanly to the source-scan preview.
+discoverUnitGraphWithGhc :: FilePath -> FilePath -> IO (Maybe ([ModuleNode], [GraphEdge]))
+discoverUnitGraphWithGhc ghcBin srcDir = do
+  files <- discoverSourceFiles srcDir
+  if null files
+    then pure Nothing
+    else do
+      tmpBase <- getTemporaryDirectory
+      nowNs <- getMonotonicTimeNSec
+      let tmpDir = tmpBase </> ("buildr-dep-" <> show nowNs)
+          mkPath = tmpDir </> "Makefile.dep"
+      eRes <-
+        tryIO
+          $ bracket
+            (createDirectoryIfMissing True tmpDir >> pure tmpDir)
+            removeDirectoryRecursive
+          $ \_ -> do
+            let args = ["-M", "-dep-makefile", mkPath, "-dep-suffix", "", "-i" <> srcDir] <> files
+            mProc <- timeout 10_000_000 (readProcessWithExitCode ghcBin args "")
+            case mProc of
+              Just (ExitSuccess, _, _) -> do
+                exists <- doesFileExist mkPath
+                if not exists
+                  then pure Nothing
+                  else do
+                    txt <- readUtf8File mkPath
+                    let (ns, es) = parseGhcMakefileDeps srcDir txt
+                    pure (if null ns then Nothing else Just (ns, es))
+              _ -> pure Nothing
+      pure (fromRight Nothing eRes)
+
 -- | Upfront discovery of module dependency graphs using 'defaultPlanPath'.
 discoverLocalUnitGraphs :: [PlanUnit] -> IO [Event]
 discoverLocalUnitGraphs = discoverLocalUnitGraphsFrom defaultPlanPath
@@ -219,7 +262,15 @@ discoverLocalUnitGraphsFrom planPath units = do
         candidates = map (pkgDir </>) (fromMaybe guessed fromCabal)
     dirsExist <- filterM doesDirectoryExist candidates
     let scanDirs = if isJust fromCabal then dirsExist else take 1 dirsExist
-    graphs <- mapM discoverUnitGraph scanDirs
+    graphs <-
+      mapM
+        ( \sd -> do
+            mGhc <- discoverUnitGraphWithGhc "ghc" sd
+            case mGhc of
+              Just g -> pure g
+              Nothing -> discoverUnitGraph sd
+        )
+        scanDirs
     let mods = concatMap fst graphs
         edges = concatMap snd graphs
     tNs <- getMonotonicTimeNSec
