@@ -25,6 +25,10 @@ module Buildr.Platform.Win32
   , c_OpenProcess
   , closeHandleSafe
 
+    -- * File Durability
+  , c_CreateFileW
+  , c_FlushFileBuffers
+
     -- * Named Pipes & Overlapped I/O
   , c_ConnectNamedPipe
   , c_ReadFile
@@ -77,6 +81,12 @@ foreign import capi "windows.h AssignProcessToJobObject"
 
 foreign import capi "windows.h OpenProcess"
   c_OpenProcess :: Word32 -> CInt -> Word32 -> IO (Ptr ())
+
+foreign import capi unsafe "windows.h CreateFileW"
+  c_CreateFileW :: Ptr () -> Word32 -> Word32 -> Ptr () -> Word32 -> Word32 -> HANDLE -> IO HANDLE
+
+foreign import capi safe "windows.h FlushFileBuffers"
+  c_FlushFileBuffers :: HANDLE -> IO CInt
 
 foreign import capi unsafe "windows.h ConnectNamedPipe"
   c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool

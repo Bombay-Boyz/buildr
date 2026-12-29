@@ -52,7 +52,7 @@ import Numeric (showHex)
 import System.Directory (createDirectory, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
-import System.IO.Error (isAlreadyExistsError)
+import System.IO.Error (isAlreadyExistsError, isDoesNotExistError)
 import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
 import System.Win32.NamedPipes
@@ -399,8 +399,18 @@ openConn name = retryBusy (500 :: Int) (50 :: Int)
       Right c -> pure c
       Left (ex :: SomeException) ->
         let msg = map toLower (displayException ex)
-            isBusy = "busy" `isInfixOf` msg || "231" `isInfixOf` msg
-            isNotFound = "cannot find" `isInfixOf` msg || "does not exist" `isInfixOf` msg
+            isBusy =
+              "busy" `isInfixOf` msg
+                || "error 231" `isInfixOf` msg
+                || "(231)" `isInfixOf` msg
+                || "0xe7" `isInfixOf` msg
+            isNotFound =
+              maybe False isDoesNotExistError (fromException ex)
+                || "cannot find" `isInfixOf` msg
+                || "does not exist" `isInfixOf` msg
+                || "error 2" `isInfixOf` msg
+                || "(2)" `isInfixOf` msg
+                || "0x2)" `isInfixOf` msg
          in if busyLeft > 0 && isBusy
               then threadDelay 2000 >> retryBusy (busyLeft - 1) notFoundLeft
               else
