@@ -19,6 +19,7 @@
 module Main (main) where
 
 import Audit (auditTestTree)
+import Audit.Phase1 (runPhase1Tests)
 import Audit.Tier1 (runTier1Tests)
 import Audit.Tier2 (runTier2Tests)
 import Audit.Tier3 (runTier3Tests)
@@ -1485,6 +1486,7 @@ main = do
           , check "Tier 3 IPC/concurrency/lifecycle hardening" runTier3Tests
           , check "Tier 4 security/sanitize/caps/width/args/export" runTier4Tests
           , check "Tier 5 CLI/config/hinsight/graph/plan hardening" runTier5Tests
+          , check "Phase 1 follow-ups (IMP-D09/R03b/U07, R-M23/M24/M25)" runPhase1Tests
           ]
       , auditTestTree qcOverride
       , testGroup "properties"

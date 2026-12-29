@@ -342,6 +342,7 @@ test-suite buildr-test
         Audit.Export
         Audit.GhcContract
         Audit.Hardening
+        Audit.Phase1
         Audit.Runtime
         Audit.Steps
         Audit.Stress

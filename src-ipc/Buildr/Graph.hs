@@ -16,6 +16,7 @@ module Buildr.Graph
   , preprocessLhs
   , parseModuleHeader
   , parseImports
+  , parseGhcMakefileDeps
   , kahnTopologicalSort
   , kahnTopologicalSortChecked
 
@@ -41,7 +42,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
-import System.FilePath ((</>))
+import System.FilePath (dropExtension, makeRelative, normalise, splitDirectories, takeExtension, (</>))
 
 -- | Extracts Bird-style literate Haskell code lines (@> ...@), dropping prose.
 preprocessLhs :: Text -> Text
@@ -125,6 +126,96 @@ parseImports content =
             modName = T.takeWhile (\c -> c /= '(' && c /= ' ' && c /= '\t') rest2
          in if T.null modName then Nothing else Just (modName, isSrc)
    in mapMaybe extractImport (filter isImportLine ls)
+
+-- | Purely parses GHC @-M@ Makefile dependency output into @(nodes, edges)@,
+-- handling line continuations, @.hi@ vs @.hi-boot@ (marking @SOURCE@ imports),
+-- and ignoring profiling/dynamic duplicate rules and comment lines (IMP-D09).
+-- @srcRoot@ is stripped from source paths to infer dotted module names.
+parseGhcMakefileDeps :: FilePath -> Text -> ([ModuleNode], [GraphEdge])
+parseGhcMakefileDeps srcRoot raw =
+  let logicalLines = joinContinuations (T.lines raw)
+      rules = mapMaybe parseRule logicalLines
+      srcRules =
+        [ (objKey, srcPath, isBoot)
+        | (obj, deps) <- rules
+        , let objKey = normObjKey obj
+        , not (isDupObj obj)
+        , d <- deps
+        , let ext = takeExtension d
+        , ext `elem` [".hs", ".lhs", ".hs-boot", ".lhs-boot"]
+        , let srcPath = d
+              isBoot = ext `elem` [".hs-boot", ".lhs-boot"]
+        ]
+      pathToMod :: FilePath -> ModuleName
+      pathToMod fp =
+        let rel = normalise (makeRelative (normalise srcRoot) (normalise fp))
+            noExt = dropExtension rel
+            parts = filter (\s -> s /= "." && not (null s)) (splitDirectories noExt)
+         in ModuleName (T.intercalate "." (map T.pack parts))
+      objToNode :: Map FilePath ModuleNode
+      objToNode =
+        Map.fromList
+          [ ( objKey
+            , ModuleNode
+                { mnName = pathToMod srcPath
+                , mnSourcePath = srcPath
+                , mnIsBoot = isBoot
+                }
+            )
+          | (objKey, srcPath, isBoot) <- srcRules
+          ]
+      edgesSet :: Set (ModuleName, ModuleName, Bool)
+      edgesSet =
+        foldl'
+          ( \acc (obj, deps) ->
+              case Map.lookup (normObjKey obj) objToNode of
+                Nothing -> acc
+                Just srcNode ->
+                  foldl'
+                    ( \a d ->
+                        let ext = takeExtension d
+                            isHi = ext == ".hi" || ext == ".hi-boot"
+                            isSrcImp = ext == ".hi-boot"
+                            depKey = normObjKey d
+                         in if not isHi
+                              then a
+                              else case Map.lookup depKey objToNode of
+                                Nothing -> a
+                                Just depNode
+                                  | mnName depNode == mnName srcNode -> a
+                                  | otherwise -> Set.insert (mnName srcNode, mnName depNode, isSrcImp) a
+                    )
+                    acc
+                    deps
+          )
+          Set.empty
+          rules
+      nodes = Map.elems objToNode
+      edges = [GraphEdge (Just s) t isSrc | (s, t, isSrc) <- Set.toAscList edgesSet]
+   in (nodes, edges)
+ where
+  joinContinuations :: [Text] -> [Text]
+  joinContinuations [] = []
+  joinContinuations (l : ls) =
+    let s = T.stripEnd l
+     in case T.unsnoc s of
+          Just (prefix, '\\') -> case joinContinuations ls of
+            [] -> [prefix]
+            (next : rest) -> (prefix <> " " <> T.stripStart next) : rest
+          _ -> s : joinContinuations ls
+  isDupObj obj = takeExtension obj `elem` [".p_o", ".dyn_o", ".p_hi", ".dyn_hi", ".o-boot", ".hi-boot"]
+  normObjKey = normalise . dropExtension
+  parseRule l =
+    let s = T.strip l
+     in if T.null s || "#" `T.isPrefixOf` s
+          then Nothing
+          else case T.breakOn ":" s of
+            (lhs, rhs)
+              | T.null rhs -> Nothing
+              | otherwise ->
+                  let obj = T.unpack (T.strip lhs)
+                      deps = map T.unpack (T.words (T.drop 1 rhs))
+                   in if null obj then Nothing else Just (obj, deps)
 
 -- | Implements Kahn's algorithm (1962) returning @Left cycleNodes@ when the
 -- non-@SOURCE@ dependency graph contains a cycle, or @Right ordered@ when
