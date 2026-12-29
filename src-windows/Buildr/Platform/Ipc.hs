@@ -32,7 +32,7 @@ import Buildr.Platform.Win32
   , c_WriteFile
   , withOwnerOnlySecurityAttributes
   )
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (runInBoundThread, threadDelay)
 import Control.Exception (SomeException, allowInterrupt, bracket, displayException, fromException, onException, throwIO, uninterruptibleMask_)
 import Control.Monad (replicateM, unless, when)
 import Data.Bits ((.|.))
@@ -136,23 +136,24 @@ createManualEvent = do
 -- buffers if an async exception interrupts the read.
 recvPipe :: HANDLE -> IO BS.ByteString
 recvPipe handle_ =
-  bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
-    allocaBytes 4096 $ \buf ->
-      alloca $ \(nReadPtr :: Ptr CULong) ->
-        withOverlapped ev $ \ov -> do
-          _ <- c_ResetEvent ev
-          poke nReadPtr 0
-          ok <- c_ReadFile handle_ buf 4096 nReadPtr ov
-          if ok /= 0
-            then readChunk buf nReadPtr
-            else do
-              e <- c_GetLastError
-              case e of
-                234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
-                109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
-                233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
-                997 -> waitRead ev buf nReadPtr ov -- ERROR_IO_PENDING
-                _ -> ioError (userError ("ReadFile failed: " <> show e))
+  runInBoundThread $
+    bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
+      allocaBytes 4096 $ \buf ->
+        alloca $ \(nReadPtr :: Ptr CULong) ->
+          withOverlapped ev $ \ov -> do
+            _ <- c_ResetEvent ev
+            poke nReadPtr 0
+            ok <- c_ReadFile handle_ buf 4096 nReadPtr ov
+            if ok /= 0
+              then readChunk buf nReadPtr
+              else do
+                e <- c_GetLastError
+                case e of
+                  234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
+                  109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
+                  233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
+                  997 -> waitRead ev buf nReadPtr ov -- ERROR_IO_PENDING
+                  _ -> ioError (userError ("ReadFile failed: " <> show e))
  where
   readChunk buf nReadPtr = do
     n <- fromIntegral <$> peek nReadPtr
@@ -197,7 +198,7 @@ listenEndpoint name = do
   let initialPool = firstH : restH
   pendingRef <- newIORef initialPool
   let waitReady = pure ()
-      cancelConnect handle_ ov = uninterruptibleMask_ $ do
+      cancelConnect handle_ ov = uninterruptibleMask_ $ runInBoundThread $ do
         _ <- c_CancelIoEx handle_ ov
         alloca $ \(nPtr :: Ptr CULong) -> do
           poke nPtr 0
@@ -211,63 +212,65 @@ listenEndpoint name = do
       -- without blocking. Returns Right (Just True) if connected, Right (Just False)
       -- if still listening (cancelled cleanly), or Left on unexpected failure.
       tryConnectNow handle_ =
-        withOverlapped acceptEvent $ \ov -> do
-          _ <- c_ResetEvent acceptEvent
-          ok <- c_ConnectNamedPipe handle_ ov
-          if ok
-            then pure (Right True)
-            else do
-              e <- c_GetLastError
-              case e of
-                535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
-                232 -> pure (Right True) -- ERROR_NO_DATA (client wrote & closed)
-                109 -> pure (Right True) -- ERROR_BROKEN_PIPE (client wrote & closed)
-                997 -> do -- ERROR_IO_PENDING: cancel and check if client sneaked in
-                  snuck <- cancelConnect handle_ ov
-                  pure (Right snuck)
-                _ -> pure (Left (userError ("ConnectNamedPipe(drain) failed: " <> show e)))
+        runInBoundThread $
+          withOverlapped acceptEvent $ \ov -> do
+            _ <- c_ResetEvent acceptEvent
+            ok <- c_ConnectNamedPipe handle_ ov
+            if ok
+              then pure (Right True)
+              else do
+                e <- c_GetLastError
+                case e of
+                  535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
+                  232 -> pure (Right True) -- ERROR_NO_DATA (client wrote & closed)
+                  109 -> pure (Right True) -- ERROR_BROKEN_PIPE (client wrote & closed)
+                  997 -> do -- ERROR_IO_PENDING: cancel and check if client sneaked in
+                    snuck <- cancelConnect handle_ ov
+                    pure (Right snuck)
+                  _ -> pure (Left (userError ("ConnectNamedPipe(drain) failed: " <> show e)))
       -- Blocks on a single handle until either a client connects or stopEvent fires.
       awaitConnect handle_ =
-        withOverlapped acceptEvent $ \ov -> do
-          _ <- c_ResetEvent acceptEvent
-          ok <- c_ConnectNamedPipe handle_ ov
-          if ok
-            then pure (Right True)
-            else do
-              e <- c_GetLastError
-              case e of
-                535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
-                232 -> pure (Right True) -- ERROR_NO_DATA
-                109 -> pure (Right True) -- ERROR_BROKEN_PIPE
-                997 -> do -- ERROR_IO_PENDING
-                  let waitLoop = do
-                        w <- withArray [stopEvent, acceptEvent] $ \arr ->
-                          c_WaitForMultipleObjects 2 arr 0 0xFFFFFFFF
-                        case w of
-                          0 -> do -- stopEvent signalled: cancel pending accept, keep handle if client sneaked in
-                            snuck <- cancelConnect handle_ ov
-                            pure (Right snuck)
-                          1 -> do -- acceptEvent signalled: client connected
-                            alloca $ \(nPtr :: Ptr CULong) -> do
-                              poke nPtr 0
-                              res <- c_GetOverlappedResultNow handle_ ov nPtr 0
-                              if res /= 0
-                                then pure (Right True)
-                                else do
-                                  e2 <- c_GetLastError
-                                  case e2 of
-                                    535 -> pure (Right True)
-                                    232 -> pure (Right True)
-                                    109 -> pure (Right True)
-                                    995 -> pure (Right False) -- ERROR_OPERATION_ABORTED
-                                    _ -> pure (Left (userError ("GetOverlappedResult(accept) failed: " <> show e2)))
-                          _ -> do
-                            -- Explicitly cancel pending overlapped ConnectNamedPipe before
-                            -- withOverlapped frees stack OVERLAPPED memory (R-C01).
-                            _ <- cancelConnect handle_ ov
-                            pure (Left (userError ("WaitForMultipleObjects failed: " <> show w)))
-                  waitLoop `onException` cancelConnect handle_ ov
-                _ -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
+        runInBoundThread $
+          withOverlapped acceptEvent $ \ov -> do
+            _ <- c_ResetEvent acceptEvent
+            ok <- c_ConnectNamedPipe handle_ ov
+            if ok
+              then pure (Right True)
+              else do
+                e <- c_GetLastError
+                case e of
+                  535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
+                  232 -> pure (Right True) -- ERROR_NO_DATA
+                  109 -> pure (Right True) -- ERROR_BROKEN_PIPE
+                  997 -> do -- ERROR_IO_PENDING
+                    let waitLoop = do
+                          w <- withArray [stopEvent, acceptEvent] $ \arr ->
+                            c_WaitForMultipleObjects 2 arr 0 0xFFFFFFFF
+                          case w of
+                            0 -> do -- stopEvent signalled: cancel pending accept, keep handle if client sneaked in
+                              snuck <- cancelConnect handle_ ov
+                              pure (Right snuck)
+                            1 -> do -- acceptEvent signalled: client connected
+                              alloca $ \(nPtr :: Ptr CULong) -> do
+                                poke nPtr 0
+                                res <- c_GetOverlappedResultNow handle_ ov nPtr 0
+                                if res /= 0
+                                  then pure (Right True)
+                                  else do
+                                    e2 <- c_GetLastError
+                                    case e2 of
+                                      535 -> pure (Right True)
+                                      232 -> pure (Right True)
+                                      109 -> pure (Right True)
+                                      995 -> pure (Right False) -- ERROR_OPERATION_ABORTED
+                                      _ -> pure (Left (userError ("GetOverlappedResult(accept) failed: " <> show e2)))
+                            _ -> do
+                              -- Explicitly cancel pending overlapped ConnectNamedPipe before
+                              -- withOverlapped frees stack OVERLAPPED memory (R-C01).
+                              _ <- cancelConnect handle_ ov
+                              pure (Left (userError ("WaitForMultipleObjects failed: " <> show w)))
+                    waitLoop `onException` cancelConnect handle_ ov
+                  _ -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
       -- Always enqueue newly created instances into pendingRef, even if stoppingRef
       -- flipped True mid-creation, so drainOne never drops a client that connected
       -- during shutdown (fixes 630/640 and 1550/1600 lost-client race on Windows).
@@ -372,7 +375,7 @@ openConnOnce name = do
   let writeAll bs = BS.useAsCStringLen bs $ \(ptr, len) ->
         go (castPtr ptr) len
       go _ 0 = pure ()
-      go p remaining = alloca $ \(writtenPtr :: Ptr CULong) -> do
+      go p remaining = runInBoundThread $ alloca $ \(writtenPtr :: Ptr CULong) -> do
         poke writtenPtr 0
         ok <- c_WriteFile h p (fromIntegral (min remaining 65536)) writtenPtr nullPtr
         if ok == 0

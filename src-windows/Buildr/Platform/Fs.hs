@@ -14,6 +14,7 @@ module Buildr.Platform.Fs
   ) where
 
 import Buildr.Platform.Win32 (c_CreateFileW, c_FlushFileBuffers, c_GetLastError, closeHandleSafe)
+import Control.Concurrent (runInBoundThread)
 import Control.Exception (bracket)
 import Control.Monad (when)
 import Data.Bits ((.|.))
@@ -48,16 +49,17 @@ syncFile path =
       invalidHandle = nullPtr `plusPtr` (-1)
       openH = withCWString path $ \wpath ->
         c_CreateFileW (castPtr wpath) gENERIC_WRITE (fILE_SHARE_READ .|. fILE_SHARE_WRITE) nullPtr oPEN_EXISTING fILE_ATTRIBUTE_NORMAL nullPtr
-   in bracket openH closeHandleSafe $ \h ->
-        if h == nullPtr || h == invalidHandle
-          then do
-            err <- c_GetLastError
-            ioError (userError ("CreateFileW failed for syncFile " <> path <> ": Win32 error " <> show err))
-          else do
-            ok <- c_FlushFileBuffers h
-            when (ok == 0) $ do
+   in runInBoundThread $
+        bracket openH closeHandleSafe $ \h ->
+          if h == nullPtr || h == invalidHandle
+            then do
               err <- c_GetLastError
-              ioError (userError ("FlushFileBuffers failed for " <> path <> ": Win32 error " <> show err))
+              ioError (userError ("CreateFileW failed for syncFile " <> path <> ": Win32 error " <> show err))
+            else do
+              ok <- c_FlushFileBuffers h
+              when (ok == 0) $ do
+                err <- c_GetLastError
+                ioError (userError ("FlushFileBuffers failed for " <> path <> ": Win32 error " <> show err))
 
 -- | No-op on Windows: NTFS directory rename durability does not require or
 -- permit @FlushFileBuffers@ on directory handles without backup semantics.
