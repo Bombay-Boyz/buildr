@@ -1082,6 +1082,7 @@ runArchitectureTest = do
         , "Grammar"
         , "Theme"
         , "Model"
+        , "Analytics"
         , "Replay"
         , "Estimate"
         , "Export"
@@ -1090,9 +1091,12 @@ runArchitectureTest = do
         , "View/Graph"
         , "View/Mosaic"
         , "View/Plain"
+        , "View/Render"
+        , "View/State"
         , "View/Summary"
         , "View/Timeline"
         , "View/Zen"
+        , "Text"
         , "Dashboard"
         , "Dashboard/Layout"
         , "Dashboard/Projection"
@@ -1123,6 +1127,7 @@ runArchitectureTest = do
           , ("Buildr.Event", 1)
           , ("Buildr.Ghc.Output", 1)
           , ("Buildr.Model", 2)
+          , ("Buildr.Analytics", 2)
           , ("Buildr.Editor", 2)
           , ("Buildr.Estimate", 2)
           , ("Buildr.Export", 2)
@@ -1139,9 +1144,12 @@ runArchitectureTest = do
           , ("Buildr.View.Graph", 3)
           , ("Buildr.View.Mosaic", 3)
           , ("Buildr.View.Plain", 3)
+          , ("Buildr.View.Render", 3)
+          , ("Buildr.View.State", 3)
           , ("Buildr.View.Summary", 3)
           , ("Buildr.View.Timeline", 3)
           , ("Buildr.View.Zen", 3)
+          , ("Buildr.Text", 3)
           , ("Buildr.Utf8", 4)
           , ("Buildr.Lock", 4)
           , ("Buildr.History", 4)
@@ -1162,6 +1170,7 @@ runArchitectureTest = do
           , ("Buildr.Cli.Watch", 5)
           , ("Buildr.Cli.Toolchain", 5)
           , ("Buildr.Cli.Tui", 5)
+          , ("Buildr.Term", 5)
           , ("Buildr.Cli.Replay", 5)
           , ("Buildr.Cli.Build", 5)
           , ("Buildr.Cli.Build.Plan", 5)

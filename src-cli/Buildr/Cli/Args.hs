@@ -109,6 +109,8 @@ data BuildOpts = BuildOpts
   , boCabalArgs :: ![String]
   , boSummary :: !Bool
   -- ^ always print the full summary, even for a no-op build
+  , boNoWait :: !Bool
+  -- ^ exit immediately on build completion instead of keeping the interactive view open
   }
   deriving stock (Eq, Show)
 
@@ -126,6 +128,7 @@ data CliBuildOpts = CliBuildOpts
   , cboTargets :: ![String]
   , cboCabalArgs :: ![String]
   , cboSummary :: !Bool
+  , cboNoWait :: !Bool
   }
   deriving stock (Eq, Show)
 
@@ -145,6 +148,7 @@ defaultCliBuildOpts =
     , cboTargets = []
     , cboCabalArgs = []
     , cboSummary = False
+    , cboNoWait = False
     }
 
 newtype WatchOpts = WatchOpts [String] deriving stock (Eq, Show)
@@ -250,7 +254,7 @@ errorStyleReader = eitherReader $ \case
 buildOptsParser :: Parser CliBuildOpts
 buildOptsParser =
   CliBuildOpts
-    <$> optional (option viewModeReader (long "view" <> metavar "VIEW" <> help ("Select view: " <> viewList)))
+    <$> optional (option viewModeReader (long "view" <> metavar "VIEW" <> help ("Deprecated (unified view is now default): " <> viewList)))
     <*> optional (option errorStyleReader (long "errors" <> metavar "STYLE" <> help "Select diagnostic layout: classic, friendly"))
     <*> optional
       ( flag' True (long "keep-going" <> short 'k' <> help "Continue compiling unaffected modules after an error")
@@ -268,6 +272,7 @@ buildOptsParser =
     <*> many (strArgument (metavar "TARGETS..."))
     <*> many (strOption (long "cabal-arg" <> metavar "ARG" <> help "Forward an explicit argument to Cabal"))
     <*> switch (long "summary" <> help "Always print the full summary (a no-op build prints one line)")
+    <*> switch (long "no-wait" <> help "Exit immediately when the build finishes instead of keeping the interactive view open")
  where
   viewList = T.unpack (T.intercalate ", " (map viewModeName allViewModes))
 
@@ -348,7 +353,7 @@ splitBuildAndCabal raw =
  where
   buildrValueFlags = ["--view", "--errors", "--json", "--record", "--sarif", "--chrome-trace", "--theme", "--cabal-arg"]
   buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--sarif=", "--chrome-trace=", "--theme=", "--cabal-arg="]
-  buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary"]
+  buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary", "--no-wait"]
   -- Cabal flags that consume the immediately following argument token so their
   -- value (e.g. `-w /path/to/ghc`) is never misclassified as a build target.
   cabalValueFlags =

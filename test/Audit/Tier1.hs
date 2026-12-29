@@ -1,0 +1,256 @@
+-- |
+-- Module      : Audit.Tier1
+-- Description : Unit and regression tests for Tier 1 (Buildr.Analytics, View.State, View.Render, Text).
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+module Audit.Tier1
+  ( runTier1Tests
+  ) where
+
+import Buildr.Analytics
+  ( AnalyticsOptions (..)
+  , BuildCountsReport (..)
+  , BuildReport (..)
+  , CriticalPathReport (..)
+  , DiagnosticGroup (..)
+  , ModuleReport (..)
+  , SlowestModuleReport (..)
+  , SourceExcerpt (..)
+  , UnitReport (..)
+  , buildReport
+  , defaultAnalyticsOptions
+  , diagnosticIdentity
+  , formatMsPrecise
+  , ghcCode
+  )
+import Buildr.Caps (defaultCaps)
+import Buildr.Event
+  ( BuildOutcome (..)
+  , DiagnosticPayload (..)
+  , DiagnosticSeverity (..)
+  , GraphCoverage (..)
+  , PackageName (..)
+  , PlanUnit (..)
+  , SourceSpan (..)
+  , UnitId (..)
+  , UnitStyle (..)
+  )
+import Buildr.Model
+  ( BuildLifecycle (..)
+  , BuildModel (..)
+  , BuildStartedMeta (..)
+  , DiagnosticRecord (..)
+  , ModuleInfo (..)
+  , ModuleStatus (..)
+  , UnitInfo (..)
+  , UnitStatus (..)
+  , initialModel
+  , mkModuleInfo
+  , mkUnitInfo
+  )
+import Buildr.Text (renderBuildReportText)
+import Buildr.View.Render (ViewFrame (..), renderBuildSparkline, renderUnifiedFrame)
+import Buildr.View.State
+  ( DrillLevel (..)
+  , FocusNode (..)
+  , ViewAction (..)
+  , ViewState (..)
+  , applyViewAction
+  , focusDrillLevel
+  , initialViewState
+  , syncRowOrder
+  , visibleTreeRows
+  )
+import Data.Map.Strict qualified as Map
+import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as T
+
+mkSampleDiag :: Text -> Int -> FilePath -> Int -> Int -> [Text] -> DiagnosticPayload
+mkSampleDiag _u cd fp ln col msgs =
+  DiagnosticPayload
+    { diagSeverity = SeverityError
+    , diagCode = Just cd
+    , diagSpan = SourceSpan fp ln col ln (col + 4)
+    , diagMessage = msgs
+    , diagHints = ["Check type signature"]
+    , diagFlag = Nothing
+    }
+
+sampleModel :: BuildModel
+sampleModel =
+  let u1 = UnitId "alpha-0.1-inplace"
+      u2 = UnitId "beta-0.1-inplace"
+      mTypes =
+        (mkModuleInfo "Alpha.Types" u1 (ModDone 120 4096) Set.empty False (Map.fromList [("Parser", (10, 1024))]))
+          { miSourcePath = "src/Alpha/Types.hs"
+          }
+      mCore =
+        (mkModuleInfo "Alpha.Core" u1 (ModFailed 1) (Set.singleton "Alpha.Types") False (Map.fromList [("Renamer/typechecker", (30, 8192))]))
+          { miSourcePath = "src/Alpha/Core.hs"
+          , miStartNs = Just 100_000_000
+          }
+      mRouter =
+        (mkModuleInfo "Alpha.Router" u1 (ModBlocked "Alpha.Core") (Set.singleton "Alpha.Core") False Map.empty)
+          { miSourcePath = "src/Alpha/Router.hs"
+          }
+      mUpd =
+        (mkModuleInfo "Beta.Util" u2 ModPending Set.empty False Map.empty)
+          { miSourcePath = "src/Beta/Util.hs"
+          }
+      unit1 = mkUnitInfo u1 (PackageName "alpha") (UnitFailed 1 Nothing) (Map.fromList [("Alpha.Types", mTypes), ("Alpha.Core", mCore), ("Alpha.Router", mRouter)])
+      unit2 = mkUnitInfo u2 (PackageName "beta") (UnitCompleted 0) (Map.fromList [("Beta.Util", mUpd)])
+      d1 = DiagnosticRecord (Just u1) (mkSampleDiag "u1" 6617 "src/Alpha/Core.hs" 12 5 ["Couldn't match expected type"]) 1
+      d1Dup = DiagnosticRecord (Just u1) (mkSampleDiag "u1" 6617 "src/Alpha/Core.hs" 12 5 ["Couldn't match expected type"]) 2
+      d2OtherUnit = DiagnosticRecord (Just u2) (mkSampleDiag "u2" 6617 "src/Alpha/Core.hs" 12 5 ["Couldn't match expected type"]) 3
+   in initialModel
+        { bmUnits = Map.fromList [(u1, unit1), (u2, unit2)]
+        , bmLifecycle = BuildFinished BuildFailed
+        , bmTotalSlots = 4
+        , bmClockNs = 400_000_000
+        , bmDiagnosticRecords = [d1, d1Dup, d2OtherUnit]
+        , bmStartedMeta = Just (BuildStartedMeta "0.1.0.0" "3.16.1.0" "9.10.3" "-O1" [])
+        , bmGraphCoverage = Map.fromList [(u1, GraphComplete), (u2, GraphComplete)]
+        }
+
+countsBalanced :: BuildCountsReport -> Bool
+countsBalanced c =
+  bcTotal c
+    == bcCompiled c
+      + bcUpToDate c
+      + bcFailed c
+      + bcBlocked c
+      + bcInterrupted c
+      + bcNotReached c
+      + bcSkipped c
+      + bcCompiling c
+      + bcPending c
+
+runTier1Tests :: IO Bool
+runTier1Tests = do
+  let u1 = UnitId "alpha-0.1-inplace"
+      meta = Map.fromList [(u1, PlanUnit u1 "alpha" "0.1" "lib" StyleLocal [] (Just "source changed"))]
+      dRec = DiagnosticRecord (Just u1) (mkSampleDiag "u1" 6617 "src/Alpha/Core.hs" 12 5 ["Couldn't match expected type"]) 1
+      excerpts =
+        Map.fromList
+          [ ( diagnosticIdentity dRec
+            , SourceExcerpt "src/Alpha/Core.hs" 11 [(11, "foo :: Int"), (12, "foo = True")] Nothing
+            )
+          ]
+      opts =
+        defaultAnalyticsOptions
+          { aoWallNs = Just 500_000_000
+          , aoUnitMeta = meta
+          , aoBuildHistoryMs = [400, 500, 450]
+          , aoComparisonLine = Just "vs previous build: +50ms"
+          , aoSourceExcerpts = excerpts
+          }
+      rep = buildReport opts sampleModel
+      c = brCounts rep
+      txt = renderBuildReportText defaultCaps rep
+      st0 = syncRowOrder rep (initialViewState 120 30)
+      frameWide = renderUnifiedFrame rep st0
+      frameNarrow = renderUnifiedFrame rep (initialViewState 99 30)
+      emptyRep = buildReport defaultAnalyticsOptions initialModel
+      emptyFrame = renderUnifiedFrame emptyRep (initialViewState 120 30)
+
+      -- Row stability: changing status does not move existing rows
+      rowsBefore = visibleTreeRows rep st0
+      mDoneCore = case Map.lookup u1 (bmUnits sampleModel) of
+        Just u ->
+          let core' = case Map.lookup "Alpha.Core" (uiModules u) of
+                Just m -> m{miStatus = ModDone 250 1024}
+                Nothing -> mkModuleInfo "Alpha.Core" u1 (ModDone 250 1024) Set.empty False Map.empty
+           in sampleModel{bmUnits = Map.insert u1 u{uiModules = Map.insert "Alpha.Core" core' (uiModules u)} (bmUnits sampleModel)}
+        Nothing -> sampleModel
+      rep2 = buildReport opts mDoneCore
+      stAfter = syncRowOrder rep2 st0
+      rowsAfter = visibleTreeRows rep2 stAfter
+
+      -- Interrupted state check
+      mInt = case Map.lookup u1 (bmUnits sampleModel) of
+        Just u ->
+          let comp = mkModuleInfo "Alpha.Comp" u1 (ModCompiling 100_000_000) Set.empty False Map.empty
+           in sampleModel{bmUnits = Map.insert u1 u{uiModules = Map.insert "Alpha.Comp" comp (uiModules u)} (bmUnits sampleModel)}
+        Nothing -> sampleModel
+      repInt = buildReport defaultAnalyticsOptions mInt
+
+      -- Sanitization check
+      evilModel =
+        initialModel
+          { bmUnits =
+              Map.singleton
+                u1
+                (mkUnitInfo u1 (PackageName "pkg\ESC]52;c;AAAA\BEL") (UnitCompleted 0) (Map.singleton "Mod\ESC[2J\x009B" (mkModuleInfo "Mod\ESC[2J\x009B" u1 (ModDone 5 10) Set.empty False Map.empty)))
+          , bmLifecycle = BuildFinished BuildSuccess
+          , bmStartedMeta = Just (BuildStartedMeta "0.1.0.0" "3.16.1.0" "9.10.3\ESC[31m" "-O1\ESC]0;evil\BEL" [])
+          }
+      evilRep = buildReport defaultAnalyticsOptions{aoComparisonLine = Just "cmp\ESC[2J\x009B"} evilModel
+      evilTxt = renderBuildReportText defaultCaps evilRep
+      evilFrame = renderUnifiedFrame evilRep (syncRowOrder evilRep (initialViewState 120 30))
+
+      -- Keyboard / drill-down checks
+      stNextErr = applyViewAction rep VaNextError st0
+      stOpenDiag = applyViewAction rep VaOpen stNextErr
+      stOpenSrc = applyViewAction rep VaOpen stOpenDiag
+      stBack1 = applyViewAction rep VaBack stOpenSrc
+      stCrit = applyViewAction rep VaCriticalPath st0
+      stSearch = applyViewAction rep (VaSearchChar 'q') (applyViewAction rep VaSearchStart st0)
+      stSearchCancel = applyViewAction rep VaSearchCancel stSearch
+      stQuit = applyViewAction rep VaQuit st0
+
+      -- Missing excerpt error surfaced explicitly
+      missingExcOpt =
+        opts
+          { aoSourceExcerpts =
+              Map.singleton
+                (diagnosticIdentity dRec)
+                (SourceExcerpt "src/Alpha/Core.hs" 12 [] (Just "file not found on disk"))
+          }
+      missingExcTxt = renderBuildReportText defaultCaps (buildReport missingExcOpt sampleModel)
+
+      -- Critical path check on finished module chain
+      critChainOk = case brCriticalPath rep2 of
+        CprChain steps totalMs _ _ -> length steps == 2 && totalMs == 370
+        _ -> False
+
+      slowestOk = case brSlowestModule rep2 of
+        Just sm -> smUnit sm == u1 && smModule sm == "Alpha.Core" && smWallMs sm == 250
+        Nothing -> False
+
+      checks =
+        [ ("ghcCode zero-pads 6617", ghcCode 6617 == "GHC-06617")
+        , ("ghcCode zero-pads 0", ghcCode 0 == "GHC-00000")
+        , ("ghcCode rejects negative", ghcCode (-5) == "GHC-unknown")
+        , ("formatMsPrecise 0 is <1ms", formatMsPrecise 0 == "<1ms")
+        , ("formatMsPrecise 4 is 4ms", formatMsPrecise 4 == "4ms")
+        , ("formatMsPrecise 1250 is 1.2s", formatMsPrecise 1250 == "1.2s")
+        , ("counts equation balances", countsBalanced c)
+        , ("pending in completed unit becomes UpToDate", bcUpToDate c == 1)
+        , ("compiling in failed unit becomes Interrupted", bcInterrupted (brCounts repInt) == 1)
+        , ("diagnostic dedup merges same-unit repeat and separates units", length (brDiagnostics rep) == 2 && any (\g -> dgRepeatCount g == 2) (brDiagnostics rep))
+        , ("wall and phase work kept distinct", any (\mr -> mrName mr == "Alpha.Types" && mrWallMs mr == Just 120 && mrPhaseWorkMs mr == Just 10) (concatMap urModules (brUnits rep)))
+        , ("critical path computes measured chain", critChainOk)
+        , ("slowest module preserves owning unit", slowestOk)
+        , ("row order stays stable across status change", rowsBefore == rowsAfter)
+        , ("fixed 3-line header on empty and populated frames", length (vfHeader emptyFrame) == 3 && length (vfHeader frameWide) == 3)
+        , ("two-layout threshold at 100 cols", vfSideBySide frameWide && not (vfSideBySide frameNarrow))
+        , ("sparkline suppressed below 2 samples", T.null (renderBuildSparkline []) && T.null (renderBuildSparkline [100]) && not (T.null (renderBuildSparkline [100, 200])))
+        , ("drill-down next error -> diagnostic -> source -> back", vsFocus stNextErr == FnModule u1 "Alpha.Core" && focusDrillLevel (vsFocus stOpenDiag) == LevelDetail && focusDrillLevel (vsFocus stOpenSrc) == LevelSource && vsFocus stBack1 == vsFocus stOpenDiag)
+        , ("critical path hotkey focuses critical path", vsFocus stCrit == FnCriticalPath)
+        , ("search swallows q instead of quitting", not (vsShouldQuit stSearch) && vsSearchQuery stSearch == "q" && T.null (vsSearchQuery stSearchCancel))
+        , ("quit hotkey sets vsShouldQuit", vsShouldQuit stQuit)
+        , ("text output includes padded GHC code, excerpt, and no fabricated advice", "GHC-06617" `T.isInfixOf` txt && "Source excerpt (added by buildr)" `T.isInfixOf` txt && "^^^^" `T.isInfixOf` txt && not ("Next steps:" `T.isInfixOf` txt))
+        , ("missing excerpt error surfaced explicitly", "file not found on disk" `T.isInfixOf` missingExcTxt)
+        , ("sanitization strips escapes from text output", not ("\ESC" `T.isInfixOf` evilTxt) && not ("\x009B" `T.isInfixOf` evilTxt))
+        , ("sanitization strips escapes from unified frame", not (any (\l -> "\ESC" `T.isInfixOf` l || "\x009B" `T.isInfixOf` l) (vfHeader evilFrame <> [t | (_, t, _) <- vfTree evilFrame] <> vfInspector evilFrame)))
+        , ("slots labelled as modules compiling", any ("modules compiling" `T.isInfixOf`) (vfHeader frameWide))
+        ]
+      failed = [nm | (nm, ok) <- checks, not ok]
+  if null failed
+    then pure True
+    else do
+      mapM_ (\nm -> putStrLn ("  FAIL [Tier1]: " <> nm)) failed
+      pure False

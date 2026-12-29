@@ -107,6 +107,7 @@ library buildr-core
     import:           warnings
     visibility:       private
     exposed-modules:
+        Buildr.Analytics
         Buildr.Editor
         Buildr.Estimate
         Buildr.Export
@@ -133,12 +134,15 @@ library buildr-render
         Buildr.Grammar
         Buildr.Render.Diagnostic
         Buildr.Terminal.Sanitize
+        Buildr.Text
         Buildr.Theme
         Buildr.View
         Buildr.View.Common
         Buildr.View.Graph
         Buildr.View.Mosaic
         Buildr.View.Plain
+        Buildr.View.Render
+        Buildr.View.State
         Buildr.View.Summary
         Buildr.View.Timeline
         Buildr.View.Zen
@@ -216,10 +220,12 @@ library buildr-cli
         Buildr.Cli.Toolchain
         Buildr.Cli.Tui
         Buildr.Cli.Watch
+        Buildr.Term
     hs-source-dirs:   src-cli
     build-depends:
         base >=4.20 && <4.23,
         async >=2.2 && <2.3,
+        brick >=3.1 && <3.2,
         buildr-core,
         buildr-ipc,
         buildr-protocol,
@@ -232,7 +238,9 @@ library buildr-cli
         optparse-applicative >=0.18 && <0.20,
         process >=1.6 && <1.7,
         text >=2.0 && <2.2,
-        time >=1.11 && <1.15
+        time >=1.11 && <1.15,
+        vty >=6.1 && <6.7,
+        vty-crossplatform >=0.4 && <0.6
 
 library
     import:           warnings
@@ -337,6 +345,7 @@ test-suite buildr-test
         Audit.Runtime
         Audit.Steps
         Audit.Stress
+        Audit.Tier1
         Audit.Tufte
         TestPaths
     hs-source-dirs:   test

@@ -19,6 +19,7 @@
 module Main (main) where
 
 import Audit (auditTestTree)
+import Audit.Tier1 (runTier1Tests)
 import TestPaths (requireFixture)
 import Buildr.Cli
 import Buildr.Config
@@ -1475,6 +1476,7 @@ main = do
           , check "Windows portability & LSP" runWindowsAndEditorProtocolTests
           , check "non-Haskell producer" runNonHaskellProducerTests
           , check "B4 transparency" runB4TransparencyTest
+          , check "Tier 1 unified analytics/view/text" runTier1Tests
           ]
       , auditTestTree qcOverride
       , testGroup "properties"

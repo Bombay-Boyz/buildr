@@ -30,11 +30,15 @@ module Buildr.Cli.Build
   , runWatch
   ) where
 
+import Brick.BChan (BChan, newBChan, writeBChan)
+import Buildr.Analytics
+  ( AnalyticsOptions (..)
+  , buildReport
+  , defaultAnalyticsOptions
+  )
 import Buildr.Caps
-  ( TaskbarState (TaskbarClear)
-  , TerminalCaps (tcColorDepth, tcGlyphSet)
-  , TerminalDimensions (TerminalDimensions)
-  , formatOsc9Progress
+  ( TerminalCaps (tcColorDepth, tcGlyphSet)
+  , TerminalDimensions (tdCols, tdRows)
   )
 import Buildr.Cli.Args (BuildOpts (BuildOpts), buildrVersionString, extractCompilerOverride, parseJobSlots, validateTraceTargets)
 import Buildr.Cli.Build.Finalize
@@ -42,7 +46,6 @@ import Buildr.Cli.Build.Finalize
   , attachFailedStoreLogs
   , finishBuild
   , pruneFor
-  , reportComparison
   , reportIpcStats
   , reportIpcStopReport
   , reportIpcStopReportWith
@@ -78,15 +81,7 @@ import Buildr.Cli.Toolchain
   , probeGhcCapabilitiesFor
   , resolveCompanionBinary
   )
-import Buildr.Cli.Tui
-  ( TuiState (tsDimensions)
-  , consoleClear
-  , consoleNotify
-  , defaultTuiState
-  , interactiveInputLoop
-  , liveRenderLoop
-  , newLiveConsole
-  )
+import Buildr.Cli.Tui (consoleNotify, newLiveConsole)
 import Buildr.Cli.Watch
   ( WatchBackend (wbKind)
   , WatchBackendKind (..)
@@ -96,15 +91,17 @@ import Buildr.Cli.Watch
   , scanSourceSnapshot
   , selectWatchBackend
   )
-import Buildr.Compare (defaultSummaryPath, savePreviousSummary, summarizeBuild)
+import Buildr.Compare (compareBuilds, defaultSummaryPath, loadPreviousSummary, savePreviousSummary, summarizeBuild)
+import Buildr.Compare qualified as Cmp (renderComparison)
 import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), describeConfigError, describeError)
 import Buildr.Event
   ( ErrorStyle (ErrorClassic, ErrorFriendly)
   , Event (eventSeq, eventTimestamp)
   , EventPayload (PayloadBuildStarted, PayloadPlanReady, PayloadSlotsChanged)
   , EventSource (SrcBuildr, SrcPlan)
-  , ModuleName (unModuleName)
-  , UnitId (unUnitId)
+  , ModuleName (ModuleName)
+  , PlanUnit (puId)
+  , UnitId (UnitId)
   , ValueKind (ValueDerived, ValueObserved, ValueReported)
   , encodeEventLine
   , mkEvent
@@ -113,8 +110,9 @@ import Buildr.Exception (ignoreSync, tryIO)
 import Buildr.Export (renderChromeTrace, renderSarif, renderStepSummary)
 import Buildr.Grammar (asciiFor)
 import Buildr.History
-  ( HistoryKey (HistoryKey)
-  , computeUsualTime
+  ( HistoryCache (hcEntries)
+  , HistoryKey (hkCabalVersion, hkGhcVersion, hkJobs, hkModule, hkOptLevel, hkProjectPath, hkUnitId)
+  , ModuleTimingHistory (mthDurationsMs)
   , defaultHistoryPath
   , emptyHistoryCache
   , loadHistoryCache
@@ -122,21 +120,21 @@ import Buildr.History
   , updateHistoryCache
   )
 import Buildr.Ipc (createPrivateSessionDir, sessionEndpoint, startIpcServer, stopIpcServerReport)
-import Buildr.Model (applyEvent, foldEvents, initialModel)
+import Buildr.Model (BuildModel (bmDiagnosticRecords), applyEvent, foldEvents, initialModel)
 import Buildr.Plan (defaultPlanPath, loadPlanJson)
 import Buildr.Signal
   ( forwardAbortSignals
   , withProcessGroupSignals
-  , withTerminalRestored
-  , withWindowResizeHandler
   )
+import Buildr.Term (TermEvent (TeBuildFinished, TeReport), captureDiagnosticExcerpts, runUnifiedBrickUi)
 import Buildr.Terminal (detectTerminalCaps, getTerminalDimensions, tolerantInput)
-import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll))
-import Buildr.Theme (ColorDepth (DepthMonochrome), getThemeByName, rasikaTheme)
-import Buildr.View (ViewMode (ViewLinear, ViewPlain, ViewZen), isNoOpBuild, renderSummaryBlockWithCaps, renderViewWithDimsAndCaps)
+import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitizeLine, unSafeText)
+import Buildr.Text (renderBuildReportText)
+import Buildr.Theme (ColorDepth (DepthMonochrome))
+import Buildr.View (ViewMode (ViewDashboard, ViewLinear, ViewPlain), isNoOpBuild)
 import Control.Applicative ((<|>))
-import Control.Concurrent (forkIO, getNumCapabilities, killThread)
-import Control.Concurrent.Async (Async, async, cancel, wait)
+import Control.Concurrent (getNumCapabilities, threadDelay)
+import Control.Concurrent.Async (Async, async, cancel, wait, withAsync)
 import Control.Concurrent.MVar (modifyMVar_, newMVar, readMVar)
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless, void, when)
@@ -145,15 +143,17 @@ import Data.ByteString.Lazy qualified as BSL (writeFile)
 import Data.Either (fromRight)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
+import Data.Map.Strict qualified as Map (fromList, toList)
 import Data.Maybe (fromMaybe, isJust)
-import Data.Text qualified as T (isPrefixOf, pack, unpack)
-import Data.Text.IO qualified as TIO (appendFile, hPutStr, hPutStrLn)
+import Data.Text (Text)
+import Data.Text qualified as T (isPrefixOf, pack, strip, unpack)
+import Data.Text.IO qualified as TIO (appendFile, hGetLine, hPutStr, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, exeExtension, findExecutable, removeDirectoryRecursive)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (hFlush, hIsTerminalDevice, stderr, stdin, stdout)
+import System.IO (hFlush, hIsEOF, hIsTerminalDevice, stderr, stdin, stdout)
 import System.Process
   ( CreateProcess (create_group, env, std_err, std_in, std_out, use_process_jobs)
   , ProcessHandle
@@ -166,26 +166,25 @@ import System.Timeout (timeout)
 
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO BuildRunResult
-runBuild (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary) =
+runBuild opts@(BuildOpts _ _ _ _ jsonSink recordFile _ _ _ _ _ _ _) =
   case validateTraceTargets recordFile jsonSink of
     Left cfgErr -> do
       TIO.hPutStrLn stderr (describeConfigError cfgErr)
       hFlush stderr
       pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
-    Right () -> runBuildValidated (BuildOpts viewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary)
+    Right () -> runBuildValidated opts
 
 runBuildValidated :: BuildOpts -> IO BuildRunResult
-runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary) = do
+runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile _themeNameOpt targets cabalArgs fullSummary noWait) = do
   startNs <- getMonotonicTimeNSec
   outTty <- hIsTerminalDevice stdout
+  inTty <- hIsTerminalDevice stdin
   let nonTtyFallback = not outTty && jsonSink /= Just "-" && reqViewMode /= ViewPlain && reqViewMode /= ViewLinear
       viewMode = if nonTtyFallback then ViewPlain else reqViewMode
+      useBrick = outTty && inTty && jsonSink /= Just "-" && not noWait
   nonTtyNoteRef <- if nonTtyFallback then Just <$> newIORef False else pure Nothing
   let outPlan = makeOutputPlan jsonSink viewMode outTty
       humanH = opHumanHandle outPlan
-  let resolvedTheme = case themeNameOpt of
-        Just tName -> fromMaybe rasikaTheme (getThemeByName (T.pack tName))
-        Nothing -> rasikaTheme
 
   -- 1. The build plan. If plan.json is provably current (no extra cabal
   --    flags, newer than every .cabal / cabal.project* file) it is read now.
@@ -314,14 +313,46 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           caps <- detectTerminalCaps
           let sanPol = if not outTty || tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
           console <- newLiveConsole humanH
-          let usualTime uid mn =
-                computeUsualTime
-                  (HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName mn) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx))
-                  initialCache
-          let handler ev = onIpcEventWithConsole sanPol console (tcGlyphSet caps) hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
+          unitMetaRef <- newIORef (Map.fromList [(puId pu, pu) | pu <- units])
+          let modHistMap =
+                Map.fromList
+                  [ ((UnitId (hkUnitId k), ModuleName (hkModule k)), mthDurationsMs v)
+                  | (k, v) <- Map.toList (hcEntries initialCache)
+                  , hkProjectPath k == hcProject hctx
+                  , hkGhcVersion k == hcGhcVersion hctx
+                  , hkCabalVersion k == hcCabalVersion hctx
+                  , hkOptLevel k == hcOptLevel hctx
+                  , hkJobs k == hcJobs hctx
+                  ]
+              mkAnalyticsOpts mWallNs mCmpLine mExcerpts = do
+                nowNs <- getMonotonicTimeNSec
+                um <- readIORef unitMetaRef
+                let elapsed = max 0 (fromIntegral (nowNs - startNs) :: Int64)
+                pure
+                  defaultAnalyticsOptions
+                    { aoWallNs = mWallNs
+                    , aoElapsedNs = Just elapsed
+                    , aoUnitMeta = um
+                    , aoModuleHistory = modHistMap
+                    , aoComparisonLine = mCmpLine
+                    , aoSourceExcerpts = mExcerpts
+                    }
+              snapshotReport mChan mWallNs mCmpLine mModel = do
+                excerpts <- captureDiagnosticExcerpts (bmDiagnosticRecords mModel)
+                opts <- mkAnalyticsOpts mWallNs mCmpLine excerpts
+                let rep = buildReport opts mModel
+                forM_ mChan $ \ch ->
+                  case mWallNs of
+                    Just _ -> writeBChan ch (TeBuildFinished rep)
+                    Nothing -> writeBChan ch (TeReport rep)
+                pure rep
+          let handler ev
+                | useBrick = onIpcEvent sanPol humanH hctx modelVar cacheVar logEvent False ev
+                | otherwise = onIpcEventWithConsole sanPol console (tcGlyphSet caps) hctx modelVar cacheVar logEvent explainHoles ev >> consoleNotify console
           gate <- newPlanGate (isJust upfront)
           let gated = gatedEvent gate handler
               openWith us = openPlanGate gate handler $ do
+                writeIORef unitMetaRef (Map.fromList [(puId pu, pu) | pu <- us])
                 planNow <- getMonotonicTimeNSec
                 let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
                 ges <- discoverLocalUnitGraphs us
@@ -342,177 +373,175 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
               hFlush humanH
               pure (BuildInfrastructureFailure (BuildrIpcError ipcErr))
             Right serverHandle -> do
-              isTty <- hIsTerminalDevice stdin
               initDims <- getTerminalDimensions
-              tuiVar <- newMVar (defaultTuiState initDims viewMode)
+              let live = not useBrick && opLiveTui outPlan
+                  runBuildCore :: Maybe (BChan TermEvent) -> IO BuildRunResult
+                  runBuildCore mChan = do
+                    let pushLoop stopFlag = do
+                          stopped <- readIORef stopFlag
+                          unless stopped $ do
+                            m <- readMVar modelVar
+                            void (snapshotReport mChan Nothing Nothing m)
+                            threadDelay 80_000
+                            pushLoop stopFlag
+                    stopPushRef <- newIORef False
+                    withAsync
+                      (when (isJust mChan) (pushLoop stopPushRef))
+                      $ \_ -> do
+                        ghcCaps <- probeGhcCapabilitiesFor probeTarget
+                        let passthroughEnv = case gcSupport ghcCaps of
+                              SupportFull -> []
+                              SupportDegraded reason -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
+                              SupportUnknown reason -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
+                        case gcSupport ghcCaps of
+                          SupportFull -> pure ()
+                          SupportDegraded reason ->
+                            TIO.hPutStrLn stderr ("buildr: " <> reason) >> hFlush stderr
+                          SupportUnknown reason ->
+                            TIO.hPutStrLn stderr ("buildr: " <> reason <> "; running compiler in passthrough mode") >> hFlush stderr
+                        curEnv <- getEnvironment
+                        let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
+                            buildrEnv =
+                              ("BUILDR_SOCKET", sockPath)
+                                : ("BUILDR_ERROR_STYLE", styleName)
+                                : realGhcEnv
+                                  <> passthroughEnv
+                                  <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON", "BUILDR_REAL_GHC"]) . fst) curEnv
+                            cabalArgsAll =
+                              ["build", "-w", ghcLink]
+                                <> ghcPkgArgs
+                                <> ["--keep-going" | keepGoing]
+                                <> targets
+                                <> cabalArgsNoW
+                            cabalProc =
+                              (proc "cabal" cabalArgsAll)
+                                { env = Just buildrEnv
+                                , std_in = Inherit
+                                , std_out = CreatePipe
+                                , std_err = if live || useBrick then CreatePipe else Inherit
+                                , create_group = True
+                                , use_process_jobs = True
+                                }
 
-              let live = opLiveTui outPlan
-                  withTermRestoredIfLive action =
-                    if live
-                      then withTerminalRestored isTty action
-                      else action
-                  withResizeIfLive onResize action =
-                    if live
-                      then withWindowResizeHandler onResize action
-                      else action
+                        cancelledRef <- newIORef False
+                        childDoneRef <- newIORef False
+                        let onAbort = writeIORef cancelledRef True
 
-              withTermRestoredIfLive
-                $ withResizeIfLive
-                  ( do
-                      d <- getTerminalDimensions
-                      modifyMVar_ tuiVar (\s -> pure s{tsDimensions = d})
-                  )
-                $ do
-                  let stopLive = mapM_ (\t -> killThread t >> consoleClear console)
-                  bracket
-                    ( if live
-                        then Just <$> forkIO (liveRenderLoop console usualTime caps resolvedTheme modelVar tuiVar)
-                        else pure Nothing
-                    )
-                    stopLive
-                    $ \renderThread ->
-                      bracket
-                        ( if isTty && live
-                            then Just <$> forkIO (interactiveInputLoop console caps tuiVar modelVar)
-                            else pure Nothing
-                        )
-                        (mapM_ killThread)
-                        $ \_ -> do
-                          ghcCaps <- probeGhcCapabilitiesFor probeTarget
-                          let passthroughEnv = case gcSupport ghcCaps of
-                                SupportFull -> []
-                                SupportDegraded reason -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
-                                SupportUnknown reason -> [("BUILDR_GHC_PASSTHROUGH", "1"), ("BUILDR_GHC_REASON", T.unpack reason)]
-                          case gcSupport ghcCaps of
-                            SupportFull -> pure ()
-                            SupportDegraded reason ->
-                              TIO.hPutStrLn stderr ("buildr: " <> reason) >> hFlush stderr
-                            SupportUnknown reason ->
-                              TIO.hPutStrLn stderr ("buildr: " <> reason <> "; running compiler in passthrough mode") >> hFlush stderr
-                          curEnv <- getEnvironment
-                          let styleName = case errStyle of ErrorFriendly -> "friendly"; ErrorClassic -> "classic"
-                              buildrEnv =
-                                ("BUILDR_SOCKET", sockPath)
-                                  : ("BUILDR_ERROR_STYLE", styleName)
-                                  : realGhcEnv
-                                    <> passthroughEnv
-                                    <> filter ((`notElem` ["BUILDR_ERROR_STYLE", "BUILDR_GHC_PASSTHROUGH", "BUILDR_GHC_REASON", "BUILDR_REAL_GHC"]) . fst) curEnv
-                              cabalArgsAll =
-                                ["build", "-w", ghcLink]
-                                  <> ghcPkgArgs
-                                  <> ["--keep-going" | keepGoing]
-                                  <> targets
-                                  <> cabalArgsNoW
-                              cabalProc =
-                                (proc "cabal" cabalArgsAll)
-                                  { env = Just buildrEnv
-                                  , std_in = Inherit
-                                  , std_out = CreatePipe
-                                  , std_err = if live then CreatePipe else Inherit
-                                  , create_group = True
-                                  , use_process_jobs = True
-                                  }
+                            awaitBounded wasCancelled act =
+                              if wasCancelled
+                                then void (timeout 2_000_000 act)
+                                else act
 
-                          cancelledRef <- newIORef False
-                          childDoneRef <- newIORef False
-                          let onAbort = writeIORef cancelledRef True
+                            finalizeAndReport :: Maybe (Async ()) -> Async () -> Async () -> ProcessHandle -> IO BuildRunResult
+                            finalizeAndReport loader errWorker cabalWorker ph = do
+                              eWait <- tryIO (withProcessGroupSignals ph onAbort (waitForProcess ph))
+                              (code, wasCancelled) <- case eWait of
+                                Right ec -> do
+                                  writeIORef childDoneRef True
+                                  c <- readIORef cancelledRef
+                                  pure (ec, c)
+                                Left _ -> do
+                                  _ <- timeout 2_000_000 (waitForProcess ph)
+                                  writeIORef childDoneRef True
+                                  pure (ExitFailure 130, True)
 
-                              awaitBounded wasCancelled act =
-                                if wasCancelled
-                                  then void (timeout 2_000_000 act)
-                                  else act
+                              awaitBounded wasCancelled (wait cabalWorker)
+                              when wasCancelled (cancel cabalWorker)
+                              finalizePlan loader
+                              endNs <- getMonotonicTimeNSec
+                              writeIORef stopPushRef True
 
-                              finalizeAndReport :: Maybe (Async ()) -> Async () -> Async () -> ProcessHandle -> IO BuildRunResult
-                              finalizeAndReport loader errWorker cabalWorker ph = do
-                                eWait <- tryIO (withProcessGroupSignals ph onAbort (waitForProcess ph))
-                                (code, wasCancelled) <- case eWait of
-                                  Right ec -> do
-                                    writeIORef childDoneRef True
-                                    c <- readIORef cancelledRef
-                                    pure (ec, c)
-                                  Left _ -> do
-                                    _ <- timeout 2_000_000 (waitForProcess ph)
-                                    writeIORef childDoneRef True
-                                    pure (ExitFailure 130, True)
+                              stopIpcServerReport serverHandle >>= reportIpcOnce wasCancelled
+                              awaitBounded wasCancelled (wait errWorker)
+                              when wasCancelled (cancel errWorker)
 
-                                awaitBounded wasCancelled (wait cabalWorker)
-                                when wasCancelled (cancel cabalWorker)
-                                finalizePlan loader
-                                endNs <- getMonotonicTimeNSec
+                              preDoneModel <- readMVar modelVar
+                              deltaCache <- readMVar cacheVar
+                              _ <- updateHistoryCache histPath (\disk -> pruneFor hctx preDoneModel (mergeHistoryCaches disk deltaCache))
 
-                                stopIpcServerReport serverHandle >>= reportIpcOnce wasCancelled
-                                awaitBounded wasCancelled (wait errWorker)
-                                when wasCancelled (cancel errWorker)
+                              let totalWallNs = fromIntegral (endNs - startNs) :: Int64
+                              doneModel <- finishBuild logEvent modelVar wasCancelled code totalWallNs preDoneModel
+                              summaryModel <- attachFailedStoreLogs doneModel
+                              sumPath <- defaultSummaryPath
+                              let curSum = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) totalWallNs doneModel
+                              prevSum <- loadPreviousSummary sumPath (hcProject hctx)
+                              let mCmpLine = fmap (\p -> T.strip (Cmp.renderComparison (compareBuilds p curSum))) prevSum
+                              savePreviousSummary sumPath curSum
+                              finalRep <- snapshotReport mChan (Just totalWallNs) mCmpLine summaryModel
 
-                                preDoneModel <- readMVar modelVar
-                                deltaCache <- readMVar cacheVar
-                                _ <- updateHistoryCache histPath (\disk -> pruneFor hctx preDoneModel (mergeHistoryCaches disk deltaCache))
-
-                                let totalWallNs = fromIntegral (endNs - startNs) :: Int64
-                                doneModel <- finishBuild logEvent modelVar wasCancelled code totalWallNs preDoneModel
-                                stopLive renderThread
-                                when live (TIO.hPutStr humanH (formatOsc9Progress caps TaskbarClear 0))
-                                if wasCancelled
-                                  then do
-                                    TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme doneModel totalWallNs)
-                                    sumPath <- defaultSummaryPath
-                                    savePreviousSummary sumPath (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) totalWallNs doneModel)
-                                  else do
-                                    when (viewMode == ViewZen) $
-                                      if isNoOpBuild doneModel
-                                        then reportNoOp humanH caps hctx totalWallNs doneModel
-                                        else TIO.hPutStrLn humanH (renderViewWithDimsAndCaps caps resolvedTheme (TerminalDimensions 1 0) ViewZen Nothing doneModel)
-                                    unless (viewMode == ViewZen) $
-                                      if isNoOpBuild doneModel && not fullSummary
-                                        then reportNoOp humanH caps hctx totalWallNs doneModel
-                                        else do
-                                          summaryModel <- attachFailedStoreLogs doneModel
-                                          TIO.hPutStr humanH (renderSummaryBlockWithCaps caps resolvedTheme summaryModel totalWallNs)
-                                          reportComparison humanH (tcGlyphSet caps) hctx totalWallNs doneModel
+                              unless useBrick $ do
+                                if isNoOpBuild doneModel && not fullSummary && not wasCancelled
+                                  then reportNoOp humanH caps hctx totalWallNs doneModel
+                                  else TIO.hPutStr humanH (renderBuildReportText caps finalRep)
                                 hFlush humanH
-                                -- Optional M-16 exporters: SARIF 2.1.0, Chrome Trace/Perfetto, $GITHUB_STEP_SUMMARY
-                                mapM_
-                                  ( \p -> do
-                                      _ <- tryIO (createDirectoryIfMissing True (takeDirectory p) >> BSL.writeFile p (renderSarif (T.pack buildrVersionString) doneModel))
-                                      pure ()
-                                  )
-                                  sarifFile
-                                mapM_
-                                  ( \p -> do
-                                      evs <- reverse <$> readIORef capturedEvsRef
-                                      _ <- tryIO (createDirectoryIfMissing True (takeDirectory p) >> BSL.writeFile p (renderChromeTrace evs))
-                                      pure ()
-                                  )
-                                  chromeTraceFile
-                                mStepSum <- lookupEnv "GITHUB_STEP_SUMMARY"
-                                case mStepSum of
-                                  Just p | not (null p) -> do
-                                    _ <- tryIO (TIO.appendFile p (renderStepSummary doneModel totalWallNs))
+                              -- Optional M-16 exporters: SARIF 2.1.0, Chrome Trace/Perfetto, $GITHUB_STEP_SUMMARY
+                              mapM_
+                                ( \p -> do
+                                    _ <- tryIO (createDirectoryIfMissing True (takeDirectory p) >> BSL.writeFile p (renderSarif (T.pack buildrVersionString) doneModel))
                                     pure ()
-                                  _ -> pure ()
-                                pure (if wasCancelled then BuildRunCancelled else BuildCompleted code)
+                                )
+                                sarifFile
+                              mapM_
+                                ( \p -> do
+                                    evs <- reverse <$> readIORef capturedEvsRef
+                                    _ <- tryIO (createDirectoryIfMissing True (takeDirectory p) >> BSL.writeFile p (renderChromeTrace evs))
+                                    pure ()
+                                )
+                                chromeTraceFile
+                              mStepSum <- lookupEnv "GITHUB_STEP_SUMMARY"
+                              case mStepSum of
+                                Just p | not (null p) -> do
+                                  _ <- tryIO (TIO.appendFile p (renderStepSummary doneModel totalWallNs))
+                                  pure ()
+                                _ -> pure ()
+                              pure (if wasCancelled then BuildRunCancelled else BuildCompleted code)
 
-                              cleanupChild (_, _, _, ph) = do
-                                done <- readIORef childDoneRef
-                                unless done (forwardAbortSignals ph)
+                            cleanupChild (_, _, _, ph) = do
+                              done <- readIORef childDoneRef
+                              unless done (forwardAbortSignals ph)
 
-                          bracket (createProcess cabalProc) cleanupChild $ \case
-                            (_, Just hOut, mErr, ph) -> do
-                              mapM_ tolerantInput (hOut : maybe [] pure mErr)
-                              errWorker <- async (mapM_ (forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console) mErr)
-                              loader <- startPlanLoader
-                              cabalWorker <- async (readCabalStdout sanPol humanH gated hOut viewMode nonTtyNoteRef)
-                              finalizeAndReport loader errWorker cabalWorker ph
-                            (_, Nothing, mErr, ph) -> do
-                              errWorker <- async (mapM_ (forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console) mErr)
-                              loader <- startPlanLoader
-                              noopWorker <- async (pure ())
-                              finalizeAndReport loader errWorker noopWorker ph
+                            drainStderr ref h = do
+                              eof <- hIsEOF h
+                              unless eof $ do
+                                line <- TIO.hGetLine h
+                                atomicModifyIORef' ref (\xs -> (line : xs, ()))
+                                drainStderr ref h
+
+                        errBufRef <- newIORef ([] :: [Text])
+                        bracket (createProcess cabalProc) cleanupChild $ \case
+                          (_, Just hOut, mErr, ph) -> do
+                            mapM_ tolerantInput (hOut : maybe [] pure mErr)
+                            errWorker <- async $ mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr
+                            loader <- startPlanLoader
+                            cabalWorker <- async (readCabalStdout sanPol humanH gated hOut (if useBrick then ViewDashboard else viewMode) nonTtyNoteRef)
+                            res <- finalizeAndReport loader errWorker cabalWorker ph
+                            when useBrick $ do
+                              errs <- reverse <$> readIORef errBufRef
+                              forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
+                            pure res
+                          (_, Nothing, mErr, ph) -> do
+                            errWorker <- async $ mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr
+                            loader <- startPlanLoader
+                            noopWorker <- async (pure ())
+                            res <- finalizeAndReport loader errWorker noopWorker ph
+                            when useBrick $ do
+                              errs <- reverse <$> readIORef errBufRef
+                              forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
+                            pure res
+
+              if useBrick
+                then do
+                  chan <- newBChan 64
+                  initRep <- snapshotReport Nothing Nothing Nothing m1
+                  withAsync (runBuildCore (Just chan)) $ \buildWorker -> do
+                    _ <- runUnifiedBrickUi chan (tdCols initDims) (tdRows initDims) initRep
+                    wait buildWorker
+                else runBuildCore Nothing
 
 -- | Watch mode rebuilding targets continuously on change.
 runWatch :: [String] -> IO ()
 runWatch targets = do
-  putStrLn "=== buildr watch: continuous rebuild mode (default: zen view) ==="
+  putStrLn "=== buildr watch: continuous rebuild mode ==="
   (backend, mFallbackReason) <- selectWatchBackend "."
   case wbKind backend of
     WatchBackendFsNotify ->
@@ -521,7 +550,7 @@ runWatch targets = do
       let reason = maybe "" ("; fallback: " <>) mFallbackReason
        in TIO.hPutStrLn stdout ("Watch backend: polling (200 ms interval" <> reason <> ").")
   putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
-  let opts = BuildOpts ViewZen ErrorClassic True False Nothing Nothing Nothing Nothing Nothing targets [] False
+  let opts = BuildOpts ViewDashboard ErrorClassic True False Nothing Nothing Nothing Nothing Nothing targets [] False True
       oneBuild = do
         res <- runBuild opts
         case res of

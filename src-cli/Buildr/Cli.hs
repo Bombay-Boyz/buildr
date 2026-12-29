@@ -179,7 +179,7 @@ import Data.ByteString.Lazy qualified as BSL (fromStrict, writeFile)
 import Data.Char (isDigit)
 import Data.List (intercalate)
 import Data.Map.Strict qualified as Map (lookup, toList)
-import Data.Maybe (fromMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Text (Text)
 import Data.Text qualified as T (breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines)
 import Data.Text.Encoding qualified as TE (encodeUtf8)
@@ -288,6 +288,8 @@ runCommandWith con = \case
   CmdReplay opts -> runReplayWith con opts
   CmdTimeline opts -> runTimelineWith con opts
   CmdBuild cliOpts -> do
+    when (isJust (cboViewMode cliOpts)) $
+      conErrLn con "buildr: warning: --view is deprecated; buildr now uses the unified drill-down view"
     let cliConfig =
           BuildConfig
             { cfgViewMode = cboViewMode cliOpts
@@ -316,6 +318,7 @@ runCommandWith con = \case
                 , boTargets = cboTargets cliOpts
                 , boCabalArgs = cboCabalArgs cliOpts
                 , boSummary = cboSummary cliOpts
+                , boNoWait = cboNoWait cliOpts
                 }
         buildRes <- runBuild opts
         exitWith (runBuildResultToExitCode buildRes)

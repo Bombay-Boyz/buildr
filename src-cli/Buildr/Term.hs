@@ -1,0 +1,214 @@
+-- |
+-- Module      : Buildr.Term
+-- Description : Unified brick/vty alternate-screen terminal UI and source excerpt snapshots.
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+--
+-- Runs the single unified interactive view over @brick@ and @vty-crossplatform@
+-- (alternate screen, line diffing, native resize and key parsing). Updates live
+-- via a 'BChan' and stays open after build completion with the final outcome in
+-- the header until the user presses @q@.
+module Buildr.Term
+  ( TermEvent (..)
+  , TermName (..)
+  , TermState (..)
+  , runUnifiedBrickUi
+  , captureDiagnosticExcerpts
+  ) where
+
+import Brick.AttrMap (AttrMap, attrMap, attrName)
+import Brick.BChan (BChan)
+import Brick.Main (App (..), customMain, halt, neverShowCursor)
+import Brick.Types (BrickEvent (..), EventM, ViewportType (Vertical), Widget, get, put)
+import Brick.Widgets.Border (hBorder, vBorder)
+import Brick.Widgets.Core
+  ( Padding (Max)
+  , hBox
+  , hLimitPercent
+  , padRight
+  , txt
+  , vBox
+  , viewport
+  , visible
+  , withAttr
+  )
+import Buildr.Analytics
+  ( BuildReport
+  , DiagnosticKey
+  , SourceExcerpt (..)
+  , diagnosticIdentity
+  )
+import Buildr.Event (DiagnosticPayload (diagSpan), SourceSpan (..))
+import Buildr.Exception (tryIO)
+import Buildr.Model (DiagnosticRecord (drPayload))
+import Buildr.Utf8 (readUtf8File)
+import Buildr.View.Render (ViewFrame (..), renderUnifiedFrame)
+import Buildr.View.State
+  ( FocusNode
+  , ViewAction (..)
+  , ViewState (..)
+  , applyViewAction
+  , initialViewState
+  , syncRowOrder
+  )
+import Control.Exception (displayException)
+import Control.Monad (when)
+import Data.Foldable (for_)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Text (Text)
+import Data.Text qualified as T
+import Graphics.Vty (Attr, Event (..), Key (..), Modifier (..), defAttr, standout, withStyle)
+import Graphics.Vty.Config (defaultConfig)
+import Graphics.Vty.CrossPlatform (mkVty)
+import System.Directory (doesFileExist)
+
+-- | Resource names for @brick@ scrollable viewports.
+data TermName
+  = RnTree
+  | RnInspector
+  deriving stock (Eq, Ord, Show)
+
+-- | Custom events pushed from the build orchestration thread into @brick@.
+data TermEvent
+  = TeReport !BuildReport
+  | TeBuildFinished !BuildReport
+
+-- | Combined @brick@ application state.
+data TermState = TermState
+  { tsReport :: !BuildReport
+  , tsView :: !ViewState
+  }
+
+focusedAttr :: Attr
+focusedAttr = withStyle defAttr standout
+
+-- | Runs the unified @brick@/@vty@ UI until the user presses @q@ (or @Ctrl-C@).
+-- On 'TeBuildFinished', updates to the final report and remains open so the
+-- user can inspect errors, phases, critical path, and source excerpts.
+runUnifiedBrickUi :: BChan TermEvent -> Int -> Int -> BuildReport -> IO ViewState
+runUnifiedBrickUi chan initCols initRows initRep = do
+  let initView = syncRowOrder initRep (initialViewState initCols initRows)
+      initState = TermState{tsReport = initRep, tsView = initView}
+      app =
+        App
+          { appDraw = drawApp
+          , appChooseCursor = neverShowCursor
+          , appHandleEvent = handleAppEvent
+          , appStartEvent = pure ()
+          , appAttrMap = const defaultAttrMap
+          }
+      vtyBuilder = mkVty defaultConfig
+  finalState <- customMain (Just vtyBuilder) (Just chan) app initState
+  pure (tsView finalState)
+
+defaultAttrMap :: AttrMap
+defaultAttrMap =
+  attrMap
+    defAttr
+    [ (attrName "focused", focusedAttr)
+    ]
+
+drawApp :: TermState -> [Widget TermName]
+drawApp st =
+  let frame = renderUnifiedFrame (tsReport st) (tsView st)
+      headerW = vBox (map txt (vfHeader frame))
+      treeRows = map drawTreeRow (vfTree frame)
+      treeW =
+        if null treeRows
+          then txt "No modules discovered yet."
+          else viewport RnTree Vertical (vBox treeRows)
+      inspW = viewport RnInspector Vertical (vBox (map txt (vfInspector frame)))
+      bodyW
+        | vfSideBySide frame =
+            hBox [hLimitPercent 42 treeW, vBorder, inspW]
+        | vsInspectorOpen (tsView st) =
+            inspW
+        | otherwise =
+            treeW
+      footerW = txt (vfFooter frame)
+   in [vBox [headerW, hBorder, bodyW, hBorder, footerW]]
+
+drawTreeRow :: (FocusNode, Text, Bool) -> Widget TermName
+drawTreeRow (_node, label, isFocused) =
+  let w = padRight Max (txt label)
+   in if isFocused then visible (withAttr (attrName "focused") w) else w
+
+handleAppEvent :: BrickEvent TermName TermEvent -> EventM TermName TermState ()
+handleAppEvent = \case
+  AppEvent (TeReport rep) -> do
+    st <- get
+    let vs' = syncRowOrder rep (tsView st)
+    put st{tsReport = rep, tsView = vs'}
+  AppEvent (TeBuildFinished rep) -> do
+    st <- get
+    let vs' = (syncRowOrder rep (tsView st)){vsBuildCompleted = True}
+    put st{tsReport = rep, tsView = vs'}
+  VtyEvent (EvResize cols rows) -> applyAndCheck (VaResize cols rows)
+  VtyEvent (EvKey key mods) -> do
+    st <- get
+    for_ (translateKey (vsSearchActive (tsView st)) key mods) applyAndCheck
+  _ -> pure ()
+ where
+  applyAndCheck act = do
+    st <- get
+    let vs' = applyViewAction (tsReport st) act (tsView st)
+    put st{tsView = vs'}
+    when (vsShouldQuit vs') halt
+
+translateKey :: Bool -> Key -> [Modifier] -> Maybe ViewAction
+translateKey searching key mods
+  | MCtrl `elem` mods && key == KChar 'c' = Just VaQuit
+  | searching = case key of
+      KEsc -> Just VaSearchCancel
+      KEnter -> Just VaSearchAccept
+      KBS -> Just VaSearchBackspace
+      KChar ch -> Just (VaSearchChar ch)
+      _ -> Nothing
+  | otherwise = case key of
+      KUp -> Just VaUp
+      KDown -> Just VaDown
+      KRight -> Just VaOpen
+      KEnter -> Just VaOpen
+      KLeft -> Just VaBack
+      KEsc -> Just VaBack
+      KChar 'q' -> Just VaQuit
+      KChar 'n' -> Just VaNextError
+      KChar 'c' -> Just VaCriticalPath
+      KChar 'd' -> Just VaDiagnostics
+      KChar 'h' -> Just VaHistory
+      KChar '/' -> Just VaSearchStart
+      KChar 'f' -> Just VaToggleFailedOnly
+      KChar 't' -> Just VaToggleWarnings
+      _ -> Nothing
+
+-- | Captures bounded source excerpts from disk for diagnostics whose files exist.
+-- Any read error is captured in 'seError' instead of being silently ignored.
+captureDiagnosticExcerpts :: [DiagnosticRecord] -> IO (Map DiagnosticKey SourceExcerpt)
+captureDiagnosticExcerpts recs = do
+  pairs <- mapM readOne recs
+  pure (Map.fromList pairs)
+ where
+  readOne rec = do
+    let k = diagnosticIdentity rec
+        sp = diagSpan (drPayload rec)
+        fp = spanFile sp
+    if null fp || spanStartLine sp <= 0
+      then pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just "no source location reported"))
+      else do
+        exists <- doesFileExist fp
+        if not exists
+          then pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just "file not found on disk"))
+          else do
+            eTxt <- tryIO (readUtf8File fp)
+            case eTxt of
+              Left err ->
+                pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just (T.pack (displayException err))))
+              Right content ->
+                let allLines = zip [1 :: Int ..] (T.lines content)
+                    lo = max 1 (spanStartLine sp - 2)
+                    hi = max (spanStartLine sp) (spanEndLine sp) + 2
+                    excerptLines = [(n, l) | (n, l) <- allLines, n >= lo, n <= hi]
+                 in pure (k, SourceExcerpt fp lo excerptLines Nothing)

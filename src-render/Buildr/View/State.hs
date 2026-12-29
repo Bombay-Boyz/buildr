@@ -1,0 +1,403 @@
+-- |
+-- Module      : Buildr.View.State
+-- Description : Pure focus, stable row ordering, and Level 0-4 drill-down state for the unified view.
+-- Copyright   : (c) bombay boyz, 2026
+-- License     : MIT
+-- Maintainer  : 259497327+Bombay-Boyz@users.noreply.github.com
+-- Stability   : experimental
+--
+-- Holds stable node identity (never a raw row index), preserves row positions
+-- across live updates, and implements total keyboard state transitions across
+-- the Build -> Unit -> Module -> Phase/Diagnostic -> Source drill-down hierarchy.
+module Buildr.View.State
+  ( FocusNode (..)
+  , DrillLevel (..)
+  , TreeRow (..)
+  , ViewAction (..)
+  , ViewState (..)
+  , initialViewState
+  , focusDrillLevel
+  , syncRowOrder
+  , visibleTreeRows
+  , applyViewAction
+  , findFirstErrorFocus
+  ) where
+
+import Buildr.Analytics
+  ( BuildReport (..)
+  , CriticalPathReport (..)
+  , CriticalPathStep (..)
+  , DiagnosticGroup (..)
+  , ModuleKey
+  , ModuleReport (..)
+  , PhaseReport (..)
+  , UnitReport (..)
+  , isModuleStateFailed
+  )
+import Buildr.Event (ModuleName (..), PackageName (..), UnitId (..))
+import Data.List (find)
+import Data.Map.Strict (Map)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
+import Data.Set (Set)
+import Data.Set qualified as Set
+import Data.Text (Text)
+import Data.Text qualified as T
+
+-- | Stable node identity used for focus and drill-down across updates.
+data FocusNode
+  = FnBuild
+  | FnCriticalPath
+  | FnDiagnostics
+  | FnHistory
+  | FnUnit !UnitId
+  | FnModule !UnitId !ModuleName
+  | FnPhase !UnitId !ModuleName !Text
+  | FnDiagnostic !Int
+  | FnSource !UnitId !ModuleName !Int
+  deriving stock (Eq, Ord, Show)
+
+-- | Drill-down depth matching the unified view specification (Levels 0-4).
+data DrillLevel
+  = LevelBuild
+  | LevelUnit
+  | LevelModule
+  | LevelDetail
+  | LevelSource
+  deriving stock (Eq, Show)
+
+-- | Maps a focus node to its drill-down depth.
+focusDrillLevel :: FocusNode -> DrillLevel
+focusDrillLevel = \case
+  FnBuild -> LevelBuild
+  FnCriticalPath -> LevelBuild
+  FnDiagnostics -> LevelBuild
+  FnHistory -> LevelBuild
+  FnUnit _ -> LevelUnit
+  FnModule _ _ -> LevelModule
+  FnPhase{} -> LevelDetail
+  FnDiagnostic _ -> LevelDetail
+  FnSource{} -> LevelSource
+
+-- | One stable row in the left tree pane.
+data TreeRow
+  = TrUnit !UnitId
+  | TrModule !UnitId !ModuleName
+  deriving stock (Eq, Show)
+
+-- | Pure keyboard / UI events accepted by the unified view.
+data ViewAction
+  = VaUp
+  | VaDown
+  | VaOpen
+  | VaBack
+  | VaNextError
+  | VaCriticalPath
+  | VaDiagnostics
+  | VaHistory
+  | VaSearchStart
+  | VaSearchChar !Char
+  | VaSearchBackspace
+  | VaSearchAccept
+  | VaSearchCancel
+  | VaToggleWarnings
+  | VaToggleFailedOnly
+  | VaResize !Int !Int
+  | VaQuit
+  deriving stock (Eq, Show)
+
+-- | Pure state for the unified interactive view.
+data ViewState = ViewState
+  { vsFocus :: !FocusNode
+  , vsBreadcrumb :: ![FocusNode]
+  , vsExpandedUnits :: !(Set UnitId)
+  , vsUnitOrder :: ![UnitId]
+  , vsModuleOrder :: !(Map UnitId [ModuleName])
+  , vsShowWarnings :: !Bool
+  , vsFailedOnly :: !Bool
+  , vsSearchActive :: !Bool
+  , vsSearchQuery :: !Text
+  , vsInspectorOpen :: !Bool
+  , vsCols :: !Int
+  , vsRows :: !Int
+  , vsBuildCompleted :: !Bool
+  , vsShouldQuit :: !Bool
+  , vsStatusNotice :: !(Maybe Text)
+  }
+  deriving stock (Eq, Show)
+
+-- | Creates initial view state for a given terminal size.
+initialViewState :: Int -> Int -> ViewState
+initialViewState cols rows =
+  ViewState
+    { vsFocus = FnBuild
+    , vsBreadcrumb = []
+    , vsExpandedUnits = Set.empty
+    , vsUnitOrder = []
+    , vsModuleOrder = Map.empty
+    , vsShowWarnings = True
+    , vsFailedOnly = False
+    , vsSearchActive = False
+    , vsSearchQuery = ""
+    , vsInspectorOpen = cols >= 100
+    , vsCols = max 20 cols
+    , vsRows = max 6 rows
+    , vsBuildCompleted = False
+    , vsShouldQuit = False
+    , vsStatusNotice = Nothing
+    }
+
+-- | Appends newly discovered units and modules without ever re-sorting or
+-- removing rows that have already been displayed (eliminating row churn).
+syncRowOrder :: BuildReport -> ViewState -> ViewState
+syncRowOrder rep st =
+  let seenUnits = Set.fromList (vsUnitOrder st)
+      newUnitIds = [urId u | u <- brUnits rep, Set.notMember (urId u) seenUnits]
+      unitOrder' = vsUnitOrder st <> newUnitIds
+      stepModOrder acc u =
+        let uid = urId u
+            existing = Map.findWithDefault [] uid acc
+            seenMods = Set.fromList existing
+            fresh = [mrName m | m <- urModules u, Set.notMember (mrName m) seenMods]
+         in Map.insert uid (existing <> fresh) acc
+      modOrder' = foldl' stepModOrder (vsModuleOrder st) (brUnits rep)
+      -- Auto-expand units on first discovery so users see modules immediately
+      expanded' = foldl' (flip Set.insert) (vsExpandedUnits st) newUnitIds
+      focus' = case vsFocus st of
+        FnBuild -> case unitOrder' of
+          (firstU : _) -> FnUnit firstU
+          [] -> FnBuild
+        other -> other
+   in st
+        { vsUnitOrder = unitOrder'
+        , vsModuleOrder = modOrder'
+        , vsExpandedUnits = expanded'
+        , vsFocus = focus'
+        }
+
+-- | Produces the flat, stably ordered tree rows matching current expansion and filters.
+visibleTreeRows :: BuildReport -> ViewState -> [TreeRow]
+visibleTreeRows rep st =
+  let unitMap = Map.fromList [(urId u, u) | u <- brUnits rep]
+      q = T.toLower (T.strip (vsSearchQuery st))
+      matchesQuery txt = T.null q || q `T.isInfixOf` T.toLower txt
+      modVisible mr =
+        (not (vsFailedOnly st) || isModuleStateFailed (mrState mr))
+          && matchesQuery (showModuleName (mrName mr))
+      forUnit uid = case Map.lookup uid unitMap of
+        Nothing -> []
+        Just u ->
+          let modMap = Map.fromList [(mrName m, m) | m <- urModules u]
+              orderedNames = Map.findWithDefault [] uid (vsModuleOrder st)
+              mods = [m | mn <- orderedNames, Just m <- [Map.lookup mn modMap], modVisible m]
+              unitMatches =
+                not (vsFailedOnly st)
+                  && (T.null q || matchesQuery (showUnitLabel u) || not (null mods))
+              modRows =
+                if Set.member uid (vsExpandedUnits st) || not (T.null q) || vsFailedOnly st
+                  then [TrModule uid (mrName m) | m <- mods]
+                  else []
+           in [TrUnit uid | unitMatches || not (null modRows)] <> modRows
+   in concatMap forUnit (vsUnitOrder st)
+
+showModuleName :: ModuleName -> Text
+showModuleName = unModuleName
+
+showUnitLabel :: UnitReport -> Text
+showUnitLabel u = unPackageName (urPackage u) <> " " <> unUnitId (urId u) <> " " <> fromMaybe "" (urComponent u)
+
+rowToFocus :: TreeRow -> FocusNode
+rowToFocus = \case
+  TrUnit uid -> FnUnit uid
+  TrModule uid mn -> FnModule uid mn
+
+-- | Finds the first failed module or diagnostic node for @n@ navigation.
+findFirstErrorFocus :: BuildReport -> Maybe FocusNode
+findFirstErrorFocus rep =
+  case find (isModuleStateFailed . mrState) (concatMap urModules (brUnits rep)) of
+    Just mr -> Just (FnModule (mrUnit mr) (mrName mr))
+    Nothing -> case brDiagnostics rep of
+      (d : _) -> Just (FnDiagnostic (dgId d))
+      [] -> Nothing
+
+-- | Total state transition for every keyboard/UI action in the unified view.
+applyViewAction :: BuildReport -> ViewAction -> ViewState -> ViewState
+applyViewAction rep action st
+  | vsSearchActive st = case action of
+      VaSearchChar c -> st{vsSearchQuery = vsSearchQuery st <> T.singleton c}
+      VaSearchBackspace ->
+        let q = vsSearchQuery st
+         in st{vsSearchQuery = if T.null q then "" else T.take (T.length q - 1) q}
+      VaSearchAccept -> st{vsSearchActive = False, vsStatusNotice = Nothing}
+      VaSearchCancel -> st{vsSearchActive = False, vsSearchQuery = "", vsStatusNotice = Nothing}
+      VaQuit -> st{vsSearchActive = False}
+      _ -> st
+  | otherwise = case action of
+      VaQuit -> st{vsShouldQuit = True}
+      VaResize cols rows ->
+        st
+          { vsCols = max 20 cols
+          , vsRows = max 6 rows
+          , vsInspectorOpen = cols >= 100 || vsInspectorOpen st
+          }
+      VaToggleWarnings ->
+        let nw = not (vsShowWarnings st)
+         in st{vsShowWarnings = nw, vsStatusNotice = Just (if nw then "warnings shown" else "warnings hidden")}
+      VaToggleFailedOnly ->
+        let nf = not (vsFailedOnly st)
+         in st{vsFailedOnly = nf, vsStatusNotice = Just (if nf then "filter: failed modules only" else "filter: all modules")}
+      VaSearchStart -> st{vsSearchActive = True, vsStatusNotice = Just "search modules/packages (Enter to keep, Esc to clear)"}
+      VaSearchChar _ -> st
+      VaSearchBackspace -> st
+      VaSearchAccept -> st
+      VaSearchCancel -> st{vsSearchQuery = "", vsStatusNotice = Nothing}
+      VaCriticalPath ->
+        case brCriticalPath rep of
+          CprEmpty -> st{vsStatusNotice = Just "no critical path measurements yet"}
+          _ -> pushFocus FnCriticalPath st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+      VaDiagnostics -> pushFocus FnDiagnostics st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+      VaHistory -> pushFocus FnHistory st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+      VaNextError -> nextErrorFocus rep st
+      VaUp -> moveFocus rep (-1) st
+      VaDown -> moveFocus rep 1 st
+      VaOpen -> openFocus rep st
+      VaBack -> backFocus st
+
+pushFocus :: FocusNode -> ViewState -> ViewState
+pushFocus target st
+  | vsFocus st == target = st
+  | otherwise = st{vsFocus = target, vsBreadcrumb = vsFocus st : vsBreadcrumb st}
+
+backFocus :: ViewState -> ViewState
+backFocus st = case vsBreadcrumb st of
+  (prev : rest) ->
+    st
+      { vsFocus = prev
+      , vsBreadcrumb = rest
+      , vsInspectorOpen = vsCols st >= 100 || focusDrillLevel prev /= LevelBuild
+      , vsStatusNotice = Nothing
+      }
+  [] ->
+    if vsCols st < 100 && vsInspectorOpen st
+      then st{vsInspectorOpen = False, vsStatusNotice = Nothing}
+      else st{vsStatusNotice = Nothing}
+
+moveFocus :: BuildReport -> Int -> ViewState -> ViewState
+moveFocus rep delta st =
+  case vsFocus st of
+    FnUnit _ -> moveInTree
+    FnModule _ _ -> moveInTree
+    FnPhase uid mn curPh ->
+      case findModule rep uid mn of
+        Nothing -> st
+        Just mr ->
+          let items = map prName (mrPhases mr)
+           in case stepList items curPh delta of
+                Just nm -> st{vsFocus = FnPhase uid mn nm}
+                Nothing -> st
+    FnDiagnostic curId ->
+      let ids = map dgId (brDiagnostics rep)
+       in case stepList ids curId delta of
+            Just nid -> st{vsFocus = FnDiagnostic nid}
+            Nothing -> st
+    FnCriticalPath ->
+      case brCriticalPath rep of
+        CprChain (step0 : _) _ _ _ ->
+          if delta > 0
+            then pushFocus (FnModule (cpsUnit step0) (cpsModule step0)) st
+            else st
+        CprSingle step0 _ ->
+          if delta > 0
+            then pushFocus (FnModule (cpsUnit step0) (cpsModule step0)) st
+            else st
+        _ -> st
+    _ -> moveInTree
+ where
+  moveInTree =
+    let rows = visibleTreeRows rep st
+        focuses = map rowToFocus rows
+     in case focuses of
+          [] -> st
+          (f0 : _) -> case elemIdx (vsFocus st) focuses of
+            Nothing -> st{vsFocus = f0}
+            Just i ->
+              let j = max 0 (min (length focuses - 1) (i + delta))
+               in case drop j focuses of
+                    (f : _) -> st{vsFocus = f, vsStatusNotice = Nothing}
+                    [] -> st
+
+openFocus :: BuildReport -> ViewState -> ViewState
+openFocus rep st = case vsFocus st of
+  FnUnit uid ->
+    let expSet = vsExpandedUnits st
+        exp' = if Set.member uid expSet then Set.delete uid expSet else Set.insert uid expSet
+     in st{vsExpandedUnits = exp', vsInspectorOpen = True, vsStatusNotice = Nothing}
+  FnModule uid mn ->
+    case findModule rep uid mn of
+      Nothing -> st
+      Just mr ->
+        case mrDiagnostics mr of
+          (d : _) -> pushFocus (FnDiagnostic (dgId d)) st{vsInspectorOpen = True}
+          [] -> case mrPhases mr of
+            (p : _) -> pushFocus (FnPhase uid mn (prName p)) st{vsInspectorOpen = True}
+            [] -> st{vsInspectorOpen = True}
+  FnDiagnostic dId ->
+    case find (\g -> dgId g == dId) (brDiagnostics rep) of
+      Just g | Just uid <- dgUnit g ->
+        case firstModuleForDiag rep g of
+          Just mn -> pushFocus (FnSource uid mn dId) st{vsInspectorOpen = True}
+          Nothing -> st{vsInspectorOpen = True}
+      _ -> st{vsInspectorOpen = True}
+  FnCriticalPath ->
+    case brCriticalPath rep of
+      CprChain (s : _) _ _ _ -> pushFocus (FnModule (cpsUnit s) (cpsModule s)) st{vsInspectorOpen = True}
+      CprSingle s _ -> pushFocus (FnModule (cpsUnit s) (cpsModule s)) st{vsInspectorOpen = True}
+      _ -> st
+  FnBuild ->
+    case visibleTreeRows rep st of
+      (r : _) -> pushFocus (rowToFocus r) st{vsInspectorOpen = True}
+      [] -> st
+  _ -> st{vsInspectorOpen = True}
+
+nextErrorFocus :: BuildReport -> ViewState -> ViewState
+nextErrorFocus rep st =
+  let failedMods :: [ModuleKey]
+      failedMods = [(mrUnit m, mrName m) | u <- brUnits rep, m <- urModules u, isModuleStateFailed (mrState m)]
+      diagIds = [dgId d | d <- brDiagnostics rep]
+      targets = [FnModule u m | (u, m) <- failedMods] <> [FnDiagnostic d | d <- diagIds]
+   in case targets of
+        [] -> st{vsStatusNotice = Just "no errors or diagnostics"}
+        (t0 : _) ->
+          let nextTarget = case elemIdx (vsFocus st) targets of
+                Just i -> case drop ((i + 1) `mod` length targets) targets of
+                  (t : _) -> t
+                  [] -> t0
+                Nothing -> t0
+           in pushFocus nextTarget st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+
+findModule :: BuildReport -> UnitId -> ModuleName -> Maybe ModuleReport
+findModule rep uid mn = do
+  u <- find (\ur -> urId ur == uid) (brUnits rep)
+  find (\mr -> mrName mr == mn) (urModules u)
+
+firstModuleForDiag :: BuildReport -> DiagnosticGroup -> Maybe ModuleName
+firstModuleForDiag rep g = do
+  uid <- dgUnit g
+  u <- find (\ur -> urId ur == uid) (brUnits rep)
+  mrName <$> find (any (\dg -> dgId dg == dgId g) . mrDiagnostics) (urModules u)
+
+elemIdx :: (Eq a) => a -> [a] -> Maybe Int
+elemIdx target = go 0
+ where
+  go _ [] = Nothing
+  go i (x : xs)
+    | x == target = Just i
+    | otherwise = go (i + 1) xs
+
+stepList :: (Eq a) => [a] -> a -> Int -> Maybe a
+stepList xs cur delta = do
+  i <- elemIdx cur xs
+  let j = max 0 (min (length xs - 1) (i + delta))
+  case drop j xs of
+    (y : _) -> Just y
+    [] -> Nothing
