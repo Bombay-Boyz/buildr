@@ -1,34 +1,20 @@
-# Terminal backend decision (audit Stage 3, pending B5)
+# Terminal backend decision (updated for unified drill-down view)
 
-**Date:** 2026-11-30 · **Decision:** keep the current renderer for the live build view; revisit Brick/Vty only for a future optional full-screen inspector.
+**Date:** 2026-12-29 · **Decision:** adopt **`brick` / `vty`** (`brick >=3.1 && <3.2`, `vty >=6.1 && <6.7`, `vty-crossplatform >=0.4 && <0.6`) for the interactive unified drill-down view (`Buildr.Term`), while keeping `Buildr.Text` for non-interactive output and `--no-wait`.
 
-The audit asked for Brick/Vty, a custom virtual-screen renderer, and the current renderer (after its correctness fixes) to be compared on the same fixtures, Unicode corpus, resize cases, latency, dependency footprint and maintenance cost, and warned against choosing on familiarity.
+*This supersedes the earlier 2026-11-30 decision to keep the hand-written inline painter.*
 
-## Hard requirement first
+## Why Brick / Vty won
 
-buildr's live view is **inline**: it draws below the shell prompt, prints GHC diagnostics permanently above itself, and erases itself at the end so the scrollback keeps only diagnostics and the summary (Visual spec VIS-5). Plain logs and CI must stay untouched.
+1. **Unified Levels 0–4 drill-down UI:** `buildr` moved from 6 separate inline views to a single hierarchical explorer (`Build → Unit → Module → Phase/Diagnostic → Source`) with stable row identity, scrollable viewports (`RnTree`, `RnInspector`), search (`/`), filters (`f`, `t`), and safe `$VISUAL`/`$EDITOR` launch (`e` via `suspendAndResume`).
+2. **Post-build stay-open mode:** The interactive view now stays open after build completion until the user presses `q`, so errors, phase timings, critical paths, and source excerpts remain inspectable. Users who want an immediate exit pass `--no-wait`, which prints `Buildr.Text` directly.
+3. **Alternate screen & line diffing:** `vty` manages the alternate screen, diff-based repainting, resize events (`EvResize`), and cross-platform terminal input parsing natively — eliminating the bespoke ANSI painter and CSI/SS3 parser maintenance burden.
+4. **Compatibility verified:** `brick-3.1`, `vty-6.6`, `vty-unix-0.5.0.0`, and `vty-crossplatform-0.5.0.0` resolve and build cleanly with `-Werror` across **GHC 9.10.3**, **GHC 9.12.4**, and **GHC 9.14.1**.
 
-Vty (and therefore Brick) owns the whole terminal: it switches to the alternate screen and restores the previous screen on exit, so nothing drawn during the build remains in scrollback. That fails the requirement regardless of how well it scores elsewhere, so no Brick prototype was built for the live view.
+## Architecture
 
-## Scores
-
-| Criterion | Current renderer | Brick / Vty | Custom virtual screen + diff |
-|---|---|---|---|
-| Inline mode, output kept in scrollback | Yes (VIS-5) | **No** — alternate screen | Yes |
-| Frame correctness | 10,000-frame VT-emulator test: exact content, no scroll growth | Mature, diff-based | Would need the same tests |
-| Resize | `scripts/test-resize.py`: 0 oversize frames, 0 remnants | Native | Would need the same tests |
-| Unicode cells | 17-case corpus + 500 random truncation cases (`charCellWidth`) | Own width tables | Would reuse `charCellWidth` |
-| Event → screen latency | p95 44–51 ms (`scripts/bench-latency.py`), 15 fps cap (lowered from 20 fps) | Not measured (not prototyped) | Same cap would apply |
-| Bytes per frame | ~0.7 KB at 120 columns (≈10.5 KB/s at 15 fps) | Smaller (cell diff) | Smaller (cell diff) |
-| Extra dependencies | **0** | **18 packages** (measured with `cabal build --dry-run`: brick, vty, vty-unix, vty-crossplatform, megaparsec, microlens, microlens-th, microlens-mtl, text-zipper, config-ini, …) | 0 |
-| Windows console | VT sequences after `enableVirtualTerminalProcessing` (implemented, pending Windows CI runtime pass) | vty-windows backend | VT sequences |
-| Code to maintain | ~150 lines (`paintFrame`, `LiveConsole`, render loop) | Library | Several hundred lines more |
-
-## Why not the diff renderer
-
-The full-frame repaint is wrapped in synchronized output (DEC 2026), so terminals that support it show no tearing, and at ~0.7 KB per frame the bandwidth saved by diffing (~10.5 KB/s at most) does not matter for a build view. A diff renderer adds code and a second screen model to keep in sync, for no measured user-visible gain.
-
-## When to revisit
-
-* An interactive full-screen mode (`buildr inspect` over a recorded trace: navigate packages, modules, diagnostics) is where Brick fits: alternate screen is expected there, and it would bring Windows console support via vty-windows.
-* If a terminal in the real-terminal matrix (pending C5) shows tearing or reflow damage that synchronized output does not prevent.
+- Pure analytics (`Buildr.Analytics.buildReport`) computes every metric once.
+- Pure view state (`Buildr.View.State`) holds stable `FocusNode` identity and append-only row ordering.
+- Pure frame renderer (`Buildr.View.Render`) emits sanitized (`StripAll`) `ViewFrame`s in two layouts (`>= 100` side-by-side, `< 100` stacked).
+- Thin `brick`/`vty` shell (`Buildr.Term`) handles `BChan` updates, viewports, keyboard dispatch, and `suspendAndResume` editor launch.
+- Non-interactive / CI / `--no-wait` runs render `Buildr.Text` from the exact same `BuildReport`.

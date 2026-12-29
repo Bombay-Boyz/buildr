@@ -18,7 +18,7 @@ Instead, report it privately via GitHub Security Advisories for `Bombay-Boyz/bui
 
 ### 2. Local IPC Channel
 - **POSIX:** Each session creates a private directory under `$XDG_RUNTIME_DIR/buildr` (or `<tmp>/buildr-<uid>`) verified with `lstat` (rejecting symlinks and wrong ownership) and mode `0700`. Session directories are created exclusively (`mkdir(0700)`, retrying on `EEXIST`) with 128-bit `/dev/urandom` nonces and checked against the 100-byte Unix `sun_path` limit (short `/tmp/b-<uid>` fallback).
-- **Windows:** Uses per-session Named Pipes (`PIPE_REJECT_REMOTE_CLIENTS`). Owner-only `SECURITY_ATTRIBUTES` ACL hardening and runtime verification are tracked as pre-release work.
+- **Windows:** Uses per-session Named Pipes (`PIPE_REJECT_REMOTE_CLIENTS`, `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`, owner-only SDDL DACL, fail-closed). Verified in Windows CI; manual second-user ACL verification remains pending.
 - IPC framing is bounded to 1 MiB per frame with per-connection monotonic sequence validation.
 
 ### 3. Source & Config Rewriting

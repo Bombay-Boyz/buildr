@@ -31,7 +31,8 @@ cabal --project-file=cabal.project.ci bench
 ## 60-Second Quickstart
 
 ```bash
-buildr build                                  # live Dashboard view (default)
+buildr build                                  # unified brick/vty drill-down view (stays open until q)
+buildr build --no-wait                        # exit immediately printing Buildr.Text
 cabal buildr                                  # native Cabal external command
 buildr build --record trace.jsonl             # record Event Protocol v1 trace
 buildr replay trace.jsonl                     # replay at real timing (space/n/p/+/-/g/G/q)
@@ -46,7 +47,7 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 
 ## Highlights
 
-* **Default `Dashboard` + 5 alternate views:** `dashboard`, `graph`, `zen` (`compact`), `mosaic`, `plain` (CI `::group::` / `::error::`), and `linear` (screen-reader, zero redraws).
+* **Unified `brick`/`vty` drill-down view:** Levels 0–4 (`Build → Unit → Module → Phase/Diagnostic → Source`), stable append-only row ordering, two layouts (`>= 100` side-by-side, `< 100` stacked), stay-open post-build inspection until `q`, `--no-wait` plain `Buildr.Text` output, safe `$VISUAL`/`$EDITOR` launch (`e`), and surfaced link steps & Cabal stdout. Legacy `--view` modes remain available with a deprecation warning during `0.1.x`.
 * **Honest by construction:** Every displayed number traces to GHC, Cabal, the clock, or history (`prop_everyDisplayedNumberTracesToEvents`); ETAs withheld unless every remaining module has history; unknown/older compilers fall back cleanly to passthrough via `ghc --info` capability probing.
 * **Distinction without colour:** 4 colour depths (TrueColor, 256, 16, monochrome), 3 glyph tiers (Rich Unicode, Basic UTF-8, strict 7-bit ASCII), WCAG 2.1 AA + Viénot 1999 CVD contrast checks, `NO_COLOR` / `FORCE_COLOR` / `CLICOLOR_FORCE`.
 * **Security & robustness:** `SafeText` escape-sequence allow-list, OS advisory locking (`filelock`), durable `fsync` atomic writes, strict UTF-8 on source edits, hardened `0700` POSIX session dirs, and 6-layer DAG architecture enforcement.
@@ -72,7 +73,7 @@ No-op builds print exactly one line: `buildr: up to date · 40 modules · 37ms` 
 
 ## Verification & Benchmarks
 
-The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **174 tests** covering invariants, audit regressions, GHC contract fixtures (`9.10.3` and `9.14.1`), exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Nightly CI additionally runs the **41-case real-GHC error torture suite** (`scripts/test-error-torture.py`, green on GHC `9.10.3`, `9.14.1`, and Linux nightly [`52231319991`](https://github.com/Bombay-Boyz/buildr/actions/runs/52231319991)), seed-corpus fuzz smoke (`buildr-fuzz` / `scripts/run-afl-fuzz.sh`), fault injection, wrapper storms, and a **2-hour replay soak** (`593,518` iters, `127,240B` → `131,144B` on [`52207289374`](https://github.com/Bombay-Boyz/buildr/actions/runs/52207289374)). Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
+The `tasty` test suite (`cabal --project-file=cabal.project.ci test`) runs **181 tests** covering invariants, acceptance checks (`Audit.Acceptance`), Tiers 1–5 hardening, Phase 1 architectural suites, audit regressions, GHC contract fixtures (`9.10.3` and `9.14.1`), exporters, Tufte renderers, incremental watch, fast fuzz/stress checks, and `B4` transparency. Verified green (`-Werror`, `CI=true`) locally on **GHC `9.10.3`** and **GHC `9.12.4`**. *(On macOS arm64 / GHC `9.14.1`, compilation is clean with `-Werror` and 178/181 tests pass; 3 spawn tests hit an upstream `do_spawn_fork` NULL-pointer SIGSEGV tracked for `9.14.2` CI verification.)* Nightly CI additionally runs the **41-case real-GHC error torture suite** (`scripts/test-error-torture.py`, green on GHC `9.10.3`, `9.14.1`, and Linux nightly [`52231319991`](https://github.com/Bombay-Boyz/buildr/actions/runs/52231319991)), seed-corpus fuzz smoke (`buildr-fuzz` / `scripts/run-afl-fuzz.sh`), fault injection, wrapper storms, and a **2-hour replay soak** (`593,518` iters, `127,240B` → `131,144B` on [`52207289374`](https://github.com/Bombay-Boyz/buildr/actions/runs/52207289374)). Benchmarks (`B1`, `B2`, `B8`) run separately via `tasty-bench` (`cabal --project-file=cabal.project.ci bench`).
 
 | Metric | Target | Reference Run |
 |---|---|---|
