@@ -60,7 +60,7 @@ import Data.Ord (Down (..), comparing)
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
-import System.Directory (XdgDirectory (..), doesFileExist, getXdgDirectory)
+import System.Directory (XdgDirectory (..), copyFile, doesFileExist, getXdgDirectory)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
@@ -267,23 +267,37 @@ mergeHistoryCaches (HistoryCache base) (HistoryCache delta) =
         ModuleTimingHistory (take 10 (dsNew <> dsOld)) (take 10 (asNew <> asOld))
    in HistoryCache (Map.unionWith combine delta base)
 
+data LoadStatus a
+  = LoadMissing
+  | LoadOk !a
+  | LoadCorrupt !Text
+  | LoadReadError !Text
+
+loadHistoryStatus :: FilePath -> IO (LoadStatus HistoryCache)
+loadHistoryStatus path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure LoadMissing
+    else do
+      res <- trySync (BS.readFile path)
+      case res of
+        Left ex -> pure (LoadReadError (renderException ex))
+        Right content -> case eitherDecodeStrict content of
+          Left err -> pure (LoadCorrupt (T.pack err))
+          Right cache -> pure (LoadOk cache)
+
 -- | Loads the history cache from disk, returning any corruption/read warning
 -- explicitly so callers never silently discard corrupt caches.
 loadHistoryCacheReport :: FilePath -> IO (HistoryCache, Maybe Text)
 loadHistoryCacheReport path = do
-  exists <- doesFileExist path
-  if not exists
-    then pure (emptyHistoryCache, Nothing)
-    else do
-      res <- trySync (BS.readFile path)
-      case res of
-        Left ex ->
-          pure (emptyHistoryCache, Just ("failed to read history cache " <> T.pack path <> ": " <> renderException ex <> "; starting fresh"))
-        Right content -> case eitherDecodeStrict content of
-          Left err ->
-            pure (emptyHistoryCache, Just ("corrupt history cache " <> T.pack path <> " (" <> T.pack err <> "); starting fresh"))
-          Right cache ->
-            pure (cache, Nothing)
+  st <- loadHistoryStatus path
+  case st of
+    LoadMissing -> pure (emptyHistoryCache, Nothing)
+    LoadOk cache -> pure (cache, Nothing)
+    LoadReadError msg ->
+      pure (emptyHistoryCache, Just ("failed to read history cache " <> T.pack path <> ": " <> msg))
+    LoadCorrupt err ->
+      pure (emptyHistoryCache, Just ("corrupt history cache " <> T.pack path <> " (" <> err <> ")"))
 
 -- | Loads the history cache from disk, reporting corruption warnings to @stderr@.
 loadHistoryCache :: FilePath -> IO HistoryCache
@@ -304,12 +318,28 @@ saveHistoryCache path cache = do
 
 -- | Atomically reads the latest history cache from disk, applies @transform@,
 -- and writes the result back under a cross-process lock so concurrent builds
--- never clobber each other's timings.
+-- never clobber each other's timings. Refuses to overwrite on read errors,
+-- and backs up corrupt caches to @.corrupt@ before writing fresh data (R-M13).
 updateHistoryCache :: FilePath -> (HistoryCache -> HistoryCache) -> IO (Either Text ())
 updateHistoryCache path transform = do
   res <- withFileLockOrError defaultLockBudgetUs path $ do
-    existing <- loadHistoryCache path
-    writeFileAtomic path (encode (transform existing))
+    st <- loadHistoryStatus path
+    case st of
+      LoadReadError msg -> do
+        hPutStrLn stderr ("buildr: refusing to overwrite unreadable history cache " <> path <> ": " <> T.unpack msg)
+        pure (Left msg)
+      LoadCorrupt err -> do
+        let backup = path <> ".corrupt"
+        _ <- trySync (copyFile path backup)
+        hPutStrLn stderr ("buildr: backed up corrupt history cache (" <> T.unpack err <> ") to " <> backup)
+        writeFileAtomic path (encode (transform emptyHistoryCache))
+        pure (Right ())
+      LoadMissing -> do
+        writeFileAtomic path (encode (transform emptyHistoryCache))
+        pure (Right ())
+      LoadOk existing -> do
+        writeFileAtomic path (encode (transform existing))
+        pure (Right ())
   pure $ case res of
     Left err -> Left (describePersistError err)
-    Right () -> Right ()
+    Right inner -> inner

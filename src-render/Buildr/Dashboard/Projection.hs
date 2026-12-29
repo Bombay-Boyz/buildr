@@ -294,8 +294,9 @@ mkTopo rawNodes rawEdges =
             rq' = if d' == 0 then Set.insert v rq else rq
          in (Map.insert v d' deg, rq')
       order = goKahn [] inDeg0 ready0
+      orderSet = Set.fromList order
    in if length order /= Set.size nodeSet
-        then Left [n | n <- nodes, n `notElem` order]
+        then Left [n | n <- nodes, Set.notMember n orderSet]
         else Right (Topo order predsMap dropped)
 
 -- | Deterministic Kahn critical-path computation over intra-unit non-@SOURCE@ edges.

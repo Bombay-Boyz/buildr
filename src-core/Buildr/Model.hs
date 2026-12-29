@@ -50,6 +50,8 @@ import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Sequence (Seq (..))
+import Data.Sequence qualified as Seq
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -192,6 +194,7 @@ data BuildModel = BuildModel
   , bmTotalSlots :: !Int
   , bmDiagnostics :: ![DiagnosticPayload]
   , bmDiagnosticRecords :: ![DiagnosticRecord]
+  , bmDiagnosticKeys :: !(Set (Maybe UnitId, FilePath, Int, Int, Int, Int, Maybe Int, [Text]))
   , bmNextDiagIndex :: !Int64
   , bmStoreLogs :: !(Map UnitId (FilePath, [Text]))
   , bmRecentDone :: ![(UnitId, ModuleName)]
@@ -241,6 +244,7 @@ initialModel =
     , bmTotalSlots = 1
     , bmDiagnostics = []
     , bmDiagnosticRecords = []
+    , bmDiagnosticKeys = Set.empty
     , bmNextDiagIndex = 1
     , bmStoreLogs = Map.empty
     , bmRecentDone = []
@@ -297,9 +301,10 @@ applyEvent model0 ev =
             { bmLocalUnits = Set.fromList [puId p | p <- units, puStyle p == StyleLocal]
             , bmUnitDeps = Map.fromList [(puId p, puDependencies p) | p <- units]
             }
-        PayloadUnitFailed uid _ _ -> stopDependents (resolvedUid uid after) after
+        PayloadUnitFailed uid _ _
+          | not (wasTerminal uid model) -> stopDependents (resolvedUid uid after) after
         PayloadUnitCompleted uid code
-          | code /= 0 -> stopDependents (resolvedUid uid after) after
+          | code /= 0 && not (wasTerminal uid model) -> stopDependents (resolvedUid uid after) after
         PayloadModuleFinished uid modName
           | not (wasDone uid modName model) ->
               after
@@ -314,6 +319,9 @@ applyEvent model0 ev =
  where
   wasDone uid modName m = case resolveUnitRef uid (bmUnits m) of
     Resolved _ u -> maybe False isModuleDone (Map.lookup modName (uiModules u))
+    _ -> False
+  wasTerminal uid m = case resolveUnitRef uid (bmUnits m) of
+    Resolved _ u -> isTerminalUnit (uiStatus u)
     _ -> False
   resolvedUid uid m = case resolveUnitRef uid (bmUnits m) of
     Resolved k _ -> k
@@ -338,17 +346,23 @@ applyPayload model ev = case eventPayload ev of
   PayloadBuildStarted bVer cVer gVer prof flags ->
     model{bmStartedMeta = Just (BuildStartedMeta bVer cVer gVer prof flags)}
   PayloadPlanReady units ->
+    -- Preserve existing live unit/module state on duplicate PlanReady (R-H14).
     let addUnit acc pu =
-          Map.insert (puId pu) (mkUnitInfo (puId pu) (puPackage pu) UnitPlanned Map.empty) acc
+          Map.insertWith (\_ old -> old) (puId pu) (mkUnitInfo (puId pu) (puPackage pu) UnitPlanned Map.empty) acc
      in model{bmUnits = foldl' addUnit (bmUnits model) units}
   PayloadGraphKnown uid mods edges ->
     let selfEdges = [() | e <- edges, geSource e == Just (geTarget e)]
+        srcLessEdges = [() | e <- edges, case geSource e of Nothing -> True; Just _ -> False]
         m0 =
           if null selfEdges
             then model
             else recordAnomaly ("GraphKnown for " <> unUnitId uid <> ": ignored " <> T.pack (show (length selfEdges)) <> " self-edge(s)") model
+        m0b =
+          if null srcLessEdges
+            then m0
+            else recordAnomaly ("GraphKnown for " <> unUnitId uid <> ": ignored " <> T.pack (show (length srcLessEdges)) <> " edge(s) without source") m0
         -- source-scan graphs are always partial by Protocol v1 / Dashboard Rev 1.2
-        m1 = m0{bmGraphCoverage = Map.insert uid GraphPartial (bmGraphCoverage m0)}
+        m1 = m0b{bmGraphCoverage = Map.insert uid GraphPartial (bmGraphCoverage m0b)}
      in updateUnitByPkgOrId
           uid
           ( \u ->
@@ -358,7 +372,7 @@ applyPayload model ev = case eventPayload ev of
                           if geIsSourceImport e /= isSrc
                             then acc
                             else case geSource e of
-                              Nothing -> if geTarget e /= mName then Set.insert (geTarget e) acc else acc
+                              Nothing -> acc
                               Just s -> if s == mName && geTarget e /= mName then Set.insert (geTarget e) acc else acc
                       )
                       Set.empty
@@ -454,48 +468,51 @@ applyPayload model ev = case eventPayload ev of
                 model
             m2 = deriveBlockedAndNotReached uid m1
          in recountBusySlots m2
-  PayloadModuleStarted uid modName _k _n src _obj _reas ->
-    let checkTerm = case resolveUnitRef uid (bmUnits model) of
-          Resolved _ u
-            | isTerminalUnit (uiStatus u) ->
-                Just ("ModuleStarted after terminal unit state for " <> unUnitId uid <> "/" <> unModuleName modName)
-            | Just mi <- Map.lookup modName (uiModules u)
-            , isTerminalMod (miStatus mi) ->
-                Just ("ModuleStarted after terminal state for " <> unUnitId uid <> "/" <> unModuleName modName)
-          _ -> Nothing
-        m0 = maybe model (`recordAnomaly` model) checkTerm
-     in recountBusySlots $
-          updateUnitByPkgOrId
-            uid
-            ( \u ->
-                if isTerminalUnit (uiStatus u)
-                  then u
-                  else
-                    let mods = uiModules u
-                     in case Map.lookup modName mods of
-                          Nothing ->
-                            let base = mkModuleInfo modName (uiId u) (ModCompiling (eventTimestamp ev)) Set.empty False Map.empty
-                             in u{uiModules = Map.insert modName (base{miSourcePath = src, miStartNs = Just (eventTimestamp ev)}) mods}
-                          Just m
-                            | isTerminalMod (miStatus m) -> u
-                            | ModCompiling _ <- miStatus m ->
-                                -- Repeated start preserves original start timestamp
-                                u{uiModules = Map.insert modName (m{miSourcePath = if null (miSourcePath m) then src else miSourcePath m}) mods}
-                            | otherwise ->
-                                u
-                                  { uiModules =
-                                      Map.insert
-                                        modName
-                                        ( m
-                                            { miStatus = ModCompiling (eventTimestamp ev)
-                                            , miSourcePath = if null (miSourcePath m) then src else miSourcePath m
-                                            , miStartNs = Just (eventTimestamp ev)
-                                            }
-                                        )
-                                        mods
-                                  }
-            )
-            m0
+  PayloadModuleStarted uid modName _k _n src _obj _reas
+    | bmCompleted model ->
+        recordAnomaly ("ModuleStarted after BuildDone for " <> unUnitId uid <> "/" <> unModuleName modName) model
+    | otherwise ->
+        let checkTerm = case resolveUnitRef uid (bmUnits model) of
+              Resolved _ u
+                | isTerminalUnit (uiStatus u) ->
+                    Just ("ModuleStarted after terminal unit state for " <> unUnitId uid <> "/" <> unModuleName modName)
+                | Just mi <- Map.lookup modName (uiModules u)
+                , isTerminalMod (miStatus mi) ->
+                    Just ("ModuleStarted after terminal state for " <> unUnitId uid <> "/" <> unModuleName modName)
+              _ -> Nothing
+            m0 = maybe model (`recordAnomaly` model) checkTerm
+         in recountBusySlots $
+              updateUnitByPkgOrId
+                uid
+                ( \u ->
+                    if isTerminalUnit (uiStatus u)
+                      then u
+                      else
+                        let mods = uiModules u
+                         in case Map.lookup modName mods of
+                              Nothing ->
+                                let base = mkModuleInfo modName (uiId u) (ModCompiling (eventTimestamp ev)) Set.empty False Map.empty
+                                 in u{uiModules = Map.insert modName (base{miSourcePath = src, miStartNs = Just (eventTimestamp ev)}) mods}
+                              Just m
+                                | isTerminalMod (miStatus m) -> u
+                                | ModCompiling _ <- miStatus m ->
+                                    -- Repeated start preserves original start timestamp
+                                    u{uiModules = Map.insert modName (m{miSourcePath = if null (miSourcePath m) then src else miSourcePath m}) mods}
+                                | otherwise ->
+                                    u
+                                      { uiModules =
+                                          Map.insert
+                                            modName
+                                            ( m
+                                                { miStatus = ModCompiling (eventTimestamp ev)
+                                                , miSourcePath = if null (miSourcePath m) then src else miSourcePath m
+                                                , miStartNs = Just (eventTimestamp ev)
+                                                }
+                                            )
+                                            mods
+                                      }
+                )
+                m0
   PayloadModulePhase uid modName phase ms alloc ->
     let missingStart = case resolveUnitRef uid (bmUnits model) of
           Resolved _ u -> case Map.lookup modName (uiModules u) of
@@ -512,7 +529,7 @@ applyPayload model ev = case eventPayload ev of
               let mods = uiModules u
                in case Map.lookup modName mods of
                     Nothing
-                      | isTerminalUnit (uiStatus u) -> u
+                      | isTerminalUnit (uiStatus u) || bmCompleted model -> u
                       | otherwise ->
                           let phases = Map.singleton phase (ms, alloc)
                               timing = ModuleTiming (if ms > 0 then Just ms else Nothing) DurationPhaseSum (Just alloc) SomePhaseTiming
@@ -536,43 +553,78 @@ applyPayload model ev = case eventPayload ev of
       updateUnitByPkgOrId
         uid
         ( \u ->
-            let mods = uiModules u
-             in case Map.lookup modName mods of
-                  Nothing ->
-                    -- Finished with no start and no timings: duration is unknown (never invented 0 ms)
-                    let timing = ModuleTiming Nothing DurationUnknown Nothing NoPhaseTiming
-                        base = mkModuleInfo modName (uiId u) (ModDone 0 0) Set.empty True Map.empty
-                     in u{uiModules = Map.insert modName (base{miTiming = Just timing}) mods}
-                  Just m ->
-                    let hasPhases = not (Map.null (miPhases m))
-                        totalMs = sum (map fst (Map.elems (miPhases m)))
-                        totalAlloc = sum (map snd (Map.elems (miPhases m)))
-                        mElapsed = case miStartNs m of
-                          Just s -> Just (max 0 ((eventTimestamp ev - s) `div` 1000000))
-                          Nothing -> case miStatus m of
-                            ModCompiling s | s > 0 -> Just (max 0 ((eventTimestamp ev - s) `div` 1000000))
-                            _ -> Nothing
-                        (mDur, durKind)
-                          | totalMs > 0 = (Just totalMs, DurationPhaseSum)
-                          | Just e <- mElapsed = (Just e, DurationElapsed)
-                          | otherwise = (Nothing, DurationUnknown)
-                        mAlloc = if hasPhases then Just totalAlloc else Nothing
-                        cov = if hasPhases then SomePhaseTiming else NoPhaseTiming
-                        timing = ModuleTiming mDur durKind mAlloc cov
-                        finalMs = fromMaybe 0 mDur
-                        finalAlloc = if hasPhases then totalAlloc else 0
-                     in u
-                          { uiModules =
-                              Map.insert
-                                modName
-                                ( m
-                                    { miStatus = ModDone finalMs finalAlloc
-                                    , miTiming = Just timing
-                                    , miHasReportedFinish = True
-                                    }
-                                )
-                                mods
-                          }
+            if isTerminalUnit (uiStatus u)
+              then u
+              else
+                let mods = uiModules u
+                 in case Map.lookup modName mods of
+                      Nothing ->
+                        -- Finished with no start and no timings: duration is unknown (never invented 0 ms)
+                        let timing = ModuleTiming Nothing DurationUnknown Nothing NoPhaseTiming
+                            base = mkModuleInfo modName (uiId u) (ModDone 0 0) Set.empty True Map.empty
+                         in u{uiModules = Map.insert modName (base{miTiming = Just timing}) mods}
+                      Just m -> case miStatus m of
+                        ModFailed _ -> u
+                        ModSkipped _ -> u
+                        ModDone firstMs _ ->
+                          -- Idempotent repeat finish (D1): preserve first observed duration,
+                          -- refreshing only reported phase/allocation totals.
+                          let hasPhases = not (Map.null (miPhases m))
+                              totalMs = sum (map fst (Map.elems (miPhases m)))
+                              totalAlloc = sum (map snd (Map.elems (miPhases m)))
+                              mAlloc = if hasPhases then Just totalAlloc else Nothing
+                              cov = if hasPhases then SomePhaseTiming else NoPhaseTiming
+                              timing =
+                                case miTiming m of
+                                  Just prev ->
+                                    prev
+                                      { mtAllocationBytes = mAlloc
+                                      , mtPhaseCoverage = cov
+                                      , mtDurationMs = if totalMs > 0 then Just totalMs else mtDurationMs prev
+                                      , mtDurationKind = if totalMs > 0 then DurationPhaseSum else mtDurationKind prev
+                                      }
+                                  Nothing -> ModuleTiming (if totalMs > 0 then Just totalMs else Just firstMs) (if totalMs > 0 then DurationPhaseSum else DurationElapsed) mAlloc cov
+                           in u
+                                { uiModules =
+                                    Map.insert
+                                      modName
+                                      ( m
+                                          { miStatus = ModDone firstMs (if hasPhases then totalAlloc else 0)
+                                          , miTiming = Just timing
+                                          }
+                                      )
+                                      mods
+                                }
+                        _ ->
+                          let hasPhases = not (Map.null (miPhases m))
+                              totalMs = sum (map fst (Map.elems (miPhases m)))
+                              totalAlloc = sum (map snd (Map.elems (miPhases m)))
+                              mElapsed = case miStartNs m of
+                                Just s -> Just (max 0 ((eventTimestamp ev - s) `div` 1000000))
+                                Nothing -> case miStatus m of
+                                  ModCompiling s | s > 0 -> Just (max 0 ((eventTimestamp ev - s) `div` 1000000))
+                                  _ -> Nothing
+                              (mDur, durKind)
+                                | totalMs > 0 = (Just totalMs, DurationPhaseSum)
+                                | Just e <- mElapsed = (Just e, DurationElapsed)
+                                | otherwise = (Nothing, DurationUnknown)
+                              mAlloc = if hasPhases then Just totalAlloc else Nothing
+                              cov = if hasPhases then SomePhaseTiming else NoPhaseTiming
+                              timing = ModuleTiming mDur durKind mAlloc cov
+                              finalMs = fromMaybe 0 mDur
+                              finalAlloc = if hasPhases then totalAlloc else 0
+                           in u
+                                { uiModules =
+                                    Map.insert
+                                      modName
+                                      ( m
+                                          { miStatus = ModDone finalMs finalAlloc
+                                          , miTiming = Just timing
+                                          , miHasReportedFinish = True
+                                          }
+                                      )
+                                      mods
+                                }
         )
         model
   PayloadModuleSkipped uid modName reas ->
@@ -580,31 +632,77 @@ applyPayload model ev = case eventPayload ev of
       updateUnitByPkgOrId
         uid
         ( \u ->
-            let mods = uiModules u
-             in case Map.lookup modName mods of
-                  Nothing ->
-                    u{uiModules = Map.insert modName (mkModuleInfo modName (uiId u) (ModSkipped reas) Set.empty False Map.empty) mods}
-                  Just m ->
-                    u{uiModules = Map.insert modName (m{miStatus = ModSkipped reas}) mods}
+            if isTerminalUnit (uiStatus u)
+              then u
+              else
+                let mods = uiModules u
+                 in case Map.lookup modName mods of
+                      Nothing ->
+                        u{uiModules = Map.insert modName (mkModuleInfo modName (uiId u) (ModSkipped reas) Set.empty False Map.empty) mods}
+                      Just m
+                        | isTerminalMod (miStatus m) -> u
+                        | otherwise ->
+                            u{uiModules = Map.insert modName (m{miStatus = ModSkipped reas}) mods}
         )
         model
   PayloadDiagnostic mu diag ->
-    if diag `elem` bmDiagnostics model
-      then model
-      else
-        let idx = bmNextDiagIndex model
-            rec = DiagnosticRecord mu diag idx
-         in model
-              { bmDiagnostics = diag : bmDiagnostics model
-              , bmDiagnosticRecords = rec : bmDiagnosticRecords model
-              , bmNextDiagIndex = idx + 1
-              }
+    let sp = diagSpan diag
+        dKey = (mu, spanFile sp, spanStartLine sp, spanStartCol sp, spanEndLine sp, spanEndCol sp, diagCode diag, diagMessage diag)
+     in if Set.member dKey (bmDiagnosticKeys model)
+          then model
+          else
+            let idx = bmNextDiagIndex model
+                rec = DiagnosticRecord mu diag idx
+             in model
+                  { bmDiagnostics = diag : bmDiagnostics model
+                  , bmDiagnosticRecords = rec : bmDiagnosticRecords model
+                  , bmDiagnosticKeys = Set.insert dKey (bmDiagnosticKeys model)
+                  , bmNextDiagIndex = idx + 1
+                  }
   PayloadSlotsChanged busy total ->
     if bmCompleted model
       then model{bmBusySlots = 0, bmTotalSlots = total}
       else model{bmBusySlots = max 0 busy, bmTotalSlots = total}
   PayloadBuildDone outcome counts _wallNs ->
-    let model1 = model{bmLifecycle = BuildFinished outcome, bmBusySlots = 0}
+    let settleUnitOnDone u = case uiStatus u of
+          UnitBuilding _ ->
+            let finalSt = case outcome of
+                  BuildSuccess -> UnitCompleted 0
+                  BuildFailed -> UnitFailed 1 Nothing
+                  BuildCancelled -> UnitStopped
+                settleM m = case miStatus m of
+                  ModCompiling _ -> case outcome of
+                    BuildSuccess -> m{miStatus = ModSkipped "build completed without reported finish"}
+                    _ -> m{miStatus = ModNotReached}
+                  _ -> m
+             in u
+                  { uiStatus = finalSt
+                  , uiFinishedNs = case uiFinishedNs u of Just t -> Just t; Nothing -> Just (eventTimestamp ev)
+                  , uiModules = Map.map settleM (uiModules u)
+                  }
+          _ ->
+            let hasCompiling = any (\m -> case miStatus m of ModCompiling _ -> True; _ -> False) (Map.elems (uiModules u))
+                finalSt = case uiStatus u of
+                  UnitPlanned | hasCompiling && outcome /= BuildSuccess -> case outcome of
+                    BuildFailed -> UnitFailed 1 Nothing
+                    BuildCancelled -> UnitStopped
+                    BuildSuccess -> UnitPlanned
+                  other -> other
+                settleM m = case miStatus m of
+                  ModCompiling _ -> case outcome of
+                    BuildSuccess -> m{miStatus = ModSkipped "build completed without reported finish"}
+                    _ -> m{miStatus = ModNotReached}
+                  _ -> m
+             in u
+                  { uiStatus = finalSt
+                  , uiModules = Map.map settleM (uiModules u)
+                  }
+        model1 =
+          model
+            { bmUnits = Map.map settleUnitOnDone (bmUnits model)
+            , bmLifecycle = BuildFinished outcome
+            , bmBusySlots = 0
+            }
         actual = countModulesByStatus model1
         getC k = Map.findWithDefault 0 k actual
         mismatches =
@@ -673,13 +771,13 @@ stopDependents failed m =
 
 -- | Units that depend on @u@, directly or not (cycle-safe).
 transitiveDependents :: Map UnitId [UnitId] -> UnitId -> Set UnitId
-transitiveDependents deps u = go Set.empty [u]
+transitiveDependents deps u = go Set.empty (Seq.singleton u)
  where
   rdeps = Map.fromListWith (<>) [(d, [k]) | (k, ds) <- Map.toList deps, d <- ds]
-  go seen [] = seen
-  go seen (x : xs) =
-    let new = [y | y <- Map.findWithDefault [] x rdeps, not (Set.member y seen)]
-     in go (foldr Set.insert seen new) (new <> xs)
+  go seen Empty = seen
+  go seen (x :<| xs) =
+    let new = [y | y <- Map.findWithDefault [] x rdeps, Set.notMember y seen]
+     in go (foldl' (flip Set.insert) seen new) (xs <> Seq.fromList new)
 
 -- | Settles compiling modules when a unit fails. Strict diagnostic attribution
 -- (Dashboard Rev 1.2): an error diagnostic marks a module 'ModFailed' ONLY when
@@ -767,12 +865,12 @@ deriveBlockedAndNotReached uid =
                 (<>)
                 [(d, [mn]) | (mn, m) <- Map.toList mods, d <- Set.toList (miDependencies m)]
             -- BFS from failed modules recording the root blocker name for each reachable dependent
-            bfs visited [] = visited
-            bfs visited ((cur, rootF) : q) =
+            bfs visited Empty = visited
+            bfs visited ((cur, rootF) :<| q) =
               let nexts = [(nx, rootF) | nx <- Map.findWithDefault [] cur rdeps, Map.notMember nx visited]
                   visited' = foldl' (\acc (nx, rf) -> Map.insert nx rf acc) visited nexts
-               in bfs visited' (q <> nexts)
-            blockedBy = bfs (Map.fromList [(f, f) | f <- failedMods]) [(f, f) | f <- failedMods]
+               in bfs visited' (q <> Seq.fromList nexts)
+            blockedBy = bfs (Map.fromList [(f, f) | f <- failedMods]) (Seq.fromList [(f, f) | f <- failedMods])
             updateStatus m = case miStatus m of
               ModPending -> case Map.lookup (miName m) blockedBy of
                 Just blocker -> m{miStatus = ModBlocked blocker}
@@ -881,7 +979,7 @@ checkModelInvariantsDetailed model =
       inv4 =
         [ InvariantViolation "inv4-no-compiling-in-finished-unit" (unUnitId (uiId u) <> "/" <> unModuleName (miName m))
         | u <- units
-        , isTerminalUnit (uiStatus u)
+        , isTerminalUnit (uiStatus u) || bmCompleted model
         , m <- Map.elems (uiModules u)
         , case miStatus m of ModCompiling _ -> True; _ -> False
         ]

@@ -30,10 +30,14 @@ module Buildr.Compare
   , renderComparison
   , warningFingerprint
 
-    -- * Persistence (one file, one entry per project)
+    -- * Persistence (one file, one entry per project + 50-build history ring)
   , defaultSummaryPath
   , loadPreviousSummary
   , savePreviousSummary
+  , maxBuildHistoryRecords
+  , defaultBuildHistoryPath
+  , loadBuildHistory
+  , recordBuildHistory
   ) where
 
 import Buildr.Error (describePersistError)
@@ -62,7 +66,7 @@ import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import GHC.Generics (Generic)
-import System.Directory (XdgDirectory (..), doesFileExist, getXdgDirectory)
+import System.Directory (XdgDirectory (..), copyFile, doesFileExist, getXdgDirectory)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
@@ -115,7 +119,11 @@ summarizeBuild project ghcV cabalV opt jobs wallNs m =
   let mods = [(u, mi) | u <- Map.elems (bmUnits m), mi <- Map.elems (uiModules u)]
       key u mi = unUnitId (uiId u) <> "/" <> unModuleName (miName mi)
       compiled = Map.fromList [(key u mi, ms) | (u, mi) <- mods, ModDone ms _ <- [miStatus mi]]
-      upToDate = length [() | (_, mi) <- mods, miStatus mi == ModPending]
+      -- Only treat pending modules as up to date when the build succeeded (D6).
+      upToDate =
+        if bmOutcome m == Just BuildSuccess
+          then length [() | (_, mi) <- mods, miStatus mi == ModPending]
+          else 0
       diags sev = Set.fromList [warningFingerprint d | d <- bmDiagnostics m, diagSeverity d == sev]
       outcome = case bmOutcome m of
         Just BuildSuccess -> "success"
@@ -250,39 +258,129 @@ defaultSummaryPath = do
   dir <- getXdgDirectory XdgCache "buildr"
   pure (dir </> "builds.json")
 
-loadAll :: FilePath -> IO (Map FilePath BuildSummary)
-loadAll path = do
+data SummaryLoad a
+  = SummaryMissing
+  | SummaryOk !a
+  | SummaryCorrupt !Text
+  | SummaryReadError !Text
+
+loadAllStatus :: FilePath -> IO (SummaryLoad (Map FilePath BuildSummary))
+loadAllStatus path = do
   exists <- doesFileExist path
   if not exists
-    then pure Map.empty
+    then pure SummaryMissing
     else do
       r <- trySync (BS.readFile path)
       case r of
-        Left ex -> do
-          hPutStrLn stderr ("buildr: failed to read build summaries " <> path <> ": " <> T.unpack (renderException ex) <> "; starting fresh")
-          pure Map.empty
+        Left ex -> pure (SummaryReadError (renderException ex))
         Right bytes -> case eitherDecodeStrict bytes of
           Right m -> do
             let current = Map.filter (\s -> bsFormat s == summaryFormatVersion) m
                 dropped = Map.size m - Map.size current
             when (dropped > 0) $
               hPutStrLn stderr ("buildr: ignoring " <> show dropped <> " legacy build summary entry(ies); expected format v" <> show summaryFormatVersion)
-            pure current
-          Left err -> do
-            hPutStrLn stderr ("buildr: corrupt build summaries " <> path <> " (" <> err <> "); starting fresh")
-            pure Map.empty
+            pure (SummaryOk current)
+          Left err -> pure (SummaryCorrupt (T.pack err))
+
+loadAll :: FilePath -> IO (Map FilePath BuildSummary)
+loadAll path = do
+  st <- loadAllStatus path
+  case st of
+    SummaryMissing -> pure Map.empty
+    SummaryOk m -> pure m
+    SummaryReadError msg -> do
+      hPutStrLn stderr ("buildr: failed to read build summaries " <> path <> ": " <> T.unpack msg)
+      pure Map.empty
+    SummaryCorrupt err -> do
+      hPutStrLn stderr ("buildr: corrupt build summaries " <> path <> " (" <> T.unpack err <> ")")
+      pure Map.empty
 
 -- | The stored summary for this project, if any.
 loadPreviousSummary :: FilePath -> FilePath -> IO (Maybe BuildSummary)
 loadPreviousSummary path project = Map.lookup project <$> loadAll path
 
 -- | Replaces this project's entry atomically under a cross-process lock so
--- concurrent builds never lose each other's summaries.
+-- concurrent builds never lose each other's summaries. Refuses to overwrite on
+-- read errors and backs up corrupt files to @.corrupt@ first (R-M13).
 savePreviousSummary :: FilePath -> BuildSummary -> IO ()
 savePreviousSummary path s = do
   r <- withFileLockOrError defaultLockBudgetUs path $ do
-    allS <- loadAll path
-    writeFileAtomic path (encode (Map.insert (bsProject s) s allS))
+    st <- loadAllStatus path
+    case st of
+      SummaryReadError msg ->
+        hPutStrLn stderr ("buildr: refusing to overwrite unreadable build summaries " <> path <> ": " <> T.unpack msg)
+      SummaryCorrupt err -> do
+        let backup = path <> ".corrupt"
+        _ <- trySync (copyFile path backup)
+        hPutStrLn stderr ("buildr: backed up corrupt build summaries (" <> T.unpack err <> ") to " <> backup)
+        writeFileAtomic path (encode (Map.singleton (bsProject s) s))
+      SummaryMissing ->
+        writeFileAtomic path (encode (Map.singleton (bsProject s) s))
+      SummaryOk allS ->
+        writeFileAtomic path (encode (Map.insert (bsProject s) s allS))
+  case r of
+    Left err ->
+      hPutStrLn stderr ("buildr: " <> T.unpack (describePersistError err))
+    Right () -> pure ()
+
+-- | Maximum number of build summaries retained per comparable project config (R2).
+maxBuildHistoryRecords :: Int
+maxBuildHistoryRecords = 50
+
+-- | @$XDG_CACHE_HOME/buildr/build-history.json@, holding up to 50 recent builds per project.
+defaultBuildHistoryPath :: IO FilePath
+defaultBuildHistoryPath = do
+  dir <- getXdgDirectory XdgCache "buildr"
+  pure (dir </> "build-history.json")
+
+loadAllHistoryStatus :: FilePath -> IO (SummaryLoad (Map FilePath [BuildSummary]))
+loadAllHistoryStatus path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure SummaryMissing
+    else do
+      r <- trySync (BS.readFile path)
+      case r of
+        Left ex -> pure (SummaryReadError (renderException ex))
+        Right bytes -> case eitherDecodeStrict bytes of
+          Right m -> pure (SummaryOk m)
+          Left err -> pure (SummaryCorrupt (T.pack err))
+
+-- | Loads recorded build history (oldest first) for a specific project.
+loadBuildHistory :: FilePath -> FilePath -> IO [BuildSummary]
+loadBuildHistory path project = do
+  st <- loadAllHistoryStatus path
+  case st of
+    SummaryOk m -> pure (Map.findWithDefault [] project m)
+    SummaryMissing -> pure []
+    SummaryReadError msg -> do
+      hPutStrLn stderr ("buildr: failed to read build history " <> path <> ": " <> T.unpack msg)
+      pure []
+    SummaryCorrupt err -> do
+      hPutStrLn stderr ("buildr: corrupt build history " <> path <> " (" <> T.unpack err <> ")")
+      pure []
+
+-- | Appends a build summary to the project's rolling 50-build history ring (R2).
+recordBuildHistory :: FilePath -> BuildSummary -> IO ()
+recordBuildHistory path s = do
+  r <- withFileLockOrError defaultLockBudgetUs path $ do
+    let appendRing existing =
+          let prev = Map.findWithDefault [] (bsProject s) existing
+              kept = reverse (take maxBuildHistoryRecords (reverse (prev <> [s])))
+           in Map.insert (bsProject s) kept existing
+    st <- loadAllHistoryStatus path
+    case st of
+      SummaryReadError msg ->
+        hPutStrLn stderr ("buildr: refusing to overwrite unreadable build history " <> path <> ": " <> T.unpack msg)
+      SummaryCorrupt err -> do
+        let backup = path <> ".corrupt"
+        _ <- trySync (copyFile path backup)
+        hPutStrLn stderr ("buildr: backed up corrupt build history (" <> T.unpack err <> ") to " <> backup)
+        writeFileAtomic path (encode (appendRing Map.empty))
+      SummaryMissing ->
+        writeFileAtomic path (encode (appendRing Map.empty))
+      SummaryOk allH ->
+        writeFileAtomic path (encode (appendRing allH))
   case r of
     Left err ->
       hPutStrLn stderr ("buildr: " <> T.unpack (describePersistError err))

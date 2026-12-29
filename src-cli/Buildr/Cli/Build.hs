@@ -91,7 +91,7 @@ import Buildr.Cli.Watch
   , scanSourceSnapshot
   , selectWatchBackend
   )
-import Buildr.Compare (compareBuilds, defaultSummaryPath, loadPreviousSummary, savePreviousSummary, summarizeBuild)
+import Buildr.Compare (BuildSummary (bsWallMs), compareBuilds, defaultBuildHistoryPath, defaultSummaryPath, loadBuildHistory, loadPreviousSummary, recordBuildHistory, savePreviousSummary, summarizeBuild)
 import Buildr.Compare qualified as Cmp (renderComparison)
 import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), describeConfigError, describeError)
 import Buildr.Event
@@ -236,6 +236,9 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           pure (BuildInfrastructureFailure (BuildrIpcError ipcErr))
         Right sessDir -> do
           hctx <- detectHistoryCtx cabalArgs
+          buildHistPath <- defaultBuildHistoryPath
+          buildHist <- loadBuildHistory buildHistPath (hcProject hctx)
+          let buildHistMs = map bsWallMs buildHist
           startedNs <- getMonotonicTimeNSec
           logEvent
             ( mkEvent
@@ -334,6 +337,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                     , aoElapsedNs = Just elapsed
                     , aoUnitMeta = um
                     , aoModuleHistory = modHistMap
+                    , aoBuildHistoryMs = buildHistMs
                     , aoComparisonLine = mCmpLine
                     , aoSourceExcerpts = mExcerpts
                     }
@@ -467,6 +471,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                               prevSum <- loadPreviousSummary sumPath (hcProject hctx)
                               let mCmpLine = fmap (\p -> T.strip (Cmp.renderComparison (compareBuilds p curSum))) prevSum
                               savePreviousSummary sumPath curSum
+                              recordBuildHistory buildHistPath curSum
                               finalRep <- snapshotReport mChan (Just totalWallNs) mCmpLine summaryModel
 
                               unless useBrick $ do

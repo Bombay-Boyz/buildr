@@ -130,6 +130,39 @@
       }
     },
     {
+      "if": { "properties": { "kind": { "const": "ModuleSkipped" } } },
+      "then": {
+        "required": ["unit", "module", "reason"],
+        "properties": {
+          "unit": { "type": "string" },
+          "module": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "Opaque" } } },
+      "then": {
+        "required": ["stream", "lines", "class"],
+        "properties": {
+          "unit": { "type": ["string", "null"] },
+          "stream": { "type": "string" },
+          "lines": { "type": "array", "items": { "type": "string" } },
+          "class": { "type": "string" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "Linking" } } },
+      "then": {
+        "required": ["unit", "target"],
+        "properties": {
+          "unit": { "type": "string" },
+          "target": { "type": "string" }
+        }
+      }
+    },
+    {
       "if": { "properties": { "kind": { "const": "SlotsChanged" } } },
       "then": {
         "required": ["busy", "total"],
@@ -154,7 +187,7 @@
       "then": {
         "required": ["outcome", "counts", "wallNs"],
         "properties": {
-          "outcome": { "type": "string", "enum": ["BuildSuccess", "BuildFailed", "BuildCancelled", "success", "failed", "cancelled"] },
+          "outcome": { "type": "string", "enum": ["BuildSuccess", "BuildFailed", "BuildCancelled"] },
           "counts": { "$ref": "#/$defs/BuildCounts" },
           "wallNs": { "type": "integer", "minimum": 0 }
         }
@@ -164,6 +197,7 @@
   "$defs": {
     "PlanUnit": {
       "type": "object",
+      "required": ["puId", "puPackage", "puVersion", "puComponent", "puStyle", "puDependencies"],
       "properties": {
         "puId": { "type": "string" },
         "puPackage": { "type": "string" },
@@ -176,17 +210,16 @@
     },
     "ModuleNode": {
       "type": "object",
+      "required": ["name", "sourcePath"],
       "properties": {
         "name": { "type": "string" },
-        "mnName": { "type": "string" },
         "sourcePath": { "type": "string" },
-        "mnSourcePath": { "type": "string" },
-        "isBoot": { "type": "boolean" },
-        "mnIsBoot": { "type": "boolean" }
+        "isBoot": { "type": "boolean" }
       }
     },
     "GraphEdge": {
       "type": "object",
+      "required": ["target"],
       "properties": {
         "source": { "type": ["string", "null"] },
         "target": { "type": "string" },
@@ -218,17 +251,13 @@
     },
     "BuildCounts": {
       "type": "object",
+      "required": ["bcDone", "bcFailed", "bcBlocked", "bcNotReached", "bcSkipped"],
       "properties": {
         "bcDone": { "type": "integer", "minimum": 0 },
         "bcFailed": { "type": "integer", "minimum": 0 },
         "bcBlocked": { "type": "integer", "minimum": 0 },
         "bcNotReached": { "type": "integer", "minimum": 0 },
-        "bcSkipped": { "type": "integer", "minimum": 0 },
-        "done": { "type": "integer", "minimum": 0 },
-        "failed": { "type": "integer", "minimum": 0 },
-        "blocked": { "type": "integer", "minimum": 0 },
-        "notReached": { "type": "integer", "minimum": 0 },
-        "skipped": { "type": "integer", "minimum": 0 }
+        "bcSkipped": { "type": "integer", "minimum": 0 }
       }
     }
   }

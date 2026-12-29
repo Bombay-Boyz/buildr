@@ -100,7 +100,6 @@ library buildr-protocol
         base >=4.20 && <4.23,
         aeson >=2.0 && <2.4,
         bytestring >=0.11 && <0.13,
-        containers >=0.6 && <0.8,
         text >=2.0 && <2.2
 
 library buildr-core
@@ -346,6 +345,7 @@ test-suite buildr-test
         Audit.Steps
         Audit.Stress
         Audit.Tier1
+        Audit.Tier2
         Audit.Tufte
         TestPaths
     hs-source-dirs:   test

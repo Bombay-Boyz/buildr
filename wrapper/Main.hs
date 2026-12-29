@@ -197,12 +197,12 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
       code <- waitForProcess ph
       wait outWorker
       wait errWorker
-      Progress started _ _ <- readMVar progress
+      Progress started finished _ <- readMVar progress
       case code of
         ExitSuccess ->
-          -- Re-report every module so the model totals include phases that
-          -- arrived after its first WriteIface (e.g. the -dynamic-too pass).
-          forM_ (reverse started) $ \m -> emit ValueReported (PayloadModuleFinished unitId m)
+          -- Only emit finish for modules that did not already report WriteIface,
+          -- preventing duplicate ModuleFinished events that distort timings and history (D1).
+          forM_ [m | m <- reverse started, not (Set.member m finished)] (emit ValueReported . PayloadModuleFinished unitId)
         ExitFailure c ->
           unless (null started) $ emit ValueObserved (PayloadUnitFailed unitId c Nothing)
       pure code

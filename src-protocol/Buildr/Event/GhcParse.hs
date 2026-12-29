@@ -9,6 +9,7 @@
 -- Stability   : experimental
 module Buildr.Event.GhcParse
   ( parseTimingLine
+  , parseTimingLineUs
   , GhcStdoutLine (..)
   , parseGhcStdoutLine
   , DumpJoin
@@ -45,27 +46,36 @@ parseFiniteNonNegMs txt = do
     then Nothing
     else Just d
 
--- | Purely parses a GHC @-ddump-timings@ line into @(phaseName, ms, allocBytes)@.
--- GHC reports @time=@ in milliseconds; sub-0.5 ms phases round to @0 ms@ honestly
--- (never clamped to 1 ms), and non-finite or negative values are rejected.
-parseTimingLine :: Text -> Maybe (Text, Int64, Int64)
-parseTimingLine line = do
+-- | Purely parses a GHC @-ddump-timings@ line into @(phaseName, ms, us, allocBytes)@,
+-- preserving microsecond precision (e.g. @0.250@ ms becomes @250@ µs) without
+-- rounding sub-millisecond phases away.
+parseTimingLineUs :: Text -> Maybe (Text, Int64, Int64, Int64)
+parseTimingLineUs line = do
   allocTxt <- findPref "alloc="
   timeTxt <- findPref "time="
   alloc <- readMaybe (T.unpack allocTxt) :: Maybe Int64
   timeMsD <- parseFiniteNonNegMs timeTxt
   guard (alloc >= 0)
-  let phaseWords = takeWhile (not . T.isPrefixOf "alloc=") ws
+  let phaseWords = takeWhile (\w -> not (T.isPrefixOf "alloc=" w) && not (T.isPrefixOf "time=" w)) ws
       rawPhase = T.unwords phaseWords
       cleanPhase = T.dropWhileEnd (== ':') (fst (T.breakOn " (" (T.takeWhile (/= '[') rawPhase)))
       phaseName = if T.null (T.strip cleanPhase) then "phase" else T.strip cleanPhase
       timeMs = max 0 (round timeMsD :: Int64)
-  pure (phaseName, timeMs, alloc)
+      timeUs = max 0 (round (timeMsD * 1000.0) :: Int64)
+  pure (phaseName, timeMs, timeUs, alloc)
  where
   ws = T.words line
   findPref pref = case filter (T.isPrefixOf pref) ws of
     (w : _) -> Just (T.drop (T.length pref) w)
     [] -> Nothing
+
+-- | Purely parses a GHC @-ddump-timings@ line into @(phaseName, ms, allocBytes)@.
+-- GHC reports @time=@ in milliseconds; sub-0.5 ms phases round to @0 ms@ honestly
+-- (never clamped to 1 ms), and non-finite or negative values are rejected.
+parseTimingLine :: Text -> Maybe (Text, Int64, Int64)
+parseTimingLine line = do
+  (phaseName, timeMs, _timeUs, alloc) <- parseTimingLineUs line
+  pure (phaseName, timeMs, alloc)
 
 -- | Classification of one line of GHC @--make@ stdout as seen by the wrapper.
 data GhcStdoutLine
@@ -95,12 +105,12 @@ parseGhcStdoutLine raw
   | otherwise = GhcOther
  where
   line = T.strip raw
-  -- The module is the last @[...]@ before @]:@; the Simplifier's own record
-  -- (@SimplMode {sm_names = [...]}@) contains brackets too.
+  -- The module is the last @[...]@ before the final @]:@.
   bracketed l =
-    let (beforeColon, rest) = T.breakOn "]:" l
-        m = T.takeWhileEnd (/= '[') beforeColon
-     in if T.null rest || T.null m || T.any (== ' ') m || m == beforeColon then Nothing else Just m
+    let (beforeColon, rest) = T.breakOnEnd "]:" l
+        stripped = T.dropEnd 2 beforeColon
+        m = T.takeWhileEnd (/= '[') stripped
+     in if T.null rest || T.null beforeColon || T.null m || T.any (== ' ') m || m == stripped then Nothing else Just m
   compiling = do
     rest0 <- T.stripPrefix "[" line
     let (kTxt, rest1) = T.breakOn " of " rest0
@@ -167,14 +177,22 @@ parseCabalLifecycleLine rawLine =
           Just (PayloadUnitStarted (cleanPkg pkg))
         ("Building" : "library" : "for" : pkg : _) ->
           Just (PayloadUnitStarted (cleanPkg pkg))
+        ("Building" : "library" : _sub : "for" : pkg : _) ->
+          Just (PayloadUnitStarted (cleanPkg pkg))
+        ("Building" : "foreign" : "library" : _fl : "for" : pkg : _) ->
+          Just (PayloadUnitStarted (cleanPkg pkg))
         ("Building" : "executable" : _exe : "for" : pkg : _) ->
           Just (PayloadUnitStarted (cleanPkg pkg))
         ("Building" : "test" : "suite" : _tst : "for" : pkg : _) ->
           Just (PayloadUnitStarted (cleanPkg pkg))
-        ("Building" : pkg : _) ->
+        ("Building" : "benchmark" : _bn : "for" : pkg : _) ->
           Just (PayloadUnitStarted (cleanPkg pkg))
-        ("Installing" : pkg : _) ->
-          Just (PayloadUnitCompleted (cleanPkg pkg) 0)
+        ("Building" : pkg : _)
+          | pkg `elem` ["library", "executable", "test", "benchmark", "foreign"] -> Nothing
+          | otherwise -> Just (PayloadUnitStarted (cleanPkg pkg))
+        ("Installing" : pkg : _)
+          | pkg `elem` ["library", "executable", "test", "benchmark", "foreign"] -> Nothing
+          | otherwise -> Just (PayloadUnitCompleted (cleanPkg pkg) 0)
         ("Completed" : pkg : _) ->
           Just (PayloadUnitCompleted (cleanPkg pkg) 0)
         ("Failed" : "to" : "build" : pkg : rest) ->

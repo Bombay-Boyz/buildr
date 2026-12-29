@@ -76,6 +76,8 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Ord (Down (..))
+import Data.Sequence (Seq (..))
+import Data.Sequence qualified as Seq
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -427,12 +429,12 @@ computeBlockedCounts :: [(ModuleKey, [ModuleKey])] -> Map ModuleKey Int
 computeBlockedCounts revEdges =
   let revAdj = Map.fromListWith (<>) revEdges
       countFrom start =
-        let go visited [] = Set.size visited - 1
-            go visited (q : qs) =
+        let go visited Empty = Set.size visited - 1
+            go visited (q :<| qs) =
               let nexts = [n | n <- Map.findWithDefault [] q revAdj, Set.notMember n visited]
                   visited' = foldl' (flip Set.insert) visited nexts
-               in go visited' (qs <> nexts)
-         in go (Set.singleton start) [start]
+               in go visited' (qs <> Seq.fromList nexts)
+         in go (Set.singleton start) (Seq.singleton start)
    in Map.fromList [(k, max 0 (countFrom k)) | k <- Map.keys revAdj]
 
 -- | Derives honest 'ModuleStateView' keeping unit outcome consistent.

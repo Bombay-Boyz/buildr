@@ -35,7 +35,7 @@ import Buildr.Hinsight (HoleFit (hfExpr, hfIndex, hfType), parseHoleFits)
 import Buildr.History (HistoryCache, HistoryKey (HistoryKey), insertTiming)
 import Buildr.Model
   ( BuildModel (bmUnits)
-  , ModuleInfo (miStatus)
+  , ModuleInfo (miHasReportedFinish, miStatus)
   , ModuleStatus (ModDone)
   , UnitInfo (uiModules)
   , applyEvent
@@ -154,9 +154,16 @@ lookupModule uid modName m =
 -- glyph-tier ASCII transliteration so live TUI frames are never corrupted.
 onIpcEventWithConsole :: SanitizePolicy -> LiveConsole -> GlyphSet -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
 onIpcEventWithConsole sanPol console glyphs hctx modelVar cacheVar record explainHoles ev = do
-  m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
+  (wasFinished, m') <- modifyMVar modelVar $ \m -> do
+    let prevFin = case eventPayload ev of
+          PayloadModuleFinished uid modName -> moduleAlreadyFinished uid modName m
+          _ -> False
+        n = applyEvent m ev
+    -- Record inside the modelVar lock before terminal I/O so trace order matches model order (R-M08).
+    record ev
+    pure (n, (prevFin, n))
   case eventPayload ev of
-    PayloadModuleFinished uid modName ->
+    PayloadModuleFinished uid modName | not wasFinished ->
       case lookupModule uid modName m' of
         Just (ModDone ms alloc) -> do
           let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx)
@@ -171,17 +178,20 @@ onIpcEventWithConsole sanPol console glyphs hctx modelVar cacheVar record explai
                   : ["    [" <> T.pack (show (hfIndex f)) <> "] " <> hfExpr f <> " :: " <> hfType f | f <- fits]
         consolePrintAbove console (sanitize sanPol (asciiFor glyphs block))
     _ -> pure ()
-  record ev
 
 -- | Event sink processing incoming wrapper messages over Unix domain socket.
 onIpcEvent :: SanitizePolicy -> Handle -> HistoryCtx -> MVar BuildModel -> MVar HistoryCache -> (Event -> IO ()) -> Bool -> Event -> IO ()
 onIpcEvent sanPol humanH hctx modelVar cacheVar record explainHoles ev = do
-  m' <- modifyMVar modelVar (\m -> let n = applyEvent m ev in pure (n, n))
+  (wasFinished, m') <- modifyMVar modelVar $ \m -> do
+    let prevFin = case eventPayload ev of
+          PayloadModuleFinished uid modName -> moduleAlreadyFinished uid modName m
+          _ -> False
+        n = applyEvent m ev
+    record ev
+    pure (n, (prevFin, n))
   case eventPayload ev of
-    PayloadModuleFinished uid modName ->
-      -- Record the duration/allocation the model actually derived from GHC's
-      -- timings, keyed by the real toolchain. Nothing is recorded if the
-      -- module is not in a Done state (no fabricated values).
+    PayloadModuleFinished uid modName | not wasFinished ->
+      -- Record the duration/allocation once on first reported finish (D1).
       case lookupModule uid modName m' of
         Just (ModDone ms alloc) -> do
           let key = HistoryKey (hcProject hctx) (unUnitId uid) (unModuleName modName) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx)
@@ -195,4 +205,12 @@ onIpcEvent sanPol humanH hctx modelVar cacheVar record explainHoles ev = do
         mapM_ (\f -> TIO.hPutStrLn humanH ("    [" <> T.pack (show (hfIndex f)) <> "] " <> san (hfExpr f) <> " :: " <> san (hfType f))) fits
         hFlush humanH
     _ -> pure ()
-  record ev
+
+moduleAlreadyFinished :: UnitId -> ModuleName -> BuildModel -> Bool
+moduleAlreadyFinished uid modName m =
+  let inUnit u = miHasReportedFinish <$> Map.lookup modName (uiModules u)
+   in case Map.lookup uid (bmUnits m) >>= inUnit of
+        Just b -> b
+        Nothing -> case [b | u <- Map.elems (bmUnits m), Just b <- [inUnit u]] of
+          [b] -> b
+          _ -> False
