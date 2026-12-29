@@ -335,6 +335,7 @@ computeDashboardCriticalPath opts model =
                       ModSkipped _ -> (0, False, False)
                       ModFailed _ -> (0, False, True)
                       ModBlocked _ -> (0, False, False)
+                      ModInterrupted -> (0, False, False)
                       ModNotReached -> (0, False, False)
                       ModPending -> case Map.lookup k (doHistoryLoaded opts) of
                         Just est | est > 0 -> (est, True, False)

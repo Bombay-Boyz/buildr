@@ -289,7 +289,7 @@ buildHierarchyRows caps theme opts proj model hierW showVersion =
                 nDone = count (\case ModDone _ _ -> True; _ -> False)
                 nSkip = count (\case ModSkipped _ -> True; _ -> False)
                 nWait = count (\case ModPending -> True; _ -> False)
-                nNotR = count (\case ModNotReached -> True; _ -> False)
+                nNotR = count (\case ModNotReached -> True; ModInterrupted -> True; _ -> False)
                 nUnk = length ms - (nDone + nSkip + nWait + nNotR)
                 parts =
                   catMaybes
@@ -313,7 +313,8 @@ partitionMods recentRank uid mods =
               ModDone _ _ -> 3
               ModSkipped _ -> 4
               ModPending -> 5
-              ModNotReached -> 6
+              ModInterrupted -> 6
+              ModNotReached -> 7
             rec = fromMaybe maxBound (Map.lookup (uid, miName m) recentRank)
          in (prio, rec, miName m)
       sorted = sortOn sortKey mods
@@ -346,6 +347,8 @@ modVisualAndStage model uid mi = case miStatus mi of
     (VisSkipped, if T.null r then "skipped" else sanPlain r, False)
   ModPending ->
     (VisWaiting, "waiting", False)
+  ModInterrupted ->
+    (VisNotReached, "interrupted", False)
   ModNotReached ->
     (VisNotReached, "not reached", False)
 

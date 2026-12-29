@@ -70,6 +70,8 @@ data ModuleStatus
     ModFailed !Int
   | -- | Blocker module name
     ModBlocked !ModuleName
+  | -- | Compiling when unit failed or build was cancelled (IMP-D07)
+    ModInterrupted
   | ModNotReached
   deriving stock (Eq, Show)
 
@@ -686,7 +688,7 @@ applyPayload model ev = case eventPayload ev of
                 settleM m = case miStatus m of
                   ModCompiling _ -> case outcome of
                     BuildSuccess -> m{miStatus = ModSkipped "build completed without reported finish"}
-                    _ -> m{miStatus = ModNotReached}
+                    _ -> m{miStatus = ModInterrupted}
                   _ -> m
              in u
                   { uiStatus = finalSt
@@ -704,7 +706,7 @@ applyPayload model ev = case eventPayload ev of
                 settleM m = case miStatus m of
                   ModCompiling _ -> case outcome of
                     BuildSuccess -> m{miStatus = ModSkipped "build completed without reported finish"}
-                    _ -> m{miStatus = ModNotReached}
+                    _ -> m{miStatus = ModInterrupted}
                   _ -> m
              in u
                   { uiStatus = finalSt
@@ -852,7 +854,7 @@ settleCompiling failNs uid recs u =
                   (if hasPhases then Just totalAlloc else Nothing)
                   (if hasPhases then SomePhaseTiming else NoPhaseTiming)
            in m
-                { miStatus = if n > 0 then ModFailed n else ModNotReached
+                { miStatus = if n > 0 then ModFailed n else ModInterrupted
                 , miTiming = Just timing
                 }
         _ -> m
@@ -924,6 +926,7 @@ countModulesByStatus model =
               ModSkipped _ -> "skipped"
               ModFailed _ -> "failed"
               ModBlocked _ -> "blocked"
+              ModInterrupted -> "interrupted"
               ModNotReached -> "not_reached"
          in Map.insertWith (+) key 1 acc
    in foldl' tally Map.empty allMods

@@ -94,7 +94,7 @@ markModelCancelled model =
  where
   settleMod m = case miStatus m of
     ModPending -> m{miStatus = ModNotReached}
-    ModCompiling _ -> m{miStatus = ModNotReached}
+    ModCompiling _ -> m{miStatus = ModInterrupted}
     _ -> m
   isUnfinished m = case miStatus m of
     ModPending -> True

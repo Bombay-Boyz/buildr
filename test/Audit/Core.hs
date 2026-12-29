@@ -480,7 +480,7 @@ runFailedModuleTests = do
         [ ("A done", case st "A" of Just (ModDone _ _) -> True; _ -> False)
         , ("B failed with 1 error", st "B" == Just (ModFailed 1))
         , ("C blocked by B", st "C" == Just (ModBlocked "B"))
-        , ("D interrupted, warning only", st "D" == Just ModNotReached)
+        , ("D interrupted, warning only", st "D" == Just ModInterrupted)
         , ("invariants", checkModelInvariants m)
         ]
   forM_ ok $ \(nm, b) -> unless b (putStrLn ("  failed-module settlement: " <> nm <> " -> " <> show (map (\x -> (x, st x)) ["A", "B", "C", "D"])))

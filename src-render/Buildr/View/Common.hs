@@ -122,6 +122,7 @@ statusToVisual = \case
   ModSkipped _ -> VisSkipped
   ModFailed _ -> VisFailed
   ModBlocked _ -> VisBlocked
+  ModInterrupted -> VisNotReached
   ModNotReached -> VisNotReached
 
 -- | Formats a fractional progress bar with theme colors and glyph set from caps.

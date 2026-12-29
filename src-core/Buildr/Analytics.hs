@@ -467,6 +467,7 @@ deriveModuleState uStat bOut mi = case miStatus mi of
   ModSkipped r -> MsvSkipped r
   ModFailed n -> MsvFailed n
   ModBlocked b -> MsvBlocked b
+  ModInterrupted -> MsvInterrupted
   ModNotReached -> MsvNotReached
 
 -- | Computes observed wall time in ms for a module (strictly distinct from phase work).
