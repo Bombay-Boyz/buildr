@@ -303,8 +303,9 @@ jobs:
         with:
           ghc-version: "9.10.3"
           cabal-version: "3.12.1.0"
-      - name: Test with HPC coverage enabled
+      - name: Build and test with HPC coverage enabled
         run: |
+          cabal --project-file=cabal.project.ci build all --enable-tests --enable-coverage
           cabal --project-file=cabal.project.ci test --enable-coverage --test-show-details=direct
       - name: Enforce pure-core HPC expression coverage threshold
         run: python3 scripts/hpc-coverage.py 85

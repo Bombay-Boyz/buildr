@@ -206,7 +206,7 @@ listenEndpoint name = do
             then pure True
             else do
               e <- c_GetLastError
-              pure (e == 535 || e == 232 || e == 109)
+              pure (e == 535 || e == 232 || e == 109 || e == 234)
       -- Checks if a handle already has a client (or completed immediately)
       -- without blocking. Returns Right (Just True) if connected, Right (Just False)
       -- if still listening (cancelled cleanly), or Left on unexpected failure.
@@ -292,15 +292,13 @@ listenEndpoint name = do
               [] -> ([], Nothing)
               (h : hs) -> (hs, Just h)
             h <- maybe (newInstance False) pure mH
-            res <-
-              awaitConnect h
-                `onException` atomicModifyIORef' pendingRef (\q -> (h : q, ()))
+            let requeue = atomicModifyIORef' pendingRef (\q -> (h : q, ()))
+            res <- awaitConnect h `onException` requeue
             case res of
-              Right True -> do
-                ensurePool
-                Just <$> wrapAccepted h
+              Right True ->
+                (ensurePool >> Just <$> wrapAccepted h) `onException` requeue
               Right False -> do
-                atomicModifyIORef' pendingRef (\q -> (h : q, ()))
+                requeue
                 pure Nothing
               Left err -> do
                 hPutStrLn stderr ("buildr-ipc: " <> displayException err)
