@@ -34,7 +34,8 @@ import Buildr.Plan (defaultPlanPath, loadLocalPackageDirs, loadPlanJson, parseHs
 import Buildr.Platform.Shim (ensureShim)
 import Buildr.Utf8 (readUtf8File)
 import Control.Concurrent (threadDelay)
-import Control.Concurrent.MVar (MVar, modifyMVar_, newMVar, readMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
+import Control.Exception (uninterruptibleMask_)
 import Control.Monad (filterM, foldM)
 import Data.Either (fromRight)
 import Data.Map.Strict qualified as Map (elems, findWithDefault)
@@ -101,29 +102,56 @@ planIsFresh planPath = do
                     entries
                 go (Set.insert cd visited) (subDirs <> ds) (relFiles <> acc)
 
+-- | Explicit three-state gate preventing duplicate plan/graph emission if
+-- 'deferredPlanLoader' is cancelled mid-open (R-M01).
+data GateState
+  = GateClosed ![Event] !Int
+  | GateOpening
+  | GateOpen
+
+maxGatedEvents :: Int
+maxGatedEvents = 10_000
+
 -- | Holds events until the build plan is known, so no event is ever matched
--- against units that do not exist yet. @Nothing@ = open; @Just q@ = closed
--- with held events (newest first).
-newtype PlanGate = PlanGate (MVar (Maybe [Event]))
+-- against units that do not exist yet.
+newtype PlanGate = PlanGate (MVar GateState)
 
 newPlanGate :: Bool -> IO PlanGate
-newPlanGate open = PlanGate <$> newMVar (if open then Nothing else Just [])
+newPlanGate open = PlanGate <$> newMVar (if open then GateOpen else GateClosed [] 0)
 
 planGateClosed :: PlanGate -> IO Bool
-planGateClosed (PlanGate v) = isJust <$> readMVar v
+planGateClosed (PlanGate v) = do
+  st <- readMVar v
+  pure $ case st of
+    GateClosed _ _ -> True
+    GateOpening -> False
+    GateOpen -> False
 
--- | Delivers an event now if the gate is open, otherwise holds it.
+-- | Delivers an event now if the gate is open, otherwise holds it (bounded by
+-- 'maxGatedEvents', dropping oldest only if the cap is exceeded).
 gatedEvent :: PlanGate -> (Event -> IO ()) -> Event -> IO ()
 gatedEvent (PlanGate v) handler ev = modifyMVar_ v $ \case
-  Nothing -> handler ev >> pure Nothing
-  Just q -> pure (Just (ev : q))
+  GateOpen -> handler ev >> pure GateOpen
+  GateOpening -> handler ev >> pure GateOpening
+  GateClosed q n
+    | n >= maxGatedEvents -> pure (GateClosed (ev : take (maxGatedEvents - 1) q) maxGatedEvents)
+    | otherwise -> pure (GateClosed (ev : q) (n + 1))
 
--- | Runs @applyPlan@, then delivers every held event in arrival order, then
--- opens the gate. Idempotent: a second call does nothing.
+-- | Transitions @GateClosed -> GateOpening -> GateOpen@ under
+-- 'uninterruptibleMask_' so async cancellation cannot leave the gate closed
+-- after 'applyPlan' has already fired (R-M01). Idempotent.
 openPlanGate :: PlanGate -> (Event -> IO ()) -> IO () -> IO ()
-openPlanGate (PlanGate v) handler applyPlan = modifyMVar_ v $ \case
-  Nothing -> pure Nothing
-  Just q -> applyPlan >> mapM_ handler (reverse q) >> pure Nothing
+openPlanGate (PlanGate v) handler applyPlan = uninterruptibleMask_ $ do
+  mQueue <- modifyMVar v $ \case
+    GateClosed q _ -> pure (GateOpening, Just (reverse q))
+    GateOpening -> pure (GateOpening, Nothing)
+    GateOpen -> pure (GateOpen, Nothing)
+  case mQueue of
+    Nothing -> pure ()
+    Just q -> do
+      applyPlan
+      mapM_ handler q
+      modifyMVar_ v (const (pure GateOpen))
 
 -- | Waits for the running @cabal build@ to write a new plan.json (newer than
 -- @before@) that parses, then opens the gate with it. If no new plan appears

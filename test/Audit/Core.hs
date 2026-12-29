@@ -379,7 +379,7 @@ runIpcFramingTests = do
       okOversized = length evs2 == 1 && irOversized st2 == 1
       -- An unterminated oversized frame must not be buffered without bound.
       (_, st3) = feedIpcBuffer emptyIpcReader huge
-      okBounded = BSC8.length (irPending st3) == 0 && irOversized st3 == 1 && irDiscarding st3
+      okBounded = irPendingLen st3 == 0 && irOversized st3 == 1 && irDiscarding st3
       (evs4, st4) = feedIpcBuffer st3 ("tail-of-huge\n" <> good <> "\n")
       okRecover = length evs4 == 1 && not (irDiscarding st4)
       -- Ordering: a replayed or reordered seq on one connection is dropped and counted.

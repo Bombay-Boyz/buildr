@@ -78,7 +78,8 @@ import Control.Concurrent.Async
   , poll
   , waitCatch
   )
-import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar, withMVar)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
 import Control.Exception
   ( bracket
   , catch
@@ -177,10 +178,19 @@ ipcServerStats = readIORef . ishStats
 maxIpcFrameBytes :: Int
 maxIpcFrameBytes = 1024 * 1024
 
+-- | Upper bound on concurrent IPC worker threads (R-M17).
+maxIpcWorkers :: Int
+maxIpcWorkers = 256
+
+-- | Upper bound on retained worker failure entries (R-M17).
+maxIpcFailures :: Int
+maxIpcFailures = 256
+
 -- | Incremental, bounded frame reader state.
 data IpcReader = IpcReader
-  { irPending :: !BS.ByteString
-  -- ^ bytes of the current incomplete frame (always <= maxIpcFrameBytes)
+  { irPendingChunks :: ![BS.ByteString]
+  -- ^ reversed chunks of the current incomplete frame (total bytes <= maxIpcFrameBytes)
+  , irPendingLen :: !Int
   , irDiscarding :: !Bool
   -- ^ inside an oversized frame; drop bytes until the next newline
   , irMalformed :: !Int
@@ -198,10 +208,11 @@ data IpcReader = IpcReader
 -- replayed or reordered frame is counted and dropped. There is no global order
 -- across wrappers: they are independent GHC processes running in parallel.
 emptyIpcReader :: IpcReader
-emptyIpcReader = IpcReader BS.empty False 0 0 Nothing 0
+emptyIpcReader = IpcReader [] 0 False 0 0 Nothing 0
 
 -- | Pure framing step: consumes a chunk, returns completed events in order and
--- the next state. Memory held between chunks is bounded by 'maxIpcFrameBytes'.
+-- the next state. Memory held between chunks is bounded by 'maxIpcFrameBytes',
+-- and chunks accumulate in a reversed list so small writes stay O(n) (R-M17).
 feedIpcBuffer :: IpcReader -> BS.ByteString -> ([Event], IpcReader)
 feedIpcBuffer st0 chunk = go st0 chunk []
  where
@@ -209,42 +220,55 @@ feedIpcBuffer st0 chunk = go st0 chunk []
     case BSC8.elemIndex '\n' bytes of
       Nothing
         | irDiscarding st -> (reverse acc, st)
-        | BS.length (irPending st) + BS.length bytes > maxIpcFrameBytes ->
-            (reverse acc, st{irPending = BS.empty, irDiscarding = True, irOversized = irOversized st + 1})
-        | otherwise -> (reverse acc, st{irPending = irPending st <> bytes})
+        | irPendingLen st + BS.length bytes > maxIpcFrameBytes ->
+            (reverse acc, st{irPendingChunks = [], irPendingLen = 0, irDiscarding = True, irOversized = irOversized st + 1})
+        | BS.null bytes -> (reverse acc, st)
+        | otherwise ->
+            ( reverse acc
+            , st
+                { irPendingChunks = bytes : irPendingChunks st
+                , irPendingLen = irPendingLen st + BS.length bytes
+                }
+            )
       Just i ->
         let (lineTail, rest) = (BS.take i bytes, BS.drop (i + 1) bytes)
          in if irDiscarding st
               then go st{irDiscarding = False} rest acc
               else
-                let line = irPending st <> lineTail
-                    st' = st{irPending = BS.empty}
-                 in if BS.null line
+                let totalLen = irPendingLen st + BS.length lineTail
+                    st' = st{irPendingChunks = [], irPendingLen = 0}
+                 in if totalLen == 0
                       then go st' rest acc
                       else
-                        if BS.length line > maxIpcFrameBytes
+                        if totalLen > maxIpcFrameBytes
                           then go st'{irOversized = irOversized st' + 1} rest acc
-                          else case decodeEventLine line of
-                            Just ev
-                              | eventVersion ev /= currentProtocolVersion -> go st'{irMalformed = irMalformed st' + 1} rest acc
-                              | maybe False (eventSeq ev <=) (irLastSeq st') -> go st'{irOutOfOrder = irOutOfOrder st' + 1} rest acc
-                              | otherwise -> go st'{irLastSeq = Just (eventSeq ev)} rest (ev : acc)
-                            _ -> go st'{irMalformed = irMalformed st' + 1} rest acc
+                          else
+                            let line = BS.concat (reverse (lineTail : irPendingChunks st))
+                             in case decodeEventLine line of
+                                  Just ev
+                                    | eventVersion ev /= currentProtocolVersion -> go st'{irMalformed = irMalformed st' + 1} rest acc
+                                    | maybe False (eventSeq ev <=) (irLastSeq st') -> go st'{irOutOfOrder = irOutOfOrder st' + 1} rest acc
+                                    | otherwise -> go st'{irLastSeq = Just (eventSeq ev)} rest (ev : acc)
+                                  _ -> go st'{irMalformed = irMalformed st' + 1} rest acc
 
 -- | Starts the IPC server for this session's endpoint, dispatching decoded
--- events to a callback.
+-- events to a callback. Cleans up the listener on setup failure (R-M15).
 startIpcServer :: FilePath -> (Event -> IO ()) -> IO (Either IpcError IpcServerHandle)
 startIpcServer path onEvent = do
   res <- trySync $ do
     (waitReady, acceptOne, drainOne, closeL, wakeL) <- listenEndpoint path
-    stats <- newIORef (IpcStats 0 0 0 0)
-    workers <- newMVar Map.empty
-    nextId <- newIORef 0
-    failures <- newIORef []
-    stopRep <- newMVar Nothing
-    let spawn = spawnWorker workers nextId failures stats onEvent
-    thread <- async (acceptLoop waitReady acceptOne spawn)
-    pure (IpcServerHandle wakeL closeL drainOne spawn thread workers failures stats stopRep)
+    ( do
+        stats <- newIORef (IpcStats 0 0 0 0)
+        workers <- newMVar Map.empty
+        sem <- newQSem maxIpcWorkers
+        nextId <- newIORef 0
+        failures <- newIORef []
+        stopRep <- newMVar Nothing
+        let spawn = spawnWorker sem workers nextId failures stats onEvent
+        thread <- async (acceptLoop waitReady acceptOne spawn)
+        pure (IpcServerHandle wakeL closeL drainOne spawn thread workers failures stats stopRep)
+      )
+      `onException` ignoreSync closeL
   case res of
     Left ex ->
       pure (Left (IpcSocketCreationFailed path (renderException ex)))
@@ -258,6 +282,7 @@ startIpcServer path onEvent = do
 -- @workers@ and record synchronous failures into @failures@ so shutdown can
 -- drain active connections cleanly and observe all exceptions.
 spawnWorker ::
+  QSem ->
   MVar (Map Word64 (Async WorkerExit)) ->
   IORef Word64 ->
   IORef [WorkerExit] ->
@@ -265,21 +290,26 @@ spawnWorker ::
   (Event -> IO ()) ->
   PlatformConn ->
   IO ()
-spawnWorker workers nextId failures stats onEvent c = do
+spawnWorker sem workers nextId failures stats onEvent c = do
   wid <- atomicModifyIORef' nextId (\i -> (i + 1, i))
+  waitQSem sem `onException` ignoreSync (pcClose c)
   -- Hold @workers@ across fork and insert so a fast worker's @cleanupWorker@
   -- (@Map.delete wid@) cannot run before registration and leak the 'Async'.
   -- Use '$!' on both insert and delete because 'modifyMVar_' is lazy: without
   -- it the map builds a chain of unevaluated thunks retaining every finished
   -- 'Async' / 'ThreadId' / TSO stack (3.2 GB over 100k connections in B2).
-  modifyMVar_ workers $ \m -> do
-    w <-
-      asyncWithUnmask
-        ( \unmask ->
-            unmask (runWorker c) `finally` cleanupWorker wid c
-        )
-        `onException` ignoreSync (pcClose c)
-    pure $! Map.insert wid w m
+  modifyMVar_
+    workers
+    ( \m -> do
+        w <-
+          asyncWithUnmask
+            ( \unmask ->
+                unmask (runWorker c) `finally` cleanupWorker wid c
+            )
+            `onException` ignoreSync (pcClose c)
+        pure $! Map.insert wid w m
+    )
+    `onException` signalQSem sem
  where
   runWorker conn =
     ( do
@@ -287,13 +317,14 @@ spawnWorker workers nextId failures stats onEvent c = do
         case outcome of
           WorkerNormalEof -> pure ()
           WorkerCancelled -> pure ()
-          _ -> atomicModifyIORef' failures (\fs -> (outcome : fs, ()))
+          _ -> atomicModifyIORef' failures (\fs -> (take maxIpcFailures (outcome : fs), ()))
         pure outcome
     )
       `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
   cleanupWorker wid conn = do
     ignoreSync (pcClose conn)
     modifyMVar_ workers (\m -> pure $! Map.delete wid m)
+    signalQSem sem
 
 acceptLoop :: IO () -> IO (Maybe PlatformConn) -> (PlatformConn -> IO ()) -> IO ()
 acceptLoop waitReady acceptOne spawn = loop
@@ -396,11 +427,13 @@ sendIpcEvent path ev = do
     Right () ->
       pure (Right ())
 
--- | A long-lived client connection that numbers its own events.
+-- | A long-lived client connection that numbers its own events safely across
+-- concurrent reader threads (D12 / R-M17).
 data IpcClient = IpcClient
   { icSend :: !(BS.ByteString -> IO ())
   , icClose :: !(IO ())
   , icSeq :: !(IORef Int64)
+  , icLock :: !(MVar ())
   , icPath :: !FilePath
   }
 
@@ -410,14 +443,16 @@ openIpcClient path = do
   res <- trySync $ do
     (send, cl) <- openConn path
     ref <- newIORef 0
-    pure (IpcClient send cl ref path)
+    lock <- newMVar ()
+    pure (IpcClient send cl ref lock path)
   case res of
     Left ex -> pure (Left (IpcClientConnectionFailed path (renderException ex)))
     Right c -> pure (Right c)
 
--- | Sends an event, overwriting its seq with this connection's next number.
+-- | Sends an event, holding 'icLock' across sequence assignment and wire write
+-- so concurrent stdout/stderr threads never interleave or reorder frames (D12).
 sendIpcClient :: IpcClient -> Event -> IO (Either IpcError ())
-sendIpcClient c ev = do
+sendIpcClient c ev = withMVar (icLock c) $ \_ -> do
   n <- atomicModifyIORef' (icSeq c) (\k -> (k + 1, k + 1))
   res <- trySync (icSend c (encodeEventLine ev{eventSeq = n}))
   case res of

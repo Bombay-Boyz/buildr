@@ -1,5 +1,4 @@
 {-# LANGUAGE CApiFFI #-}
-{-# LANGUAGE InterruptibleFFI #-}
 
 -- |
 -- Module      : Buildr.Platform.Win32
@@ -28,7 +27,6 @@ module Buildr.Platform.Win32
 
     -- * Named Pipes & Overlapped I/O
   , c_ConnectNamedPipe
-  , c_PeekNamedPipe
   , c_ReadFile
   , c_WriteFile
   , c_GetLastError
@@ -54,7 +52,7 @@ import Foreign.C.String (withCWString)
 import Foreign.C.Types (CInt (..), CULong (..))
 import Foreign.Marshal.Alloc (alloca, allocaBytes)
 import Foreign.Marshal.Utils (fillBytes)
-import Foreign.Ptr (Ptr, castPtr, nullPtr)
+import Foreign.Ptr (Ptr, castPtr, nullPtr, plusPtr)
 import Foreign.Storable (peek, poke, pokeByteOff, sizeOf)
 import System.Win32.File (SECURITY_ATTRIBUTES, closeHandle)
 import System.Win32.Types (HANDLE)
@@ -83,13 +81,10 @@ foreign import capi "windows.h OpenProcess"
 foreign import capi unsafe "windows.h ConnectNamedPipe"
   c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
 
-foreign import capi "windows.h PeekNamedPipe"
-  c_PeekNamedPipe :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr CULong -> Ptr CULong -> IO CInt
-
 foreign import capi unsafe "windows.h ReadFile"
   c_ReadFile :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> IO CInt
 
-foreign import capi "windows.h WriteFile"
+foreign import capi unsafe "windows.h WriteFile"
   c_WriteFile :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> IO CInt
 
 foreign import capi unsafe "windows.h GetLastError"
@@ -131,7 +126,9 @@ foreign import capi "windows.h LocalFree"
 
 -- | Closes a Win32 HANDLE via the @Win32@ package binding, ignoring failures.
 closeHandleSafe :: HANDLE -> IO ()
-closeHandleSafe h = when (h /= nullPtr) (ignoreSync (closeHandle h))
+closeHandleSafe h =
+  let invalidHandle = nullPtr `plusPtr` (-1)
+   in when (h /= nullPtr && h /= invalidHandle) (ignoreSync (closeHandle h))
 
 -- | Builds a @SECURITY_ATTRIBUTES@ struct with a protected owner-only DACL
 -- (@D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)@) for Named Pipe creation so other

@@ -51,6 +51,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import Numeric (showHex)
 import System.Directory (createDirectory, getTemporaryDirectory)
 import System.FilePath (takeFileName, (</>))
+import System.IO (hPutStrLn, stderr)
 import System.IO.Error (isAlreadyExistsError)
 import System.Random (StdGen, initStdGen, uniform)
 import System.Win32.File (closeHandle, gENERIC_WRITE, oPEN_EXISTING)
@@ -191,7 +192,9 @@ listenEndpoint name = do
   stoppingRef <- newIORef False
   stopEvent <- createManualEvent
   acceptEvent <- createManualEvent
-  initialPool <- replicateM poolSize newInstance
+  firstH <- newInstance True
+  restH <- replicateM (poolSize - 1) (newInstance False)
+  let initialPool = firstH : restH
   pendingRef <- newIORef initialPool
   let waitReady = pure ()
       cancelConnect handle_ ov = uninterruptibleMask_ $ do
@@ -199,7 +202,11 @@ listenEndpoint name = do
         alloca $ \(nPtr :: Ptr CULong) -> do
           poke nPtr 0
           ok <- c_GetOverlappedResult handle_ ov nPtr 1
-          pure (ok /= 0)
+          if ok /= 0
+            then pure True
+            else do
+              e <- c_GetLastError
+              pure (e == 535 || e == 232 || e == 109)
       -- Checks if a handle already has a client (or completed immediately)
       -- without blocking. Returns Right (Just True) if connected, Right (Just False)
       -- if still listening (cancelled cleanly), or Left on unexpected failure.
@@ -254,7 +261,11 @@ listenEndpoint name = do
                                     109 -> pure (Right True)
                                     995 -> pure (Right False) -- ERROR_OPERATION_ABORTED
                                     _ -> pure (Left (userError ("GetOverlappedResult(accept) failed: " <> show e2)))
-                          _ -> pure (Left (userError ("WaitForMultipleObjects failed: " <> show w)))
+                          _ -> do
+                            -- Explicitly cancel pending overlapped ConnectNamedPipe before
+                            -- withOverlapped frees stack OVERLAPPED memory (R-C01).
+                            _ <- cancelConnect handle_ ov
+                            pure (Left (userError ("WaitForMultipleObjects failed: " <> show w)))
                   waitLoop `onException` cancelConnect handle_ ov
                 _ -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
       -- Always enqueue newly created instances into pendingRef, even if stoppingRef
@@ -265,13 +276,14 @@ listenEndpoint name = do
         unless st $ do
           cur <- length <$> readIORef pendingRef
           when (cur < poolSize) $ do
-            nextE <- trySync newInstance
+            nextE <- trySync (newInstance False)
             case nextE of
               Right nextH -> atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
               Left _ -> pure ()
       wrapAccepted handle_ =
         pure (PlatformConn (recvPipe handle_) (ignoreSync (closeHandle handle_)))
-      acceptOne = do
+      acceptOne = acceptOneRetry (0 :: Int)
+      acceptOneRetry consecErrs = do
         stopping0 <- readIORef stoppingRef
         if stopping0
           then pure Nothing
@@ -279,7 +291,7 @@ listenEndpoint name = do
             mH <- atomicModifyIORef' pendingRef $ \case
               [] -> ([], Nothing)
               (h : hs) -> (hs, Just h)
-            h <- maybe newInstance pure mH
+            h <- maybe (newInstance False) pure mH
             res <-
               awaitConnect h
                 `onException` atomicModifyIORef' pendingRef (\q -> (h : q, ()))
@@ -291,9 +303,11 @@ listenEndpoint name = do
                 atomicModifyIORef' pendingRef (\q -> (h : q, ()))
                 pure Nothing
               Left err -> do
-                putStrLn ("buildr-ipc: " <> displayException err)
+                hPutStrLn stderr ("buildr-ipc: " <> displayException err)
                 ignoreSync (closeHandle h)
-                acceptOne
+                if consecErrs >= 10
+                  then pure Nothing
+                  else threadDelay (min 200_000 (5_000 * (consecErrs + 1))) >> acceptOneRetry (consecErrs + 1)
       drainOne _ = do
         hs <- atomicModifyIORef' pendingRef (\q -> ([], q))
         drainScan hs
@@ -313,7 +327,7 @@ listenEndpoint name = do
               ignoreSync (closeHandle h)
               drainScan rest
             Left err -> do
-              putStrLn ("buildr-ipc: drain " <> displayException err)
+              hPutStrLn stderr ("buildr-ipc: drain " <> displayException err)
               ignoreSync (closeHandle h)
               drainScan rest
       wakeL = do
@@ -331,24 +345,32 @@ listenEndpoint name = do
   poolSize = 16
   fILE_FLAG_OVERLAPPED :: Word32
   fILE_FLAG_OVERLAPPED = 0x40000000
-  newInstance =
+  fILE_FLAG_FIRST_PIPE_INSTANCE :: Word32
+  fILE_FLAG_FIRST_PIPE_INSTANCE = 0x00080000
+  newInstance isFirst =
     withOwnerOnlySecurityAttributes $ \case
       Nothing ->
         ioError (userError "failed to construct owner-only SECURITY_ATTRIBUTES DACL for Named Pipe")
       mSa@(Just _) ->
-        createNamedPipe
-          name
-          (pIPE_ACCESS_INBOUND .|. fILE_FLAG_OVERLAPPED)
-          (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_REJECT_REMOTE_CLIENTS)
-          pIPE_UNLIMITED_INSTANCES
-          65536
-          65536
-          0
-          mSa
+        let openFlags =
+              pIPE_ACCESS_INBOUND
+                .|. fILE_FLAG_OVERLAPPED
+                .|. (if isFirst then fILE_FLAG_FIRST_PIPE_INSTANCE else 0)
+         in createNamedPipe
+              name
+              openFlags
+              (pIPE_TYPE_BYTE .|. pIPE_READMODE_BYTE .|. pIPE_REJECT_REMOTE_CLIENTS)
+              pIPE_UNLIMITED_INSTANCES
+              65536
+              65536
+              0
+              mSa
 
 openConnOnce :: FilePath -> IO (BS.ByteString -> IO (), IO ())
 openConnOnce name = do
-  h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING 0 Nothing
+  let sqosFlags :: Word32
+      sqosFlags = 0x00100000 -- SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS (R-M14)
+  h <- NP.connect name gENERIC_WRITE 0 Nothing oPEN_EXISTING sqosFlags Nothing
   let writeAll bs = BS.useAsCStringLen bs $ \(ptr, len) ->
         go (castPtr ptr) len
       go _ 0 = pure ()

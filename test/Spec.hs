@@ -21,6 +21,7 @@ module Main (main) where
 import Audit (auditTestTree)
 import Audit.Tier1 (runTier1Tests)
 import Audit.Tier2 (runTier2Tests)
+import Audit.Tier3 (runTier3Tests)
 import TestPaths (requireFixture)
 import Buildr.Cli
 import Buildr.Config
@@ -1479,6 +1480,7 @@ main = do
           , check "B4 transparency" runB4TransparencyTest
           , check "Tier 1 unified analytics/view/text" runTier1Tests
           , check "Tier 2 data truth/model/validate/history" runTier2Tests
+          , check "Tier 3 IPC/concurrency/lifecycle hardening" runTier3Tests
           ]
       , auditTestTree qcOverride
       , testGroup "properties"

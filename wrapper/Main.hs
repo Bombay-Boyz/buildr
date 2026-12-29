@@ -62,21 +62,23 @@ import Buildr.Terminal.Sanitize
   , unSafeText
   )
 import Buildr.Theme (ColorDepth (DepthMonochrome))
-import Control.Concurrent.Async (async, wait)
+import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Exception (bracket)
+import Control.Exception (bracket, finally)
 import Control.Monad (forM_, unless, void, when)
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
+import Data.Maybe (fromMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as TIO
 import GHC.Clock (getMonotonicTimeNSec)
-import System.Environment (getArgs, getEnvironment, lookupEnv)
+import System.Directory (canonicalizePath, findExecutable)
+import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.FilePath (dropExtension)
-import System.IO (Handle, hFlush, hIsEOF, stderr, stdout)
+import System.FilePath (dropExtension, isPathSeparator, normalise)
+import System.IO (Handle, hClose, hFlush, hIsEOF, stderr, stdout)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 
 -- | Query flags that must never receive extra compilation flags or interference.
@@ -142,14 +144,24 @@ main = do
               exitWith code
 
 -- | Resolves the underlying real GHC executable, preferring @BUILDR_REAL_GHC@
--- so Windows @CreateProcess@ never searches the wrapper's own directory and
--- recursively invokes @ghc.exe@ (buildr-ghc).
+-- and refusing self-recursion if the resolved path equals this wrapper (R-H02).
 resolveRealGhc :: IO FilePath
 resolveRealGhc = do
+  selfExe <- canonicalizePath =<< getExecutablePath
   m <- lookupEnv "BUILDR_REAL_GHC"
-  pure $ case m of
-    Just p | not (null p) -> p
-    _ -> "ghc"
+  cand <- case m of
+    Just p | not (null p) -> pure p
+    _ -> do
+      mFound <- findExecutable "ghc"
+      pure (fromMaybe "ghc" mFound)
+  mResolved <- findExecutable cand
+  case mResolved of
+    Just r -> do
+      canon <- canonicalizePath r
+      if canon == selfExe
+        then ioError (userError ("buildr-ghc: real ghc resolves to wrapper itself (" <> canon <> "); refusing recursive invocation"))
+        else pure canon
+    Nothing -> pure cand
 
 -- | Executes real GHC directly.
 runGhc :: [String] -> IO ()
@@ -172,40 +184,42 @@ data Progress = Progress
 -- | Resolves the bracketed name of a timing line to a module.
 resolveModule :: Progress -> Text -> Maybe ModuleName
 resolveModule p name
-  | T.any (== '/') name || ".hi" `T.isSuffixOf` name || "_hi" `T.isSuffixOf` name =
-      Map.lookup (dropExtension (T.unpack name)) (pgByStem p)
+  | T.any isPathSeparator name || ".hi" `T.isSuffixOf` name || "_hi" `T.isSuffixOf` name =
+      Map.lookup (dropExtension (normalise (T.unpack name))) (pgByStem p)
   | otherwise = Just (ModuleName name)
 
 -- | Runs GHC with stdout and stderr piped, translating both into events.
+-- Prepends @extraFlags@ before @userArgs@ so explicit user flags win (R-M09),
+-- and manages reader workers with 'withAsync' and handle cleanup (R-H10).
 runGhcObserved :: IpcClient -> GlyphSet -> SanitizePolicy -> ErrorStyle -> UnitId -> [String] -> [String] -> IO ExitCode
 runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
   realGhc <- resolveRealGhc
   handles <-
     createProcess
-      (proc realGhc (userArgs <> extraFlags))
+      (proc realGhc (extraFlags <> userArgs))
         { std_in = Inherit
         , std_out = CreatePipe
         , std_err = CreatePipe
         }
   case handles of
-    (_, Just hOut, Just hErr, ph) -> do
-      mapM_ tolerantInput [hOut, hErr]
-      progress <- newMVar (Progress [] Set.empty Map.empty)
-      outWorker <- async (readStdout hOut progress Nothing)
-      errWorker <- async (readStderr hErr Nothing)
-      -- (the dump headers on stderr are ours unless the user asked for them)
-      code <- waitForProcess ph
-      wait outWorker
-      wait errWorker
-      Progress started finished _ <- readMVar progress
-      case code of
-        ExitSuccess ->
-          -- Only emit finish for modules that did not already report WriteIface,
-          -- preventing duplicate ModuleFinished events that distort timings and history (D1).
-          forM_ [m | m <- reverse started, not (Set.member m finished)] (emit ValueReported . PayloadModuleFinished unitId)
-        ExitFailure c ->
-          unless (null started) $ emit ValueObserved (PayloadUnitFailed unitId c Nothing)
-      pure code
+    (_, Just hOut, Just hErr, ph) ->
+      ( do
+          mapM_ tolerantInput [hOut, hErr]
+          progress <- newMVar (Progress [] Set.empty Map.empty)
+          withAsync (readStdout hOut progress Nothing) $ \outWorker ->
+            withAsync (readStderr hErr Nothing) $ \errWorker -> do
+              code <- waitForProcess ph
+              wait outWorker
+              wait errWorker
+              Progress started finished _ <- readMVar progress
+              case code of
+                ExitSuccess ->
+                  forM_ [m | m <- reverse started, not (Set.member m finished)] (emit ValueReported . PayloadModuleFinished unitId)
+                ExitFailure c ->
+                  unless (null started) $ emit ValueObserved (PayloadUnitFailed unitId c Nothing)
+              pure code
+      )
+        `finally` (hClose hOut >> hClose hErr)
     (_, _, _, ph) -> do
       TIO.hPutStrLn stderr "buildr-ghc: failed to open stdout/stderr pipes to ghc"
       hFlush stderr
@@ -265,7 +279,8 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
           OutDumpNoise | ownDump -> pure ()
           OutUnrecognised kind raw -> do
             emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stdout" [raw] (unrecognisedClassTag kind))
-            unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
+            -- Always forward unrecognised stdout lines verbatim for wrapper transparency (R-H10).
+            TIO.putStrLn sanOut >> hFlush stdout
           _ -> TIO.putStrLn sanOut >> hFlush stdout -- everything else, or a dump the user asked for
 
   -- The timing dump is ours to hide only if the user did not ask for it

@@ -134,7 +134,7 @@ import Buildr.Theme (ColorDepth (DepthMonochrome))
 import Buildr.View (ViewMode (ViewDashboard, ViewLinear, ViewPlain), isNoOpBuild)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities, threadDelay)
-import Control.Concurrent.Async (Async, async, cancel, wait, withAsync)
+import Control.Concurrent.Async (Async, cancel, wait, withAsync)
 import Control.Concurrent.MVar (modifyMVar_, newMVar, readMVar)
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless, void, when)
@@ -153,7 +153,7 @@ import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExi
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (takeDirectory, (</>))
-import System.IO (hFlush, hIsEOF, hIsTerminalDevice, stderr, stdin, stdout)
+import System.IO (hClose, hFlush, hIsEOF, hIsTerminalDevice, stderr, stdin, stdout)
 import System.Process
   ( CreateProcess (create_group, env, std_err, std_in, std_out, use_process_jobs)
   , ProcessHandle
@@ -257,7 +257,8 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           when (isJust upfront) (logEvent planEvent)
           mapM_ logEvent graphEvents
           let sockPath = sessionEndpoint sessDir
-              wrapBinDir = takeDirectory sessDir </> "bin"
+              -- Keep shim dir inside the exclusive 0700 session dir (R-H01).
+              wrapBinDir = sessDir </> "bin"
           reportedIpcRef <- newIORef False
           let reportIpcOnce wasCancelled rep = do
                 already <- atomicModifyIORef' reportedIpcRef (\b -> (True, b))
@@ -287,10 +288,15 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
               pure (mFound <|> Just p)
             Nothing -> findExecutable "ghc"
           let probeTarget = fromMaybe "ghc" mRealGhcPath
+          absWrapperCanon <- canonicalizePath absWrapperPath
           realGhcEnv <- case mRealGhcPath of
             Just p -> do
               absReal <- canonicalizePath p
-              pure [("BUILDR_REAL_GHC", absReal)]
+              if absReal == absWrapperCanon
+                then do
+                  TIO.hPutStrLn stderr ("buildr: BUILDR_REAL_GHC resolves to wrapper itself (" <> T.pack absReal <> "); refusing recursive invocation")
+                  pure []
+                else pure [("BUILDR_REAL_GHC", absReal)]
             Nothing -> pure []
 
           ghcPkgArgs <-
@@ -361,10 +367,6 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
                 ges <- discoverLocalUnitGraphs us
                 forM_ (pe : ges) $ \e -> modifyMVar_ modelVar (pure . (`applyEvent` e)) >> logEvent e
-              startPlanLoader =
-                if isJust upfront
-                  then pure Nothing
-                  else Just <$> async (deferredPlanLoader planBefore openWith)
               finalizePlan mLoader = do
                 mapM_ cancel mLoader
                 stillClosed <- planGateClosed gate
@@ -445,9 +447,14 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                   c <- readIORef cancelledRef
                                   pure (ec, c)
                                 Left _ -> do
-                                  _ <- timeout 2_000_000 (waitForProcess ph)
-                                  writeIORef childDoneRef True
-                                  pure (ExitFailure 130, True)
+                                  mEc <- timeout 2_000_000 (waitForProcess ph)
+                                  case mEc of
+                                    Just ec -> do
+                                      writeIORef childDoneRef True
+                                      pure (ec, True)
+                                    Nothing ->
+                                      -- Leave childDoneRef False so cleanupChild sends abort signals (R-H04).
+                                      pure (ExitFailure 130, True)
 
                               awaitBounded wasCancelled (wait cabalWorker)
                               when wasCancelled (cancel cabalWorker)
@@ -501,9 +508,13 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                 _ -> pure ()
                               pure (if wasCancelled then BuildRunCancelled else BuildCompleted code)
 
-                            cleanupChild (_, _, _, ph) = do
+                            cleanupChild (_, mHOut, mHErr, ph) = do
                               done <- readIORef childDoneRef
-                              unless done (forwardAbortSignals ph)
+                              unless done $ do
+                                forwardAbortSignals ph
+                                void (timeout 2_000_000 (waitForProcess ph))
+                              mapM_ (ignoreSync . hClose) mHOut
+                              mapM_ (ignoreSync . hClose) mHErr
 
                             drainStderr ref h = do
                               eof <- hIsEOF h
@@ -516,23 +527,23 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                         bracket (createProcess cabalProc) cleanupChild $ \case
                           (_, Just hOut, mErr, ph) -> do
                             mapM_ tolerantInput (hOut : maybe [] pure mErr)
-                            errWorker <- async $ mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr
-                            loader <- startPlanLoader
-                            cabalWorker <- async (readCabalStdout sanPol humanH gated hOut (if useBrick then ViewDashboard else viewMode) nonTtyNoteRef)
-                            res <- finalizeAndReport loader errWorker cabalWorker ph
-                            when useBrick $ do
-                              errs <- reverse <$> readIORef errBufRef
-                              forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
-                            pure res
+                            withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
+                              withAsync (unless (isJust upfront) (deferredPlanLoader planBefore openWith)) $ \loader ->
+                                withAsync (readCabalStdout sanPol humanH gated hOut (if useBrick then ViewDashboard else viewMode) nonTtyNoteRef) $ \cabalWorker -> do
+                                  res <- finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker cabalWorker ph
+                                  when useBrick $ do
+                                    errs <- reverse <$> readIORef errBufRef
+                                    forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
+                                  pure res
                           (_, Nothing, mErr, ph) -> do
-                            errWorker <- async $ mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr
-                            loader <- startPlanLoader
-                            noopWorker <- async (pure ())
-                            res <- finalizeAndReport loader errWorker noopWorker ph
-                            when useBrick $ do
-                              errs <- reverse <$> readIORef errBufRef
-                              forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
-                            pure res
+                            withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
+                              withAsync (unless (isJust upfront) (deferredPlanLoader planBefore openWith)) $ \loader ->
+                                withAsync (pure ()) $ \noopWorker -> do
+                                  res <- finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker noopWorker ph
+                                  when useBrick $ do
+                                    errs <- reverse <$> readIORef errBufRef
+                                    forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
+                                  pure res
 
               if useBrick
                 then do

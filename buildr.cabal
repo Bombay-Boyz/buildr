@@ -295,6 +295,7 @@ executable buildr-ghc
         buildr-protocol,
         buildr-render,
         containers,
+        directory,
         filepath,
         process,
         text
@@ -346,6 +347,7 @@ test-suite buildr-test
         Audit.Stress
         Audit.Tier1
         Audit.Tier2
+        Audit.Tier3
         Audit.Tufte
         TestPaths
     hs-source-dirs:   test

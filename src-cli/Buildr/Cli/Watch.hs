@@ -69,6 +69,7 @@ import System.Directory
   , getFileSize
   , getModificationTime
   , listDirectory
+  , pathIsSymbolicLink
   )
 import System.Exit (ExitCode (..))
 import System.FSNotify qualified as FSN
@@ -91,33 +92,49 @@ shouldIgnoreDirectory dir =
    in name `elem` [".git", "dist-newstyle", ".gemini", ".bgo", "_build", "dist", ".stack-work", "tmp"]
 
 -- | Recursively scans for source files in a directory and records their modification timestamps.
+-- Guards against symlink cycles and IO errors (R-H08).
 scanSourceModTimes :: FilePath -> IO (Map.Map FilePath UTCTime)
 scanSourceModTimes root = do
-  exists <- doesDirectoryExist root
-  if not exists
-    then pure Map.empty
-    else go root Map.empty
+  eExists <- tryIO (doesDirectoryExist root)
+  case eExists of
+    Right True -> go Set.empty root Map.empty
+    _ -> pure Map.empty
  where
-  go dir acc = do
-    entries <- listDirectory dir
-    foldM
-      ( \curAcc item -> do
-          let fullPath = dir </> item
-          isDir <- doesDirectoryExist fullPath
-          if isDir
-            then
-              if shouldIgnoreDirectory fullPath
-                then pure curAcc
-                else go fullPath curAcc
-            else
-              if isSourceFile fullPath
-                then do
-                  mtime <- getModificationTime fullPath
-                  pure (Map.insert fullPath mtime curAcc)
-                else pure curAcc
-      )
-      acc
-      entries
+  go visited dir acc = do
+    eCanon <- tryIO (canonicalizePath dir)
+    case eCanon of
+      Left _ -> pure acc
+      Right cd
+        | Set.member cd visited -> pure acc
+        | otherwise -> do
+            eEntries <- tryIO (listDirectory dir)
+            case eEntries of
+              Left _ -> pure acc
+              Right entries ->
+                let visited' = Set.insert cd visited
+                 in foldM
+                      ( \curAcc item -> do
+                          let fullPath = dir </> item
+                          eLink <- tryIO (pathIsSymbolicLink fullPath)
+                          case eLink of
+                            Right True -> pure curAcc
+                            Left _ -> pure curAcc
+                            Right False -> do
+                              eIsDir <- tryIO (doesDirectoryExist fullPath)
+                              case eIsDir of
+                                Right True
+                                  | shouldIgnoreDirectory fullPath -> pure curAcc
+                                  | otherwise -> go visited' fullPath curAcc
+                                Right False
+                                  | isSourceFile fullPath -> do
+                                      eMt <- tryIO (getModificationTime fullPath)
+                                      pure $ case eMt of
+                                        Right mtime -> Map.insert fullPath mtime curAcc
+                                        Left _ -> curAcc
+                                _ -> pure curAcc
+                      )
+                      acc
+                      entries
 
 -- | Purely checks if two file modification maps differ.
 hasFileChanges :: Map.Map FilePath UTCTime -> Map.Map FilePath UTCTime -> Bool
@@ -169,7 +186,8 @@ fingerprintFile fp = attempt (3 :: Int)
         | otherwise -> attempt (n - 1)
 
 -- | Recursively computes a content-aware snapshot of all watched files under @root@.
--- Reports 'SnapshotIncomplete' on directory/file errors or mid-read mutations.
+-- Guards against symlink cycles (R-H08) and reports 'SnapshotIncomplete' on
+-- directory/file errors or mid-read mutations.
 scanSourceSnapshot :: FilePath -> IO SnapshotResult
 scanSourceSnapshot root = do
   eExists <- tryIO (doesDirectoryExist root)
@@ -177,40 +195,66 @@ scanSourceSnapshot root = do
     Left ex -> pure (SnapshotIncomplete ("failed checking root " <> T.pack root <> ": " <> T.pack (displayException ex)))
     Right False -> pure (SnapshotComplete Map.empty)
     Right True -> do
-      r <- go root Map.empty
+      r <- go Set.empty root Map.empty
       pure $ case r of
         Left err -> SnapshotIncomplete err
         Right m -> SnapshotComplete m
  where
-  go dir acc = do
-    eEntries <- tryIO (listDirectory dir)
-    case eEntries of
-      Left ex -> pure (Left ("failed listing " <> T.pack dir <> ": " <> T.pack (displayException ex)))
-      Right entries -> foldM (step dir) (Right acc) entries
-  step _ (Left err) _ = pure (Left err)
-  step dir (Right curAcc) item = do
-    let fullPath = dir </> item
-    eIsDir <- tryIO (doesDirectoryExist fullPath)
-    case eIsDir of
-      Left ex -> pure (Left ("failed inspecting " <> T.pack fullPath <> ": " <> T.pack (displayException ex)))
-      Right True
-        | shouldIgnoreDirectory fullPath -> pure (Right curAcc)
-        | otherwise -> go fullPath curAcc
-      Right False
-        | not (isSourceFile fullPath) -> pure (Right curAcc)
+  go visited dir acc = do
+    eCanon <- tryIO (canonicalizePath dir)
+    case eCanon of
+      Left ex -> pure (Left ("failed canonicalizing " <> T.pack dir <> ": " <> T.pack (displayException ex)))
+      Right cd
+        | Set.member cd visited -> pure (Right acc)
         | otherwise -> do
-            efp <- fingerprintFile fullPath
-            pure $ case efp of
-              Left err -> Left err
-              Right Nothing -> Right curAcc
-              Right (Just f) -> Right (Map.insert fullPath f curAcc)
+            eEntries <- tryIO (listDirectory dir)
+            case eEntries of
+              Left ex -> pure (Left ("failed listing " <> T.pack dir <> ": " <> T.pack (displayException ex)))
+              Right entries -> foldM (step (Set.insert cd visited) dir) (Right acc) entries
+  step _ _ (Left err) _ = pure (Left err)
+  step visited dir (Right curAcc) item = do
+    let fullPath = dir </> item
+    eLink <- tryIO (pathIsSymbolicLink fullPath)
+    case eLink of
+      Right True -> pure (Right curAcc)
+      Left ex -> pure (Left ("failed checking symlink " <> T.pack fullPath <> ": " <> T.pack (displayException ex)))
+      Right False -> do
+        eIsDir <- tryIO (doesDirectoryExist fullPath)
+        case eIsDir of
+          Left ex -> pure (Left ("failed inspecting " <> T.pack fullPath <> ": " <> T.pack (displayException ex)))
+          Right True
+            | shouldIgnoreDirectory fullPath -> pure (Right curAcc)
+            | otherwise -> go visited fullPath curAcc
+          Right False
+            | not (isSourceFile fullPath) -> pure (Right curAcc)
+            | otherwise -> do
+                efp <- fingerprintFile fullPath
+                pure $ case efp of
+                  Left err -> Left err
+                  Right Nothing -> Right curAcc
+                  Right (Just f) -> Right (Map.insert fullPath f curAcc)
 
 -- | Incrementally refreshes a single changed path inside an existing snapshot,
 -- avoiding a full recursive tree scan on every OS file event.
--- Handles creations, edits (including same-mtime edits via FNV-1a), and deletions.
+-- Handles creations, edits (including same-mtime edits via FNV-1a), deletions,
+-- and directory add/delete/rename events (R-H09).
 applyPathUpdate :: Map.Map FilePath FileFingerprint -> FilePath -> IO SnapshotResult
 applyPathUpdate prev fp
-  | not (isSourceFile fp) = pure (SnapshotComplete prev)
+  | shouldIgnoreDirectory fp = pure (SnapshotComplete prev)
+  | not (isSourceFile fp) = do
+      eIsDir <- tryIO (doesDirectoryExist fp)
+      let prefix = T.pack (normalise fp <> "/")
+          matchingOld = Map.filterWithKey (\k _ -> normalise k == normalise fp || prefix `T.isPrefixOf` T.pack (normalise k)) prev
+          withoutOld = Map.difference prev matchingOld
+      case eIsDir of
+        Right True -> do
+          subSnap <- scanSourceSnapshot fp
+          pure $ case subSnap of
+            SnapshotComplete m -> SnapshotComplete (Map.union m withoutOld)
+            SnapshotIncomplete err -> SnapshotIncomplete err
+        _
+          | not (Map.null matchingOld) -> pure (SnapshotComplete withoutOld)
+          | otherwise -> pure (SnapshotComplete prev)
   | otherwise = do
       eIsDir <- tryIO (doesDirectoryExist fp)
       case eIsDir of
