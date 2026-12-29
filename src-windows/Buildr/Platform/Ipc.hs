@@ -23,6 +23,7 @@ import Buildr.Platform.Win32
   , c_GetCurrentProcessId
   , c_GetOverlappedResultErr
   , c_GetOverlappedResultNowErr
+  , c_PeekNamedPipeErr
   , c_ReadFileErr
   , c_ResetEvent
   , c_SetEvent
@@ -37,7 +38,7 @@ import Control.Monad (replicateM, unless, when)
 import Data.Bits ((.|.))
 import Data.ByteString qualified as BS
 import Data.Char (toLower)
-import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isInfixOf)
 import Data.Word (Word32, Word64)
 import Foreign.C.Types (CULong)
@@ -130,11 +131,43 @@ createManualEvent = do
     then ioError (userError "CreateEventW failed")
     else pure ev
 
+-- | Peeks a Named Pipe handle without consuming data, returning
+-- @(succeeded, bytesAvailable, lastError)@.
+peekPipeStatus :: HANDLE -> IO (Bool, Word32, Word32)
+peekPipeStatus handle_ =
+  alloca $ \(availPtr :: Ptr CULong) ->
+    alloca $ \(errPtr :: Ptr Word32) -> do
+      poke availPtr 0
+      poke errPtr 0
+      ok <- c_PeekNamedPipeErr handle_ availPtr errPtr
+      avail <- fromIntegral <$> peek availPtr
+      err <- peek errPtr
+      pure (ok /= 0, avail, err)
+
 -- | Reads up to 4096 bytes from an overlapped Named Pipe handle with 0% idle
 -- CPU while waiting. Cancels pending kernel I/O safely before releasing stack
 -- buffers if an async exception interrupts the read.
-recvPipe :: HANDLE -> IO BS.ByteString
-recvPipe handle_ =
+recvPipe :: IORef Bool -> HANDLE -> IO BS.ByteString
+recvPipe firstRef handle_ = do
+  isFirst <- readIORef firstRef
+  writeIORef firstRef False
+  let finishChunk bs errCode
+        | isFirst && BS.null bs = do
+            (pOk, avail, pErr) <- peekPipeStatus handle_
+            hPutStrLn
+              stderr
+              ( "buildr-ipc: first read returned EOF (err="
+                  <> show errCode
+                  <> ", peekOk="
+                  <> show pOk
+                  <> ", avail="
+                  <> show avail
+                  <> ", peekErr="
+                  <> show pErr
+                  <> ")"
+              )
+            pure BS.empty
+        | otherwise = pure bs
   bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
     allocaBytes 4096 $ \buf ->
       alloca $ \(nReadPtr :: Ptr CULong) ->
@@ -145,14 +178,14 @@ recvPipe handle_ =
             poke errPtr 0
             ok <- c_ReadFileErr handle_ buf 4096 nReadPtr ov errPtr
             if ok /= 0
-              then readChunk buf nReadPtr
+              then readChunk buf nReadPtr >>= (`finishChunk` (0 :: Word32))
               else do
                 e <- peek errPtr
                 case e of
-                  234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
-                  109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
-                  233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
-                  997 -> waitRead ev buf nReadPtr errPtr ov -- ERROR_IO_PENDING
+                  234 -> readChunk buf nReadPtr >>= (`finishChunk` e) -- ERROR_MORE_DATA
+                  109 -> finishChunk BS.empty e -- ERROR_BROKEN_PIPE (true EOF)
+                  233 -> finishChunk BS.empty e -- ERROR_PIPE_NOT_CONNECTED (EOF)
+                  997 -> waitRead finishChunk ev buf nReadPtr errPtr ov -- ERROR_IO_PENDING
                   _ -> ioError (userError ("ReadFile failed: " <> show e))
  where
   readChunk buf nReadPtr = do
@@ -166,7 +199,7 @@ recvPipe handle_ =
     poke errPtr 0
     _ <- c_GetOverlappedResultErr handle_ ov nReadPtr 1 errPtr
     pure ()
-  waitRead ev buf nReadPtr errPtr ov =
+  waitRead finishChunk ev buf nReadPtr errPtr ov =
     let loop = do
           w <- c_WaitForSingleObject ev 25
           if w == 258 -- WAIT_TIMEOUT: check for AsyncCancelled promptly (<= 25 ms)
@@ -176,13 +209,13 @@ recvPipe handle_ =
               poke errPtr 0
               ok <- c_GetOverlappedResultNowErr handle_ ov nReadPtr 0 errPtr
               if ok /= 0
-                then readChunk buf nReadPtr
+                then readChunk buf nReadPtr >>= (`finishChunk` (0 :: Word32))
                 else do
                   e <- peek errPtr
                   case e of
-                    234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
-                    109 -> pure BS.empty -- ERROR_BROKEN_PIPE
-                    233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED
+                    234 -> readChunk buf nReadPtr >>= (`finishChunk` e) -- ERROR_MORE_DATA
+                    109 -> finishChunk BS.empty e -- ERROR_BROKEN_PIPE
+                    233 -> finishChunk BS.empty e -- ERROR_PIPE_NOT_CONNECTED
                     _ -> ioError (userError ("GetOverlappedResult(read) failed: " <> show e))
      in loop `onException` cancelPending ov nReadPtr errPtr
 
@@ -200,7 +233,7 @@ listenEndpoint name = do
   let initialPool = firstH : restH
   pendingRef <- newIORef initialPool
   let waitReady = pure ()
-      cancelConnect handle_ ov = uninterruptibleMask_ $ do
+      cancelConnect label handle_ ov = uninterruptibleMask_ $ do
         _ <- c_CancelIoEx handle_ ov
         alloca $ \(nPtr :: Ptr CULong) ->
           alloca $ \(errPtr :: Ptr Word32) -> do
@@ -211,9 +244,41 @@ listenEndpoint name = do
               then pure True
               else do
                 e <- peek errPtr
-                pure (e == 535 || e == 232 || e == 109 || e == 234)
+                if e == 535 || e == 232 || e == 109 || e == 234
+                  then pure True
+                  else do
+                    (pOk, avail, pErr) <- peekPipeStatus handle_
+                    if pOk && avail > 0
+                      then do
+                        hPutStrLn
+                          stderr
+                          ( "buildr-ipc: "
+                              <> label
+                              <> " recovered buffered pipe after cancel (err="
+                              <> show e
+                              <> ", avail="
+                              <> show avail
+                              <> ")"
+                          )
+                        pure True
+                      else do
+                        when (e /= 995 || (pOk && avail == 0) || (pErr /= 230 && pErr /= 233 && pErr /= 0)) $
+                          hPutStrLn
+                            stderr
+                            ( "buildr-ipc: "
+                                <> label
+                                <> " cancel saw err="
+                                <> show e
+                                <> " peekOk="
+                                <> show pOk
+                                <> " avail="
+                                <> show avail
+                                <> " peekErr="
+                                <> show pErr
+                            )
+                        pure False
       -- Checks if a handle already has a client (or completed immediately)
-      -- without blocking. Returns Right (Just True) if connected, Right (Just False)
+      -- without blocking. Returns Right True if connected, Right False
       -- if still listening (cancelled cleanly), or Left on unexpected failure.
       tryConnectNow handle_ =
         withOverlapped acceptEvent $ \ov ->
@@ -221,7 +286,7 @@ listenEndpoint name = do
             _ <- c_ResetEvent acceptEvent
             poke errPtr 0
             ok <- c_ConnectNamedPipeErr handle_ ov errPtr
-            if ok
+            if ok /= 0
               then pure (Right True)
               else do
                 e <- peek errPtr
@@ -230,9 +295,37 @@ listenEndpoint name = do
                   232 -> pure (Right True) -- ERROR_NO_DATA (client wrote & closed)
                   109 -> pure (Right True) -- ERROR_BROKEN_PIPE (client wrote & closed)
                   997 -> do -- ERROR_IO_PENDING: cancel and check if client sneaked in
-                    snuck <- cancelConnect handle_ ov
+                    snuck <- cancelConnect "drain" handle_ ov
                     pure (Right snuck)
-                  _ -> pure (Left (userError ("ConnectNamedPipe(drain) failed: " <> show e)))
+                  _ -> do
+                    (pOk, avail, pErr) <- peekPipeStatus handle_
+                    if pOk && avail > 0
+                      then do
+                        hPutStrLn
+                          stderr
+                          ( "buildr-ipc: drain recovered buffered pipe (connectErr="
+                              <> show e
+                              <> ", avail="
+                              <> show avail
+                              <> ")"
+                          )
+                        pure (Right True)
+                      else
+                        pure
+                          ( Left
+                              ( userError
+                                  ( "ConnectNamedPipe(drain) failed: "
+                                      <> show e
+                                      <> " (peekOk="
+                                      <> show pOk
+                                      <> ", avail="
+                                      <> show avail
+                                      <> ", peekErr="
+                                      <> show pErr
+                                      <> ")"
+                                  )
+                              )
+                          )
       -- Blocks on a single handle until either a client connects or stopEvent fires.
       awaitConnect handle_ =
         withOverlapped acceptEvent $ \ov ->
@@ -240,7 +333,7 @@ listenEndpoint name = do
             _ <- c_ResetEvent acceptEvent
             poke errPtr 0
             ok <- c_ConnectNamedPipeErr handle_ ov errPtr
-            if ok
+            if ok /= 0
               then pure (Right True)
               else do
                 e <- peek errPtr
@@ -254,7 +347,7 @@ listenEndpoint name = do
                             c_WaitForMultipleObjects 2 arr 0 0xFFFFFFFF
                           case w of
                             0 -> do -- stopEvent signalled: cancel pending accept, keep handle if client sneaked in
-                              snuck <- cancelConnect handle_ ov
+                              snuck <- cancelConnect "accept" handle_ ov
                               pure (Right snuck)
                             1 -> do -- acceptEvent signalled: client connected
                               alloca $ \(nPtr :: Ptr CULong) -> do
@@ -269,14 +362,29 @@ listenEndpoint name = do
                                       535 -> pure (Right True)
                                       232 -> pure (Right True)
                                       109 -> pure (Right True)
-                                      995 -> pure (Right False) -- ERROR_OPERATION_ABORTED
+                                      995 -> do
+                                        (pOk, avail, pErr) <- peekPipeStatus handle_
+                                        if pOk && avail > 0
+                                          then pure (Right True)
+                                          else do
+                                            hPutStrLn
+                                              stderr
+                                              ( "buildr-ipc: accept aborted (995, peekOk="
+                                                  <> show pOk
+                                                  <> ", avail="
+                                                  <> show avail
+                                                  <> ", peekErr="
+                                                  <> show pErr
+                                                  <> ")"
+                                              )
+                                            pure (Right False) -- ERROR_OPERATION_ABORTED
                                       _ -> pure (Left (userError ("GetOverlappedResult(accept) failed: " <> show e2)))
                             _ -> do
                               -- Explicitly cancel pending overlapped ConnectNamedPipe before
                               -- withOverlapped frees stack OVERLAPPED memory (R-C01).
-                              _ <- cancelConnect handle_ ov
+                              _ <- cancelConnect "wait-err" handle_ ov
                               pure (Left (userError ("WaitForMultipleObjects failed: " <> show w)))
-                    waitLoop `onException` cancelConnect handle_ ov
+                    waitLoop `onException` cancelConnect "exc" handle_ ov
                   _ -> pure (Left (userError ("ConnectNamedPipe failed: " <> show e)))
       -- Always enqueue newly created instances into pendingRef, even if stoppingRef
       -- flipped True mid-creation, so drainOne never drops a client that connected
@@ -290,8 +398,9 @@ listenEndpoint name = do
             case nextE of
               Right nextH -> atomicModifyIORef' pendingRef (\q -> (q <> [nextH], ()))
               Left _ -> pure ()
-      wrapAccepted handle_ =
-        pure (PlatformConn (recvPipe handle_) (ignoreSync (closeHandle handle_)))
+      wrapAccepted handle_ = do
+        firstRef <- newIORef True
+        pure (PlatformConn (recvPipe firstRef handle_) (ignoreSync (closeHandle handle_)))
       acceptOne = acceptOneRetry (0 :: Int)
       acceptOneRetry consecErrs = do
         stopping0 <- readIORef stoppingRef
@@ -309,7 +418,10 @@ listenEndpoint name = do
                 (ensurePool >> Just <$> wrapAccepted h) `onException` requeue
               Right False -> do
                 requeue
-                pure Nothing
+                stoppingNow <- readIORef stoppingRef
+                if stoppingNow
+                  then pure Nothing
+                  else acceptOneRetry consecErrs
               Left err -> do
                 hPutStrLn stderr ("buildr-ipc: " <> displayException err)
                 ignoreSync (closeHandle h)

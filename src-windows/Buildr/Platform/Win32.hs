@@ -42,6 +42,7 @@ module Buildr.Platform.Win32
   , c_CancelIoEx
   , c_GetOverlappedResultErr
   , c_GetOverlappedResultNowErr
+  , c_PeekNamedPipeErr
 
     -- * Process Identity & Owner-Only Security Attributes
   , c_GetCurrentProcessId
@@ -89,7 +90,7 @@ foreign import capi safe "windows.h FlushFileBuffers"
   c_FlushFileBuffers :: HANDLE -> IO CInt
 
 foreign import ccall unsafe "buildr_connect_named_pipe"
-  c_ConnectNamedPipeErr :: HANDLE -> Ptr () -> Ptr Word32 -> IO Bool
+  c_ConnectNamedPipeErr :: HANDLE -> Ptr () -> Ptr Word32 -> IO CInt
 
 foreign import ccall unsafe "buildr_read_file"
   c_ReadFileErr :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> Ptr Word32 -> IO CInt
@@ -123,6 +124,9 @@ foreign import ccall safe "buildr_get_overlapped_result"
 
 foreign import ccall unsafe "buildr_get_overlapped_result"
   c_GetOverlappedResultNowErr :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> Ptr Word32 -> IO CInt
+
+foreign import ccall unsafe "buildr_peek_named_pipe"
+  c_PeekNamedPipeErr :: HANDLE -> Ptr CULong -> Ptr Word32 -> IO CInt
 
 foreign import capi "windows.h GetCurrentProcessId"
   c_GetCurrentProcessId :: IO Word32

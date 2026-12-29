@@ -32,4 +32,14 @@ BOOL buildr_get_overlapped_result(HANDLE h, LPOVERLAPPED ov, LPDWORD nbytes, BOO
     *out_err = ok ? 0 : GetLastError();
     return ok;
 }
+
+BOOL buildr_peek_named_pipe(HANDLE h, LPDWORD avail, DWORD *out_err) {
+    DWORD n = 0;
+    BOOL ok = PeekNamedPipe(h, NULL, 0, NULL, &n, NULL);
+    if (avail) {
+        *avail = n;
+    }
+    *out_err = ok ? 0 : GetLastError();
+    return ok;
+}
 #endif
