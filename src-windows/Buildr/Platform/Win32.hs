@@ -30,9 +30,9 @@ module Buildr.Platform.Win32
   , c_FlushFileBuffers
 
     -- * Named Pipes & Overlapped I/O
-  , c_ConnectNamedPipe
-  , c_ReadFile
-  , c_WriteFile
+  , c_ConnectNamedPipeErr
+  , c_ReadFileErr
+  , c_WriteFileErr
   , c_GetLastError
   , c_CreateEventW
   , c_SetEvent
@@ -40,8 +40,8 @@ module Buildr.Platform.Win32
   , c_WaitForSingleObject
   , c_WaitForMultipleObjects
   , c_CancelIoEx
-  , c_GetOverlappedResult
-  , c_GetOverlappedResultNow
+  , c_GetOverlappedResultErr
+  , c_GetOverlappedResultNowErr
 
     -- * Process Identity & Owner-Only Security Attributes
   , c_GetCurrentProcessId
@@ -88,14 +88,14 @@ foreign import capi unsafe "windows.h CreateFileW"
 foreign import capi safe "windows.h FlushFileBuffers"
   c_FlushFileBuffers :: HANDLE -> IO CInt
 
-foreign import capi unsafe "windows.h ConnectNamedPipe"
-  c_ConnectNamedPipe :: HANDLE -> Ptr () -> IO Bool
+foreign import ccall unsafe "buildr_connect_named_pipe"
+  c_ConnectNamedPipeErr :: HANDLE -> Ptr () -> Ptr Word32 -> IO Bool
 
-foreign import capi unsafe "windows.h ReadFile"
-  c_ReadFile :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> IO CInt
+foreign import ccall unsafe "buildr_read_file"
+  c_ReadFileErr :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> Ptr Word32 -> IO CInt
 
-foreign import capi unsafe "windows.h WriteFile"
-  c_WriteFile :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> IO CInt
+foreign import ccall unsafe "buildr_write_file"
+  c_WriteFileErr :: HANDLE -> Ptr () -> Word32 -> Ptr CULong -> Ptr () -> Ptr Word32 -> IO CInt
 
 foreign import capi unsafe "windows.h GetLastError"
   c_GetLastError :: IO Word32
@@ -118,11 +118,11 @@ foreign import capi safe "windows.h WaitForMultipleObjects"
 foreign import capi unsafe "windows.h CancelIoEx"
   c_CancelIoEx :: HANDLE -> Ptr () -> IO CInt
 
-foreign import capi safe "windows.h GetOverlappedResult"
-  c_GetOverlappedResult :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> IO CInt
+foreign import ccall safe "buildr_get_overlapped_result"
+  c_GetOverlappedResultErr :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> Ptr Word32 -> IO CInt
 
-foreign import capi unsafe "windows.h GetOverlappedResult"
-  c_GetOverlappedResultNow :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> IO CInt
+foreign import ccall unsafe "buildr_get_overlapped_result"
+  c_GetOverlappedResultNowErr :: HANDLE -> Ptr () -> Ptr CULong -> CInt -> Ptr Word32 -> IO CInt
 
 foreign import capi "windows.h GetCurrentProcessId"
   c_GetCurrentProcessId :: IO Word32

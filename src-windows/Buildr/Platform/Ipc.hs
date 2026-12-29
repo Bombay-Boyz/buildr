@@ -18,21 +18,20 @@ import Buildr.Error (IpcError (..))
 import Buildr.Exception (ignoreSync, renderException, trySync)
 import Buildr.Platform.Win32
   ( c_CancelIoEx
-  , c_ConnectNamedPipe
+  , c_ConnectNamedPipeErr
   , c_CreateEventW
   , c_GetCurrentProcessId
-  , c_GetLastError
-  , c_GetOverlappedResult
-  , c_GetOverlappedResultNow
-  , c_ReadFile
+  , c_GetOverlappedResultErr
+  , c_GetOverlappedResultNowErr
+  , c_ReadFileErr
   , c_ResetEvent
   , c_SetEvent
   , c_WaitForMultipleObjects
   , c_WaitForSingleObject
-  , c_WriteFile
+  , c_WriteFileErr
   , withOwnerOnlySecurityAttributes
   )
-import Control.Concurrent (runInBoundThread, threadDelay)
+import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, allowInterrupt, bracket, displayException, fromException, onException, throwIO, uninterruptibleMask_)
 import Control.Monad (replicateM, unless, when)
 import Data.Bits ((.|.))
@@ -136,23 +135,24 @@ createManualEvent = do
 -- buffers if an async exception interrupts the read.
 recvPipe :: HANDLE -> IO BS.ByteString
 recvPipe handle_ =
-  runInBoundThread $
-    bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
-      allocaBytes 4096 $ \buf ->
-        alloca $ \(nReadPtr :: Ptr CULong) ->
+  bracket createManualEvent (ignoreSync . closeHandle) $ \ev ->
+    allocaBytes 4096 $ \buf ->
+      alloca $ \(nReadPtr :: Ptr CULong) ->
+        alloca $ \(errPtr :: Ptr Word32) ->
           withOverlapped ev $ \ov -> do
             _ <- c_ResetEvent ev
             poke nReadPtr 0
-            ok <- c_ReadFile handle_ buf 4096 nReadPtr ov
+            poke errPtr 0
+            ok <- c_ReadFileErr handle_ buf 4096 nReadPtr ov errPtr
             if ok /= 0
               then readChunk buf nReadPtr
               else do
-                e <- c_GetLastError
+                e <- peek errPtr
                 case e of
                   234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
                   109 -> pure BS.empty -- ERROR_BROKEN_PIPE (true EOF)
                   233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED (EOF)
-                  997 -> waitRead ev buf nReadPtr ov -- ERROR_IO_PENDING
+                  997 -> waitRead ev buf nReadPtr errPtr ov -- ERROR_IO_PENDING
                   _ -> ioError (userError ("ReadFile failed: " <> show e))
  where
   readChunk buf nReadPtr = do
@@ -160,29 +160,31 @@ recvPipe handle_ =
     if n > 0
       then BS.packCStringLen (castPtr buf, n)
       else pure BS.empty
-  cancelPending ov nReadPtr = uninterruptibleMask_ $ do
+  cancelPending ov nReadPtr errPtr = uninterruptibleMask_ $ do
     _ <- c_CancelIoEx handle_ ov
     poke nReadPtr 0
-    _ <- c_GetOverlappedResult handle_ ov nReadPtr 1
+    poke errPtr 0
+    _ <- c_GetOverlappedResultErr handle_ ov nReadPtr 1 errPtr
     pure ()
-  waitRead ev buf nReadPtr ov =
+  waitRead ev buf nReadPtr errPtr ov =
     let loop = do
           w <- c_WaitForSingleObject ev 25
           if w == 258 -- WAIT_TIMEOUT: check for AsyncCancelled promptly (<= 25 ms)
             then allowInterrupt >> loop
             else do
               poke nReadPtr 0
-              ok <- c_GetOverlappedResultNow handle_ ov nReadPtr 0
+              poke errPtr 0
+              ok <- c_GetOverlappedResultNowErr handle_ ov nReadPtr 0 errPtr
               if ok /= 0
                 then readChunk buf nReadPtr
                 else do
-                  e <- c_GetLastError
+                  e <- peek errPtr
                   case e of
                     234 -> readChunk buf nReadPtr -- ERROR_MORE_DATA
                     109 -> pure BS.empty -- ERROR_BROKEN_PIPE
                     233 -> pure BS.empty -- ERROR_PIPE_NOT_CONNECTED
                     _ -> ioError (userError ("GetOverlappedResult(read) failed: " <> show e))
-     in loop `onException` cancelPending ov nReadPtr
+     in loop `onException` cancelPending ov nReadPtr errPtr
 
 -- | Listener for a Named Pipe using @FILE_FLAG_OVERLAPPED@ + @WaitForMultipleObjects@
 -- (0% idle CPU, instant wakeup via manual-reset stop event), a pre-created pool
@@ -198,28 +200,31 @@ listenEndpoint name = do
   let initialPool = firstH : restH
   pendingRef <- newIORef initialPool
   let waitReady = pure ()
-      cancelConnect handle_ ov = uninterruptibleMask_ $ runInBoundThread $ do
+      cancelConnect handle_ ov = uninterruptibleMask_ $ do
         _ <- c_CancelIoEx handle_ ov
-        alloca $ \(nPtr :: Ptr CULong) -> do
-          poke nPtr 0
-          ok <- c_GetOverlappedResult handle_ ov nPtr 1
-          if ok /= 0
-            then pure True
-            else do
-              e <- c_GetLastError
-              pure (e == 535 || e == 232 || e == 109 || e == 234)
+        alloca $ \(nPtr :: Ptr CULong) ->
+          alloca $ \(errPtr :: Ptr Word32) -> do
+            poke nPtr 0
+            poke errPtr 0
+            ok <- c_GetOverlappedResultErr handle_ ov nPtr 1 errPtr
+            if ok /= 0
+              then pure True
+              else do
+                e <- peek errPtr
+                pure (e == 535 || e == 232 || e == 109 || e == 234)
       -- Checks if a handle already has a client (or completed immediately)
       -- without blocking. Returns Right (Just True) if connected, Right (Just False)
       -- if still listening (cancelled cleanly), or Left on unexpected failure.
       tryConnectNow handle_ =
-        runInBoundThread $
-          withOverlapped acceptEvent $ \ov -> do
+        withOverlapped acceptEvent $ \ov ->
+          alloca $ \(errPtr :: Ptr Word32) -> do
             _ <- c_ResetEvent acceptEvent
-            ok <- c_ConnectNamedPipe handle_ ov
+            poke errPtr 0
+            ok <- c_ConnectNamedPipeErr handle_ ov errPtr
             if ok
               then pure (Right True)
               else do
-                e <- c_GetLastError
+                e <- peek errPtr
                 case e of
                   535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
                   232 -> pure (Right True) -- ERROR_NO_DATA (client wrote & closed)
@@ -230,14 +235,15 @@ listenEndpoint name = do
                   _ -> pure (Left (userError ("ConnectNamedPipe(drain) failed: " <> show e)))
       -- Blocks on a single handle until either a client connects or stopEvent fires.
       awaitConnect handle_ =
-        runInBoundThread $
-          withOverlapped acceptEvent $ \ov -> do
+        withOverlapped acceptEvent $ \ov ->
+          alloca $ \(errPtr :: Ptr Word32) -> do
             _ <- c_ResetEvent acceptEvent
-            ok <- c_ConnectNamedPipe handle_ ov
+            poke errPtr 0
+            ok <- c_ConnectNamedPipeErr handle_ ov errPtr
             if ok
               then pure (Right True)
               else do
-                e <- c_GetLastError
+                e <- peek errPtr
                 case e of
                   535 -> pure (Right True) -- ERROR_PIPE_CONNECTED
                   232 -> pure (Right True) -- ERROR_NO_DATA
@@ -253,11 +259,12 @@ listenEndpoint name = do
                             1 -> do -- acceptEvent signalled: client connected
                               alloca $ \(nPtr :: Ptr CULong) -> do
                                 poke nPtr 0
-                                res <- c_GetOverlappedResultNow handle_ ov nPtr 0
+                                poke errPtr 0
+                                res <- c_GetOverlappedResultNowErr handle_ ov nPtr 0 errPtr
                                 if res /= 0
                                   then pure (Right True)
                                   else do
-                                    e2 <- c_GetLastError
+                                    e2 <- peek errPtr
                                     case e2 of
                                       535 -> pure (Right True)
                                       232 -> pure (Right True)
@@ -375,18 +382,21 @@ openConnOnce name = do
   let writeAll bs = BS.useAsCStringLen bs $ \(ptr, len) ->
         go (castPtr ptr) len
       go _ 0 = pure ()
-      go p remaining = runInBoundThread $ alloca $ \(writtenPtr :: Ptr CULong) -> do
-        poke writtenPtr 0
-        ok <- c_WriteFile h p (fromIntegral (min remaining 65536)) writtenPtr nullPtr
-        if ok == 0
-          then do
-            e <- c_GetLastError
-            ioError (userError ("WriteFile failed: " <> show e))
-          else do
-            n <- fromIntegral <$> peek writtenPtr
-            if n <= 0
-              then ioError (userError "WriteFile wrote 0 bytes")
-              else go (p `plusPtr` n) (remaining - n)
+      go p remaining =
+        alloca $ \(writtenPtr :: Ptr CULong) ->
+          alloca $ \(errPtr :: Ptr Word32) -> do
+            poke writtenPtr 0
+            poke errPtr 0
+            ok <- c_WriteFileErr h p (fromIntegral (min remaining 65536)) writtenPtr nullPtr errPtr
+            if ok == 0
+              then do
+                e <- peek errPtr
+                ioError (userError ("WriteFile failed: " <> show e))
+              else do
+                n <- fromIntegral <$> peek writtenPtr
+                if n <= 0
+                  then ioError (userError "WriteFile wrote 0 bytes")
+                  else go (p `plusPtr` n) (remaining - n)
   pure (writeAll, ignoreSync (closeHandle h))
 
 -- | Connects to a Windows Named Pipe endpoint, retrying on ERROR_PIPE_BUSY
