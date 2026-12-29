@@ -34,30 +34,43 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T (pack, strip, unpack)
 import System.Directory
-  ( canonicalizePath
+  ( Permissions (executable)
+  , canonicalizePath
   , doesFileExist
   , exeExtension
   , findExecutable
   , getCurrentDirectory
+  , getPermissions
   )
 import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (ExitSuccess))
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (splitDirectories, takeDirectory, (</>))
 import System.Process (readProcessWithExitCode)
+import System.Timeout (timeout)
 import Text.Read (readMaybe)
+
+-- | Checks whether a path exists and has its executable permission bit set (R-M12).
+isExecutableFile :: FilePath -> IO Bool
+isExecutableFile p = do
+  exists <- doesFileExist p
+  if not exists
+    then pure False
+    else do
+      ePerms <- tryIO (getPermissions p)
+      pure (either (const False) executable ePerms)
 
 -- | Safely resolves the absolute canonical path to companion binaries (e.g. buildr-ghc, cabal-buildr).
 -- 1. Searches the directory containing the currently executing buildr binary.
 -- 2. Checks standard System PATH.
--- 3. Recursively inspects parent dist-newstyle directories if in developer mode.
+-- 3. Inspects ancestor @dist-newstyle@ directories only if in developer mode (R-M12).
 resolveCompanionBinary :: String -> IO FilePath
 resolveCompanionBinary binaryName = do
   currentExe <- getExecutablePath
   exeDir <- canonicalizePath (takeDirectory currentExe)
   let exeName = binaryName <> exeExtension
       siblingPath = exeDir </> exeName
-  siblingExists <- doesFileExist siblingPath
-  if siblingExists
+  siblingOk <- isExecutableFile siblingPath
+  if siblingOk
     then canonicalizePath siblingPath
     else do
       mPath <- findExecutable binaryName
@@ -69,26 +82,25 @@ resolveCompanionBinary binaryName = do
             Just p -> canonicalizePath p
             Nothing -> pure exeName
  where
-  findInDistNewstyle dir name exeName = do
-    let parent = takeDirectory dir
-    if parent == dir
-      then pure Nothing
-      else do
-        let c1 = parent </> name </> exeName
-            c2 = parent </> name </> "build" </> name </> exeName
-            c3 = parent </> "x" </> name </> "build" </> name </> exeName
-        e1 <- doesFileExist c1
-        if e1
-          then pure (Just c1)
+  findInDistNewstyle dir name exeName
+    | "dist-newstyle" `notElem` splitDirectories dir = pure Nothing
+    | otherwise = do
+        let parent = takeDirectory dir
+        if parent == dir
+          then pure Nothing
           else do
-            e2 <- doesFileExist c2
-            if e2
-              then pure (Just c2)
-              else do
-                e3 <- doesFileExist c3
-                if e3
-                  then pure (Just c3)
-                  else findInDistNewstyle parent name exeName
+            let cands =
+                  [ parent </> name </> exeName
+                  , parent </> name </> "build" </> name </> exeName
+                  , parent </> "x" </> name </> "build" </> name </> exeName
+                  ]
+            firstExe cands >>= \case
+              Just p -> pure (Just p)
+              Nothing -> findInDistNewstyle parent name exeName
+  firstExe [] = pure Nothing
+  firstExe (c : cs) = do
+    ok <- isExecutableFile c
+    if ok then pure (Just c) else firstExe cs
 
 -- | Real toolchain identity used to key timing history.
 data HistoryCtx = HistoryCtx
@@ -111,11 +123,10 @@ detectHistoryCtx cabalArgs = do
 
 toolVersion :: String -> IO Text
 toolVersion tool = do
-  r <- tryIO (readProcessWithExitCode tool ["--numeric-version"] "")
+  r <- tryIO (timeout 10_000_000 (readProcessWithExitCode tool ["--numeric-version"] ""))
   pure $ case r of
-    Right (ExitSuccess, out, _) | (w : _) <- words out -> T.pack w
-    Right _ -> "unknown"
-    Left _ -> "unknown"
+    Right (Just (ExitSuccess, out, _)) | (w : _) <- words out -> T.pack w
+    _ -> "unknown"
 
 -- | The optimisation level the user asked for, if any; last flag wins.
 optLevelFromArgs :: [String] -> Text
@@ -201,11 +212,12 @@ parseGhcInfo infoText =
 probeGhcCapabilities :: IO GhcCapabilities
 probeGhcCapabilities = probeGhcCapabilitiesFor "ghc"
 
--- | Probes a specific GHC binary path via @\<ghc\> --info@. Total; never throws.
+-- | Probes a specific GHC binary path via @\<ghc\> --info@ with a 10s timeout. Total; never throws (R-L03).
 probeGhcCapabilitiesFor :: FilePath -> IO GhcCapabilities
 probeGhcCapabilitiesFor ghcBin = do
-  r <- tryIO (readProcessWithExitCode ghcBin ["--info"] "")
+  r <- tryIO (timeout 10_000_000 (readProcessWithExitCode ghcBin ["--info"] ""))
   pure $ case r of
-    Right (ExitSuccess, out, _) -> parseGhcInfo (T.pack out)
-    Right _ -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc --info exited non-zero")
+    Right (Just (ExitSuccess, out, _)) -> parseGhcInfo (T.pack out)
+    Right Nothing -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc --info timed out after 10s")
+    Right (Just _) -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc --info exited non-zero")
     Left _ -> GhcCapabilities "unknown" False False False (SupportUnknown "ghc not found on PATH")

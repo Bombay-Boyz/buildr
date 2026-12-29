@@ -64,11 +64,13 @@ import Buildr.Terminal.Sanitize
 import Buildr.Theme (ColorDepth (DepthMonochrome))
 import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
-import Control.Exception (bracket, finally)
+import Control.Exception (bracket, finally, onException)
 import Control.Monad (forM_, unless, void, when)
 import Data.Int (Int64)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -79,7 +81,7 @@ import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv
 import System.Exit (ExitCode (..), exitWith)
 import System.FilePath (dropExtension, isPathSeparator, normalise)
 import System.IO (Handle, hClose, hFlush, hIsEOF, stderr, stdout)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, terminateProcess, waitForProcess)
 
 -- | Query flags that must never receive extra compilation flags or interference.
 isQueryFlag :: String -> Bool
@@ -92,6 +94,10 @@ isQueryFlag arg =
            , "--print-libdir"
            , "--print-project-version"
            , "--print-global-package-db"
+           , "--help"
+           , "-h"
+           , "-?"
+           , "--show-iface"
            , "-V"
            , "--version"
            ]
@@ -175,8 +181,8 @@ runGhc args = do
 data Progress = Progress
   { pgStarted :: ![ModuleName]
   -- ^ in start order
-  , pgFinished :: !(Set.Set ModuleName)
-  , pgByStem :: !(Map.Map FilePath ModuleName)
+  , pgFinished :: !(Set ModuleName)
+  , pgByStem :: !(Map FilePath ModuleName)
   -- ^ object-path stem -> module. GHC names some phases (WriteIface) by
   --   the interface /file/ (@…/A.hi@, @…/A.dyn_hi@) rather than the module.
   }
@@ -208,7 +214,7 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
           progress <- newMVar (Progress [] Set.empty Map.empty)
           withAsync (readStdout hOut progress Nothing) $ \outWorker ->
             withAsync (readStderr hErr Nothing) $ \errWorker -> do
-              code <- waitForProcess ph
+              code <- waitForProcess ph `onException` terminateProcess ph
               wait outWorker
               wait errWorker
               Progress started finished _ <- readMVar progress

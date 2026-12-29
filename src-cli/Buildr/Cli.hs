@@ -188,7 +188,7 @@ import Data.Text.IO qualified as TIO
   , putStr
   , putStrLn
   )
-import System.Directory (createDirectoryIfMissing, doesFileExist)
+import System.Directory (Permissions (executable), createDirectoryIfMissing, doesFileExist, getPermissions)
 import System.Environment (getEnvironment)
 import System.Exit
   ( ExitCode (..)
@@ -421,9 +421,14 @@ runDoctorWith con = do
           SupportUnknown reason -> (DocWarning, "GHC", reason <> "; passthrough fallback active")
         _ -> (DocBlocker, "GHC", "not found on PATH (required: >= 9.10)")
 
+  let checkExec p = do
+        ex <- doesFileExist p
+        if not ex
+          then pure False
+          else either (const False) executable <$> tryIO (getPermissions p)
   -- Check cabal-buildr discovery on PATH or companion directory
   cabalBuildrCandidate <- resolveCompanionBinary "cabal-buildr"
-  cabalBuildrExists <- doesFileExist cabalBuildrCandidate
+  cabalBuildrExists <- checkExec cabalBuildrCandidate
   let pluginCheck =
         if cabalBuildrExists
           then (DocPass, "cabal-buildr", T.pack cabalBuildrCandidate <> " ('cabal buildr' ready)")
@@ -431,7 +436,7 @@ runDoctorWith con = do
 
   -- Check buildr-ghc transparent compiler wrapper on PATH or companion directory
   wrapperPath <- resolveCompanionBinary "buildr-ghc"
-  wrapperExists <- doesFileExist wrapperPath
+  wrapperExists <- checkExec wrapperPath
   let wrapperCheck =
         if wrapperExists
           then (DocPass, "buildr-ghc", T.pack wrapperPath <> " (compiler wrapper ready)")
@@ -609,17 +614,27 @@ runWhyWith con modName maybeUnit = do
   conOutLn con "================================================================================"
   conOutLn con ("=== buildr why: Inspecting Rebuild Reasons for " <> T.pack modName <> " ===")
   conOutLn con "================================================================================"
+  case maybeUnit of
+    Just u | "-" `T.isPrefixOf` T.pack u -> do
+      conErrLn con ("buildr why: invalid unit target '" <> T.pack u <> "' (must not start with '-')")
+      exitWith (ExitFailure 2)
+    _ -> pure ()
   curEnv <- getEnvironment
   let whyEnv = ("BUILDR_WHY", "1") : curEnv
       unitArgs = maybeToList maybeUnit
       cabalArgs = ["build", "--ghc-options=-ddump-hi-diffs"] <> unitArgs
       cabalProc = (proc "cabal" cabalArgs){env = Just whyEnv}
-  (exitCode, stdoutStr, stderrStr) <- readCreateProcessWithExitCode cabalProc ""
-  let fullOutput = T.pack (stdoutStr <> "\n" <> stderrStr)
-      diffs = parseHiDiffs fullOutput
-  conOut con (formatRebuildDiff (T.pack modName) diffs)
-  conOutLn con "================================================================================"
-  exitWith exitCode
+  eRes <- tryIO (readCreateProcessWithExitCode cabalProc "")
+  case eRes of
+    Left err -> do
+      conErrLn con ("buildr why: failed to invoke cabal: " <> T.pack (show err))
+      exitFailure
+    Right (exitCode, stdoutStr, stderrStr) -> do
+      let fullOutput = T.pack (stdoutStr <> "\n" <> stderrStr)
+          diffs = parseHiDiffs fullOutput
+      conOut con (formatRebuildDiff (T.pack modName) diffs)
+      conOutLn con "================================================================================"
+      exitWith exitCode
 
 -- | Stats mode displaying estimate accuracy and timing statistics.
 runStats :: Maybe FilePath -> IO ()

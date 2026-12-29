@@ -94,7 +94,12 @@ import Buildr.Cli.Watch
   )
 import Buildr.Compare (BuildSummary (bsWallMs), compareBuilds, defaultBuildHistoryPath, defaultSummaryPath, loadBuildHistory, loadPreviousSummary, recordBuildHistory, savePreviousSummary, summarizeBuild)
 import Buildr.Compare qualified as Cmp (renderComparison)
-import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), describeConfigError, describeError)
+import Buildr.Config
+  ( ResolvedBuildConfig (resErrorStyle, resExplainHoles, resKeepGoing, resThemeName, resViewMode)
+  , emptyBuildConfig
+  , resolveEffectiveConfig
+  )
+import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), ConfigError (ConfigDuplicateTraceSink), describeConfigError, describeError)
 import Buildr.Event
   ( ErrorStyle (ErrorClassic, ErrorFriendly)
   , Event (eventSeq, eventTimestamp)
@@ -154,7 +159,7 @@ import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, exeExtension, findExecutable, removeDirectoryRecursive)
 import System.Environment (getEnvironment, lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (hClose, hFlush, hIsEOF, hIsTerminalDevice, stderr, stdin, stdout)
 import System.Process
   ( CreateProcess (create_group, env, std_err, std_in, std_out, use_process_jobs)
@@ -166,6 +171,17 @@ import System.Process
   )
 import System.Timeout (timeout)
 
+-- | Resolves a target path via its canonical parent directory so symlinks
+-- pointing to the same trace file are detected before running (R-M04).
+canonicalizeTarget :: FilePath -> IO FilePath
+canonicalizeTarget p
+  | p == "-" = pure p
+  | otherwise = do
+      eParent <- tryIO (canonicalizePath (takeDirectory p))
+      pure $ case eParent of
+        Right dir -> dir </> takeFileName p
+        Left _ -> p
+
 -- | Live compilation orchestration: plans, sets up wrapper IPC, and renders progress.
 runBuild :: BuildOpts -> IO BuildRunResult
 runBuild opts@(BuildOpts _ _ _ _ jsonSink recordFile _ _ _ _ _ _ _) =
@@ -174,7 +190,18 @@ runBuild opts@(BuildOpts _ _ _ _ jsonSink recordFile _ _ _ _ _ _ _) =
       TIO.hPutStrLn stderr (describeConfigError cfgErr)
       hFlush stderr
       pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
-    Right () -> runBuildValidated opts
+    Right () -> case (recordFile, jsonSink) of
+      (Just r, Just j) | j /= "-" -> do
+        cr <- canonicalizeTarget r
+        cj <- canonicalizeTarget j
+        if cr == cj
+          then do
+            let cfgErr = ConfigDuplicateTraceSink r j
+            TIO.hPutStrLn stderr (describeConfigError cfgErr)
+            hFlush stderr
+            pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
+          else runBuildValidated opts
+      _ -> runBuildValidated opts
 
 -- | Resolves @plan.json@ path honoring Cabal @--builddir@ and @--project-dir@ flags (R-M02).
 resolvePlanPath :: [String] -> FilePath
@@ -576,8 +603,9 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                 else runBuildCore Nothing
 
 -- | Watch mode rebuilding targets continuously on change.
+-- Resolves project/user configuration and separates cabal flags from targets (R-M11).
 runWatch :: [String] -> IO ()
-runWatch targets = do
+runWatch rawArgs = do
   putStrLn "=== buildr watch: continuous rebuild mode ==="
   (backend, mFallbackReason) <- selectWatchBackend "."
   case wbKind backend of
@@ -586,10 +614,31 @@ runWatch targets = do
     WatchBackendPolling ->
       let reason = maybe "" ("; fallback: " <>) mFallbackReason
        in TIO.hPutStrLn stdout ("Watch backend: polling (200 ms interval" <> reason <> ").")
+  let (flagArgs, targets) = span (\a -> "-" `T.isPrefixOf` T.pack a) rawArgs
+  eCfg <- resolveEffectiveConfig emptyBuildConfig
+  cfgOpts <- case eCfg of
+    Right resolved ->
+      pure $
+        BuildOpts
+          (resViewMode resolved)
+          (resErrorStyle resolved)
+          (resKeepGoing resolved)
+          (resExplainHoles resolved)
+          Nothing
+          Nothing
+          Nothing
+          Nothing
+          (resThemeName resolved)
+          targets
+          flagArgs
+          False
+          True
+    Left err -> do
+      TIO.hPutStrLn stderr ("buildr watch: config warning: " <> describeConfigError err <> "; using defaults")
+      pure (BuildOpts ViewDashboard ErrorClassic True False Nothing Nothing Nothing Nothing Nothing targets flagArgs False True)
   putStrLn ("Monitoring workspace files for targets: " <> (if null targets then "all" else unwords targets))
-  let opts = BuildOpts ViewDashboard ErrorClassic True False Nothing Nothing Nothing Nothing Nothing targets [] False True
-      oneBuild = do
-        res <- runBuild opts
+  let oneBuild = do
+        res <- runBuild cfgOpts
         case res of
           BuildCompleted ec -> pure (WatchBuildCompleted ec)
           BuildRunCancelled -> pure WatchBuildCancelled
