@@ -66,7 +66,7 @@ def main():
             work,
         )
         assert r1.returncode == 0, f"clean build failed rc={r1.returncode}:\n{r1.stdout}\n{r1.stderr}"
-        assert "2 done" in r1.stdout, f"expected '2 done' in:\n{r1.stdout}"
+        assert "2 compiled" in r1.stdout, f"expected '2 compiled' in:\n{r1.stdout}"
         assert "alloc=" not in r1.stdout, "leaked -ddump-timings alloc= to stdout"
         with open(trace, encoding="utf-8") as f:
             lines = [ln.strip() for ln in f if ln.strip()]

@@ -238,7 +238,7 @@ library buildr-cli
         process >=1.6 && <1.7,
         text >=2.0 && <2.2,
         time >=1.11 && <1.15,
-        vty >=6.1 && <6.7,
+        vty >=6.2 && <6.8,
         vty-crossplatform >=0.4 && <0.6
 
 library

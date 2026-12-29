@@ -21,15 +21,11 @@ module Buildr.Hinsight
   , parseHoleFits
   , parseHoleFitsFromText
   , formatExplanation
-  , applyHoleFitToFile
   , applyHoleFitToFileChecked
-
-    -- * On-Demand Explanation
-  , requestExplanation
   ) where
 
 import Buildr.Analytics (ghcCode)
-import Buildr.Event (DiagnosticPayload (..), SourceSpan (..))
+import Buildr.Event (SourceSpan (..))
 import Buildr.Exception (renderException, trySync)
 import Buildr.Utf8 (writeFileAtomic)
 import Control.Exception (displayException)
@@ -195,55 +191,6 @@ formatExplanation expl =
  where
   formatFit (HoleFit idx expr ty) =
     "      [" <> T.pack (show idx) <> "] " <> expr <> " :: " <> ty
-
--- | Requests an on-demand error explanation respecting the exact-version gate.
-requestExplanation :: HinsightGate -> DiagnosticPayload -> IO (Either Text DiagnosticExplanation)
-requestExplanation gate diag = case gate of
-  GateMatched _ -> do
-    mExe <- findExecutable "hinsight"
-    case mExe of
-      Nothing -> pure (Left (formatGateNote GateMissing))
-      Just exe -> do
-        let sp = diagSpan diag
-            codeArgs = case diagCode diag of
-              Just c -> ["--code", show c]
-              Nothing -> []
-            args =
-              [ "explain"
-              , "--file=" <> spanFile sp
-              , "--line=" <> show (spanStartLine sp)
-              , "--col=" <> show (spanStartCol sp)
-              ]
-                <> codeArgs
-        res <- trySync (timeout 10_000_000 (readProcessWithExitCode exe args ""))
-        case res of
-          Right (Just (ExitSuccess, stdoutStr, _)) ->
-            let fits = parseHoleFits (diagMessage diag <> diagHints diag)
-                summary = T.pack stdoutStr
-             in pure (Right (DiagnosticExplanation sp (diagCode diag) summary fits Nothing))
-          Right (Just (ExitFailure c, _, stderrStr)) ->
-            let msg = if null stderrStr then "exit code " <> show c else safeHeadLine' stderrStr
-             in pure (Left ("hinsight explain failed: " <> T.pack msg))
-          Right Nothing ->
-            pure (Left "hinsight explain timed out after 10s")
-          Left err ->
-            pure (Left ("hinsight explain failed: " <> renderException err))
-       where
-        safeHeadLine' s = case lines s of (l : _) -> l; [] -> "unknown error"
-  otherGate ->
-    -- When gate is not matched, policy requires NEVER invoking hinsight.
-    -- However, GHC's own typed-hole fits are safely extracted.
-    let fits = parseHoleFits (diagMessage diag <> diagHints diag)
-        note = formatGateNote otherGate
-     in if null fits
-          then pure (Left note)
-          else pure (Right (DiagnosticExplanation (diagSpan diag) (diagCode diag) note fits Nothing))
-
--- | Replaces a typed-hole span in a source file with an accepted fit candidate.
--- Delegates to 'applyHoleFitToFileChecked' without a
--- caller-supplied snapshot hash.
-applyHoleFitToFile :: FilePath -> SourceSpan -> HoleFit -> IO (Either Text ())
-applyHoleFitToFile = applyHoleFitToFileChecked Nothing
 
 -- | Stale-safe, atomic typed-hole substitution:
 --   * verifies optional source FNV-1a snapshot hash;

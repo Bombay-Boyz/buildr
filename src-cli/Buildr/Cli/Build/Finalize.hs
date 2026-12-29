@@ -10,7 +10,6 @@ module Buildr.Cli.Build.Finalize
   , runBuildResultToExitCode
   , finishBuild
   , reportNoOp
-  , reportComparison
   , pruneFor
   , reportIpcStats
   , reportIpcStopReport
@@ -22,10 +21,8 @@ import Buildr.Caps (TerminalCaps)
 import Buildr.Cli.Toolchain (HistoryCtx (hcCabalVersion, hcGhcVersion, hcJobs, hcOptLevel, hcProject))
 import Buildr.Compare
   ( BuildSummary (bsOutcome)
-  , compareBuilds
   , defaultSummaryPath
   , loadPreviousSummary
-  , renderComparison
   , savePreviousSummary
   , summarizeBuild
   )
@@ -42,7 +39,6 @@ import Buildr.Event
   , mkEvent
   )
 import Buildr.Exception (trySync)
-import Buildr.Grammar (GlyphSet, asciiFor)
 import Buildr.History
   ( HistoryCache
   , HistoryKey (hkCabalVersion, hkGhcVersion, hkJobs, hkModule, hkOptLevel, hkProjectPath, hkUnitId)
@@ -72,7 +68,7 @@ import Control.Monad (foldM, forM_, when)
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map (elems, findWithDefault, fromList, lookup, member, toList)
 import Data.Text qualified as T (isInfixOf, lines, toLower, unpack)
-import Data.Text.IO qualified as TIO (hPutStr, hPutStrLn)
+import Data.Text.IO qualified as TIO (hPutStr)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (doesFileExist)
 import System.Exit (ExitCode (ExitFailure, ExitSuccess))
@@ -132,19 +128,6 @@ reportNoOp humanH caps hctx wallNs m = do
   TIO.hPutStr humanH (renderNoOpLine caps prevFailed m wallNs)
   hFlush humanH
   savePreviousSummary path (summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) wallNs m)
-
--- | Prints the comparison with the previous comparable build of this project,
--- then stores this build as the new baseline. Best-effort: never fails a build.
-reportComparison :: Handle -> GlyphSet -> HistoryCtx -> Int64 -> BuildModel -> IO ()
-reportComparison humanH glyphs hctx wallNs m = do
-  path <- defaultSummaryPath
-  let cur = summarizeBuild (hcProject hctx) (hcGhcVersion hctx) (hcCabalVersion hctx) (hcOptLevel hctx) (hcJobs hctx) wallNs m
-  prev <- loadPreviousSummary path (hcProject hctx)
-  case prev of
-    Just p -> TIO.hPutStr humanH (asciiFor glyphs (renderComparison (compareBuilds p cur)))
-    Nothing -> TIO.hPutStrLn humanH "vs previous build: none recorded for this project yet"
-  hFlush humanH
-  savePreviousSummary path cur
 
 -- | History pruning for this build (pending E3): drop this project's and
 -- toolchain's entries for modules that no longer exist in a unit this build

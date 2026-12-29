@@ -353,6 +353,14 @@ asciiChromeOnly = T.map toChromeAscii
         '”' -> '"'
         '–' -> '-'
         '—' -> '-'
+        '◐' -> '>'
+        '●' -> '*'
+        '✖' -> 'X'
+        '⊘' -> '#'
+        '◌' -> '.'
+        '▲' -> '!'
+        'ℹ' -> 'i'
+        '▎' -> '|'
         _ -> c
 
 -- | 'asciiChromeOnly' when the glyph set is 'GlyphAscii7', unchanged otherwise.

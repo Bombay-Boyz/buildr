@@ -56,6 +56,8 @@ import Control.Monad (foldM, forever, join, unless, void, when)
 import Data.Bits (xor)
 import Data.ByteString qualified as BS
 import Data.IORef (newIORef, readIORef, writeIORef)
+import Data.List (isPrefixOf)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -93,7 +95,7 @@ shouldIgnoreDirectory dir =
 
 -- | Recursively scans for source files in a directory and records their modification timestamps.
 -- Guards against symlink cycles and IO errors (R-H08).
-scanSourceModTimes :: FilePath -> IO (Map.Map FilePath UTCTime)
+scanSourceModTimes :: FilePath -> IO (Map FilePath UTCTime)
 scanSourceModTimes root = do
   eExists <- tryIO (doesDirectoryExist root)
   case eExists of
@@ -137,7 +139,7 @@ scanSourceModTimes root = do
                       entries
 
 -- | Purely checks if two file modification maps differ.
-hasFileChanges :: Map.Map FilePath UTCTime -> Map.Map FilePath UTCTime -> Bool
+hasFileChanges :: Map FilePath UTCTime -> Map FilePath UTCTime -> Bool
 hasFileChanges oldMap newMap = oldMap /= newMap
 
 -- | Content-aware fingerprint combining file size, modification time, and a
@@ -152,7 +154,7 @@ data FileFingerprint = FileFingerprint
 -- | Explicit snapshot outcome: transient read/race errors never collapse into
 -- an empty map that would corrupt the watch baseline.
 data SnapshotResult
-  = SnapshotComplete !(Map.Map FilePath FileFingerprint)
+  = SnapshotComplete !(Map FilePath FileFingerprint)
   | SnapshotIncomplete !Text
   deriving stock (Eq, Show)
 
@@ -238,13 +240,16 @@ scanSourceSnapshot root = do
 -- avoiding a full recursive tree scan on every OS file event.
 -- Handles creations, edits (including same-mtime edits via FNV-1a), deletions,
 -- and directory add/delete/rename events (R-H09).
-applyPathUpdate :: Map.Map FilePath FileFingerprint -> FilePath -> IO SnapshotResult
+applyPathUpdate :: Map FilePath FileFingerprint -> FilePath -> IO SnapshotResult
 applyPathUpdate prev fp
   | shouldIgnoreDirectory fp = pure (SnapshotComplete prev)
   | not (isSourceFile fp) = do
       eIsDir <- tryIO (doesDirectoryExist fp)
-      let prefix = T.pack (normalise fp <> "/")
-          matchingOld = Map.filterWithKey (\k _ -> normalise k == normalise fp || prefix `T.isPrefixOf` T.pack (normalise k)) prev
+      let fpDirs = splitDirectories (normalise fp)
+          isUnderDir k =
+            let kDirs = splitDirectories (normalise k)
+             in fpDirs == kDirs || fpDirs `isPrefixOf` kDirs
+          matchingOld = Map.filterWithKey (\k _ -> isUnderDir k) prev
           withoutOld = Map.difference prev matchingOld
       case eIsDir of
         Right True -> do
@@ -267,7 +272,7 @@ applyPathUpdate prev fp
             Right (Just f) -> SnapshotComplete (Map.insert fp f prev)
 
 -- | True when two content-aware snapshots differ (additions, deletions, renames, or edits).
-hasSnapshotChanges :: Map.Map FilePath FileFingerprint -> Map.Map FilePath FileFingerprint -> Bool
+hasSnapshotChanges :: Map FilePath FileFingerprint -> Map FilePath FileFingerprint -> Bool
 hasSnapshotChanges a b = a /= b
 
 -- | Active file-watching backend selected at runtime.
@@ -383,7 +388,7 @@ defaultWatcherConfig =
 
 -- | Generation-tracked state updated continuously by the background capture thread.
 data WatcherState = WatcherState
-  { wsLastGood :: !(Maybe (Map.Map FilePath FileFingerprint))
+  { wsLastGood :: !(Maybe (Map FilePath FileFingerprint))
   , wsGen :: !Word64
   , wsLastChangeNs :: !Word64
   , wsFirstPendingNs :: !(Maybe Word64)

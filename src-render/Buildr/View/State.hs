@@ -20,7 +20,6 @@ module Buildr.View.State
   , syncRowOrder
   , visibleTreeRows
   , applyViewAction
-  , findFirstErrorFocus
   ) where
 
 import Buildr.Analytics
@@ -213,15 +212,6 @@ rowToFocus :: TreeRow -> FocusNode
 rowToFocus = \case
   TrUnit uid -> FnUnit uid
   TrModule uid mn -> FnModule uid mn
-
--- | Finds the first failed module or diagnostic node for @n@ navigation.
-findFirstErrorFocus :: BuildReport -> Maybe FocusNode
-findFirstErrorFocus rep =
-  case find (isModuleStateFailed . mrState) (concatMap urModules (brUnits rep)) of
-    Just mr -> Just (FnModule (mrUnit mr) (mrName mr))
-    Nothing -> case brDiagnostics rep of
-      (d : _) -> Just (FnDiagnostic (dgId d))
-      [] -> Nothing
 
 -- | Total state transition for every keyboard/UI action in the unified view.
 applyViewAction :: BuildReport -> ViewAction -> ViewState -> ViewState

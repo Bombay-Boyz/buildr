@@ -14,9 +14,7 @@ module Buildr.Cli.Build.Plan
   , planGateClosed
   , gatedEvent
   , openPlanGate
-  , deferredPlanLoader
   , deferredPlanLoaderFrom
-  , discoverLocalUnitGraphs
   , discoverLocalUnitGraphsFrom
   , discoverUnitGraphWithGhc
   ) where
@@ -35,7 +33,7 @@ import Buildr.Event
   )
 import Buildr.Exception (tryIO)
 import Buildr.Graph (discoverSourceFiles, discoverUnitGraph, parseGhcMakefileDeps)
-import Buildr.Plan (defaultPlanPath, loadLocalPackageDirs, loadPlanJson, parseHsSourceDirs)
+import Buildr.Plan (loadLocalPackageDirs, loadPlanJson, parseHsSourceDirs)
 import Buildr.Platform.Shim (ensureShim)
 import Buildr.Utf8 (readUtf8File)
 import Control.Concurrent (threadDelay)
@@ -164,10 +162,6 @@ openPlanGate (PlanGate v) handler applyPlan = uninterruptibleMask_ $ do
       mapM_ handler q
       modifyMVar_ v (const (pure GateOpen))
 
--- | Waits for the running @cabal build@ to write a new plan.json at @defaultPlanPath@.
-deferredPlanLoader :: Maybe UTCTime -> ([PlanUnit] -> IO ()) -> IO ()
-deferredPlanLoader = deferredPlanLoaderFrom defaultPlanPath
-
 -- | Waits for the running @cabal build@ to write a new plan.json at @planPath@ (R-M02).
 deferredPlanLoaderFrom :: FilePath -> Maybe UTCTime -> ([PlanUnit] -> IO ()) -> IO ()
 deferredPlanLoaderFrom planPath before open = go (0 :: Int)
@@ -224,10 +218,6 @@ discoverUnitGraphWithGhc ghcBin srcDir = do
                     pure (if null ns then Nothing else Just (ns, es))
               _ -> pure Nothing
       pure (fromRight Nothing eRes)
-
--- | Upfront discovery of module dependency graphs using 'defaultPlanPath'.
-discoverLocalUnitGraphs :: [PlanUnit] -> IO [Event]
-discoverLocalUnitGraphs = discoverLocalUnitGraphsFrom defaultPlanPath
 
 -- | Upfront discovery of module dependency graphs for local Cabal units from @planPath@ (R-M02, R-L03).
 discoverLocalUnitGraphsFrom :: FilePath -> [PlanUnit] -> IO [Event]

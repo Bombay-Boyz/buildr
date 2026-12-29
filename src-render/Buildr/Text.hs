@@ -39,7 +39,7 @@ import Buildr.Event
   , SourceSpan (..)
   , UnitId (..)
   )
-import Buildr.Grammar (asciiFor)
+import Buildr.Grammar (asciiChromeFor)
 import Buildr.Model (BuildFinality (..))
 import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
 import Data.Text (Text)
@@ -51,7 +51,7 @@ san = unSafeText . sanitize StripAll
 -- | Renders a complete, honest, sanitized plain-text report from 'BuildReport'.
 renderBuildReportText :: TerminalCaps -> BuildReport -> Text
 renderBuildReportText caps rep =
-  asciiFor (tcGlyphSet caps)
+  asciiChromeFor (tcGlyphSet caps)
     $ T.unlines
     $ headerLines
       <> countsLines

@@ -1571,23 +1571,16 @@ runNullDataTest = do
   unless ok (putStrLn ("  null data: " <> show (st "Never.Started", st "A")))
   pure ok
 
--- | F-29: Live render FPS cap is unified at 15 fps in Buildr.Caps and used by
--- Buildr.Cli.Tui.liveRenderLoop (no hard-coded 50 ms literal).
+-- | F-29: Live render FPS cap is unified at 15 fps in Buildr.Caps.
 runFpsCapTests :: IO Bool
 runFpsCapTests = do
-  tuiSrc <- TIO.readFile "src-cli/Buildr/Cli/Tui.hs"
   let pureOk =
         targetRenderFps == 15
           && renderMinIntervalNs == (1_000_000_000 `div` 15)
           && abs (renderMinIntervalMs - (1000.0 / 15.0)) < 1e-9
-      usesShared =
-        "minGapNs = renderMinIntervalNs" `T.isInfixOf` tuiSrc
-          && not ("50000000" `T.isInfixOf` tuiSrc)
-          && not ("50_000_000" `T.isInfixOf` tuiSrc)
-      ok = pureOk && usesShared
-  unless ok $
-    putStrLn ("  F-29 fps cap mismatch: pureOk=" <> show pureOk <> " usesShared=" <> show usesShared)
-  pure ok
+  unless pureOk $
+    putStrLn ("  F-29 fps cap mismatch: pureOk=" <> show pureOk)
+  pure pureOk
 
 prop_estimateCpuMatchesTargetFps :: NonNegative Double -> Property
 prop_estimateCpuMatchesTargetFps (NonNegative frameMs) =

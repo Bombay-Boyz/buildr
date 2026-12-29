@@ -21,7 +21,6 @@ module Buildr.Cli.Build
   , reportIpcStopReport
   , reportIpcStopReportWith
   , attachFailedStoreLogs
-  , discoverLocalUnitGraphs
   , planIsFresh
   , resolvePlanPath
   , readCabalStdout
@@ -55,7 +54,6 @@ import Buildr.Cli.Build.Finalize
   )
 import Buildr.Cli.Build.Plan
   ( deferredPlanLoaderFrom
-  , discoverLocalUnitGraphs
   , discoverLocalUnitGraphsFrom
   , ensureShim
   , gatedEvent
@@ -305,8 +303,10 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           logEvent slotsEvent
           mapM_ logEvent graphEvents
           let sockPath = sessionEndpoint sessDir
-              -- Keep shim dir inside the exclusive 0700 session dir (R-H01).
-              wrapBinDir = sessDir </> "bin"
+              -- Keep shim dir in the lstat-verified 0700 per-user parent directory
+              -- (R-H01) with a stable path across invocations so Cabal no-op builds
+              -- do not reconfigure on every run.
+              wrapBinDir = takeDirectory sessDir </> "bin"
           reportedIpcRef <- newIORef False
           let reportIpcOnce wasCancelled rep = do
                 already <- atomicModifyIORef' reportedIpcRef (\b -> (True, b))
