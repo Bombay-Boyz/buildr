@@ -9,9 +9,31 @@ module Audit.Phase1
   ( runPhase1Tests
   ) where
 
-import Buildr.Analytics (BuildReport (brCabalLogs, brLinking, brUnits), ModuleReport (mrPhases), PhaseReport (prTimeUs), UnitReport (urModules), buildReport, defaultAnalyticsOptions, formatPhaseTime)
+import Buildr.Analytics
+  ( AnalyticsOptions (..)
+  , BuildReport (brCabalLogs, brLinking, brUnits)
+  , ModuleReport (mrPhases)
+  , PhaseReport (prTimeUs)
+  , SourceExcerpt (..)
+  , UnitReport (urModules)
+  , buildReport
+  , defaultAnalyticsOptions
+  , formatPhaseTime
+  )
 import Buildr.Cli.Build.Plan (discoverUnitGraphWithGhc)
 import Buildr.Editor (LspPosition (..), LspRange (..), pathToFileUri, spanToLspRange)
+import Buildr.Error
+  ( BuildrError (..)
+  , ConfigError (..)
+  , IpcError (..)
+  , PersistError (..)
+  , PlanError (..)
+  , describeConfigError
+  , describeError
+  , describeIpcError
+  , describePersistError
+  , describePlanError
+  )
 import Buildr.Event
   ( DiagnosticPayload (..)
   , DiagnosticSeverity (..)
@@ -35,7 +57,20 @@ import Buildr.Event
   )
 import Buildr.Event.GhcParse (GhcStdoutLine (..), parseGhcStdoutLine)
 import Buildr.Export (renderChromeTrace, renderSarif)
-import Buildr.Grammar (GlyphSet (GlyphRichUnicode), asciiChromeOnly, pureDetectGlyphSet)
+import Buildr.Grammar
+  ( GlyphSet (GlyphAscii7, GlyphBasicUtf8, GlyphRichUnicode)
+  , VisualState (..)
+  , allViewModes
+  , asciiChromeOnly
+  , lookupEighth
+  , parseViewModeText
+  , pureDetectGlyphSet
+  , renderBarWithSet
+  , renderSegmentedBarWithSet
+  , stateGlyphForSet
+  , stateName
+  , viewModeName
+  )
 import Buildr.Graph (parseGhcMakefileDeps)
 import Buildr.Hinsight (HoleFit (..), applyHoleFitInRoot)
 import Buildr.History (HistoryKey (..), computeUsualTime, emptyHistoryCache, insertTiming)
@@ -46,7 +81,8 @@ import Buildr.Model
   , initialModel
   )
 import Buildr.Theme ()
-import Buildr.View.State (ViewAction (..), ViewState (..), applyViewAction, initialViewState)
+import Buildr.View.Render (ViewFrame (..), renderUnifiedFrame)
+import Buildr.View.State (DrillLevel (..), FocusNode (..), ViewAction (..), ViewState (..), applyViewAction, focusDrillLevel, initialViewState)
 import Control.Exception (bracket)
 import Data.ByteString.Lazy.Char8 qualified as BSLC
 import Data.Map.Strict qualified as Map
@@ -228,12 +264,166 @@ runPhase1Tests = do
                 pure (rIn == Right () && case rOut of Left _ -> True; Right () -> False)
             )
       )
+  -- Windows drive-letter colons in ghc -M rules (IMP-D09 Windows CI fix)
+  let winMk = "C:\\tmp\\A.o : C:\\tmp\\A.hs\nC:\\tmp\\B.o : C:\\tmp\\B.hs C:\\tmp\\A.hi\n"
+      (winNodes, _) = parseGhcMakefileDeps "C:\\tmp" winMk
+      winMkOk = length winNodes == 2
+
+  -- Comprehensive Buildr.Error formatter coverage
+  let errTexts =
+        [ describePlanError (PlanJsonNotFound "p.json")
+        , describePlanError (PlanJsonParseFailure "p.json" "bad")
+        , describeIpcError (IpcSocketCreationFailed "/s" "e")
+        , describeIpcError (IpcClientConnectionFailed "/s" "e")
+        , describeConfigError (ConfigUnsupportedGhcVersion "9.8")
+        , describeConfigError (ConfigUnsupportedCabalVersion "3.10")
+        , describeConfigError (ConfigInvalidOption "--bad")
+        , describeConfigError (ConfigParseError "c.toml" "err")
+        , describeConfigError (ConfigFileReadError "c.toml" "io")
+        , describeConfigError (ConfigDuplicateTraceSink "a" "b")
+        , describePersistError (PersistLockTimeout "l" 5000)
+        , describePersistError (PersistIoFailure "f" "io")
+        , describeError (BuildrIpcError (IpcSocketCreationFailed "/s" "e"))
+        , describeError (BuildrConfigError (ConfigInvalidOption "x"))
+        , describeError (BuildrPersistError (PersistIoFailure "f" "io"))
+        ]
+      errCovOk = not (any T.null errTexts)
+
+  -- Exercise every ViewAction & FocusNode inspector in View.State + View.Render
+  let mCov =
+        foldEvents
+          initialModel
+          [ mkEvent 1 10 SrcBuildr ValueObserved (PayloadBuildStarted "0.2.0" "3.16" "9.10" "-O1" [])
+          , mkEvent 2 20 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u1 "pkg" "0.2" "lib" StyleLocal [] Nothing])
+          , mkEvent 3 30 SrcGraph ValueReported (PayloadGraphKnown u1 [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False] [GraphEdge (Just "B") "A" False])
+          , mkEvent 4 40 SrcGhc ValueObserved (PayloadModuleStarted u1 "A" 1 2 "src/A.hs" "A.o" Nothing)
+          , mkEvent 5 50 SrcGhc ValueReported (PayloadModulePhase u1 "A" "Parser" 10 2048 (Just 500))
+          , mkEvent 6 80 SrcGhc ValueObserved (PayloadModuleFinished u1 "A")
+          , mkEvent 7 90 SrcGhc ValueObserved (PayloadModuleStarted u1 "B" 2 2 "src/B.hs" "B.o" Nothing)
+          , mkEvent 8 100 SrcGhc ValueReported (PayloadDiagnostic (Just u1) (DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/B.hs" 3 1 3 5) ["boom"] ["hint"] Nothing))
+          , mkEvent 9 110 SrcGhc ValueReported (PayloadDiagnostic (Just u1) (DiagnosticPayload SeverityWarning (Just 38417) (SourceSpan "src/B.hs" 1 1 1 5) ["warn"] [] Nothing))
+          , mkEvent 10 120 SrcGhc ValueObserved (PayloadUnitFailed u1 1 Nothing)
+          ]
+      rCov = buildReport defaultAnalyticsOptions mCov
+      actions =
+        [ VaDown
+        , VaOpen
+        , VaDown
+        , VaOpen
+        , VaDown
+        , VaOpen
+        , VaBack
+        , VaUp
+        , VaNextError
+        , VaCriticalPath
+        , VaDiagnostics
+        , VaHistory
+        , VaSearchStart
+        , VaSearchChar 'B'
+        , VaSearchBackspace
+        , VaSearchChar 'A'
+        , VaSearchAccept
+        , VaSearchStart
+        , VaSearchCancel
+        , VaToggleWarnings
+        , VaToggleFailedOnly
+        , VaToggleFailedOnly
+        , VaOpenEditor
+        , VaResize 70 20
+        , VaResize 120 40
+        , VaQuit
+        ]
+      forceVf vf =
+        not (null (vfHeader vf))
+          && not (T.null (T.concat (map (\(_, t, _) -> t) (vfTree vf) <> vfInspector vf <> [vfFooter vf])))
+      stepCov (st, okAcc) act =
+        let st' = applyViewAction rCov act st
+            vf = renderUnifiedFrame rCov st'
+         in (st', okAcc && forceVf vf)
+      (_, actionsOk) = foldl' stepCov (initialViewState 120 40, True) actions
+      focusNodes =
+        [ FnBuild
+        , FnCriticalPath
+        , FnDiagnostics
+        , FnHistory
+        , FnUnit u1
+        , FnModule u1 "A"
+        , FnPhase u1 "A" "Parser"
+        , FnDiagnostic 1
+        , FnSource u1 "B" 3
+        ]
+      inspectorsOk =
+        all
+          ( \fn ->
+              let vf = renderUnifiedFrame rCov (initialViewState 120 40){vsFocus = fn, vsInspectorOpen = True}
+                  vfNarrow = renderUnifiedFrame rCov (initialViewState 70 20){vsFocus = fn, vsInspectorOpen = True}
+               in forceVf vf && forceVf vfNarrow && focusDrillLevel fn `elem` [LevelBuild, LevelUnit, LevelModule, LevelDetail, LevelSource]
+          )
+          focusNodes
+      viewCovOk = actionsOk && inspectorsOk
+
+  -- Extra branch coverage for Buildr.View.Render (all finalities, CP shapes, history/excerpts) & Grammar
+  let dErrCov = DiagnosticPayload SeverityError (Just 83865) (SourceSpan "src/B.hs" 3 1 3 5) ["boom"] ["hint"] Nothing
+      mCovFull =
+        foldEvents
+          initialModel
+          [ mkEvent 1 10 SrcBuildr ValueObserved (PayloadBuildStarted "0.2.0" "3.16" "9.10" "-O1" [])
+          , mkEvent 2 20 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u1 "pkg" "0.2" "lib" StyleLocal [] Nothing])
+          , mkEvent 3 30 SrcGraph ValueReported (PayloadGraphKnown u1 [ModuleNode "A" "src/A.hs" False, ModuleNode "B" "src/B.hs" False, ModuleNode "C" "src/C.hs" False, ModuleNode "D" "src/D.hs" False] [GraphEdge (Just "B") "A" False, GraphEdge (Just "C") "B" False])
+          , mkEvent 4 40 SrcGhc ValueObserved (PayloadModuleStarted u1 "A" 1 4 "src/A.hs" "A.o" Nothing)
+          , mkEvent 5 50 SrcGhc ValueReported (PayloadModulePhase u1 "A" "Parser" 10 2048 (Just 500))
+          , mkEvent 6 80 SrcGhc ValueObserved (PayloadModuleFinished u1 "A")
+          , mkEvent 7 85 SrcGhc ValueObserved (PayloadModuleSkipped u1 "D" "up-to-date")
+          , mkEvent 8 90 SrcGhc ValueObserved (PayloadModuleStarted u1 "B" 2 4 "src/B.hs" "B.o" Nothing)
+          , mkEvent 9 100 SrcGhc ValueReported (PayloadDiagnostic (Just u1) dErrCov)
+          , mkEvent 10 110 SrcGhc ValueObserved (PayloadLinking (unUnitId u1) "dist/app")
+          , mkEvent 11 120 SrcCabal ValueObserved (PayloadOpaque Nothing "stdout" ["ok"] "cabal-stdout")
+          , mkEvent 12 130 SrcGhc ValueObserved (PayloadUnitFailed u1 1 Nothing)
+          ]
+      optsCov =
+        defaultAnalyticsOptions
+          { aoWallNs = Just 120_000_000
+          , aoBuildHistoryMs = [100, 150, 120, 200]
+          , aoUsualBuildMs = Just 100
+          , aoUsualBuildSamples = 4
+          , aoComparisonLine = Just "vs previous: +20ms"
+          , aoSourceExcerpts = Map.singleton (Just u1, "src/B.hs", 3, 1, 3, 5, Just 83865, ["boom"]) (SourceExcerpt "src/B.hs" 2 [(2, "x = 1"), (3, "y = 'a'")] Nothing)
+          }
+      rCovFull = buildReport optsCov mCovFull
+      rCovCycle = buildReport optsCov (foldEvents initialModel [mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u1 "pkg" "0.2" "lib" StyleLocal [] Nothing]), mkEvent 2 10 SrcGraph ValueReported (PayloadGraphKnown u1 [ModuleNode "A" "A.hs" False, ModuleNode "B" "B.hs" False] [GraphEdge (Just "A") "B" False, GraphEdge (Just "B") "A" False])])
+      rCovSingle = buildReport optsCov (foldEvents initialModel [mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u1 "pkg" "0.2" "lib" StyleLocal [] Nothing]), mkEvent 2 10 SrcGhc ValueObserved (PayloadModuleStarted u1 "A" 1 1 "A.hs" "A.o" Nothing), mkEvent 3 20 SrcGhc ValueObserved (PayloadModuleFinished u1 "A")])
+      renderCovOk =
+        all
+          (\(r, fn) -> forceVf (renderUnifiedFrame r (initialViewState 120 40){vsFocus = fn, vsInspectorOpen = True}))
+          [ (rCovFull, fn)
+          | fn <- [FnBuild, FnCriticalPath, FnDiagnostics, FnHistory, FnUnit u1, FnModule u1 "A", FnModule u1 "B", FnModule u1 "C", FnModule u1 "D", FnPhase u1 "A" "Parser", FnDiagnostic 1, FnSource u1 "B" 3]
+          ]
+          && forceVf (renderUnifiedFrame rCovCycle (initialViewState 120 40){vsFocus = FnCriticalPath})
+          && forceVf (renderUnifiedFrame rCovSingle (initialViewState 120 40){vsFocus = FnCriticalPath})
+          && forceVf (renderUnifiedFrame (buildReport defaultAnalyticsOptions initialModel) (initialViewState 120 40))
+      grammarCovOk =
+        let vs = [VisDone, VisCompiling, VisOverrun, VisNoHistory, VisWaiting, VisSkipped, VisFolded, VisFailed, VisBlocked, VisNotReached]
+            gs = [GlyphRichUnicode, GlyphBasicUtf8, GlyphAscii7]
+            bars = [renderBarWithSet g 20 r | g <- gs, r <- [0.0, 0.37, 1.0]] <> [renderSegmentedBarWithSet g 20 2 1 5 | g <- gs]
+            glyphs = [stateGlyphForSet g v | g <- gs, v <- vs] <> map stateName vs
+            modes = all (\m -> parseViewModeText (viewModeName m) == Right m) allViewModes
+         in length (map lookupEighth [0 .. 8]) == 9
+              && not (any T.null bars)
+              && not (any T.null glyphs)
+              && T.length (asciiChromeOnly "·…→▸▶×≈↑↓•─│┌└╳░█§‘’“”–—◐●✖⊘◌▲ℹ▎○◇") == 34
+              && modes
+      extraCovOk = renderCovOk && grammarCovOk
+
   let allChecks =
         checks
           <> [ ("IMP-D09 discoverUnitGraphWithGhc real ghc -M", ghcMOk)
+             , ("IMP-D09 parseGhcMakefileDeps Windows drive colons", winMkOk)
              , ("R-L05 computeUsualTime even median", evenMedianOk)
              , ("R-M05 streaming validator matches batch", streamEqOk)
              , ("R-L05 applyHoleFitInRoot enforces containment", holeRootOk)
+             , ("Buildr.Error formatters exhaustive", errCovOk)
+             , ("View.State & View.Render drill-down coverage", viewCovOk)
+             , ("Render inspectors & Grammar matrix coverage", extraCovOk)
              ]
       failed = [nm | (nm, ok) <- allChecks, not ok]
   if null failed

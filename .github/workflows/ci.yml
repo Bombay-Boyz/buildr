@@ -257,7 +257,7 @@ jobs:
           - label: prefer-oldest (GHC 9.10.1)
             ghc: "9.10.1"
             cabal: "3.12.1.0"
-            extra_flags: "--prefer-oldest"
+            extra_flags: "--prefer-oldest --constraint='utf8-string >= 1'"
           - label: allow-newer (GHC 9.12.2)
             ghc: "9.12.2"
             cabal: "3.16.1.0"

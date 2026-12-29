@@ -209,13 +209,22 @@ parseGhcMakefileDeps srcRoot raw =
     let s = T.strip l
      in if T.null s || "#" `T.isPrefixOf` s
           then Nothing
-          else case T.breakOn ":" s of
-            (lhs, rhs)
-              | T.null rhs -> Nothing
-              | otherwise ->
-                  let obj = T.unpack (T.strip lhs)
-                      deps = map T.unpack (T.words (T.drop 1 rhs))
-                   in if null obj then Nothing else Just (obj, deps)
+          else case findRuleColon s of
+            Nothing -> Nothing
+            Just (lhs, rhs) ->
+              let obj = T.unpack (T.strip lhs)
+                  deps = map T.unpack (T.words rhs)
+               in if null obj then Nothing else Just (obj, deps)
+  -- Skip Windows drive-letter colons (e.g. C:\foo\bar.o : C:\foo\bar.hs).
+  findRuleColon = go T.empty
+   where
+    go pre rest = case T.breakOn ":" rest of
+      (_, after) | T.null after -> Nothing
+      (before, after) ->
+        let r = T.drop 1 after
+         in case T.uncons r of
+              Just (c, _) | c == '\\' || c == '/' -> go (pre <> before <> ":") r
+              _ -> Just (pre <> before, r)
 
 -- | Implements Kahn's algorithm (1962) returning @Left cycleNodes@ when the
 -- non-@SOURCE@ dependency graph contains a cycle, or @Right ordered@ when

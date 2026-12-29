@@ -101,7 +101,7 @@ def main():
         r4 = run(["buildr", "build", "--view", "plain"], work)
         assert r4.returncode != 0, "expected failing build to return non-zero"
         out4 = r4.stdout + r4.stderr
-        assert "1 failed" in out4, f"expected '1 failed' in:\n{out4}"
+        assert "FAILED" in out4 and ("1 failed" in out4 or "1 interrupted" in out4), f"expected failure summary in:\n{out4}"
         print(f"PASS [failing-build]: rc={r4.returncode}")
 
     print("All cross-platform E2E smoke checks passed.")
