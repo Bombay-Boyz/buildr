@@ -14,6 +14,7 @@ module Buildr.Render.Diagnostic
   , formatDiagnosticWithStyle
   ) where
 
+import Buildr.Analytics (ghcCode)
 import Buildr.Event
   ( DiagnosticPayload (..)
   , DiagnosticSeverity (..)
@@ -43,7 +44,7 @@ formatDiagnosticWithStyle ErrorClassic diag =
         SeverityWarning -> "warning"
         SeverityInfo -> "info"
       codeStr = case diagCode diag of
-        Just c -> " [GHC-" <> T.pack (show c) <> "]"
+        Just c -> " [" <> ghcCode c <> "]"
         Nothing -> ""
       flagStr = case diagFlag diag of
         Just f -> " [" <> san f <> "]"
@@ -52,7 +53,7 @@ formatDiagnosticWithStyle ErrorClassic diag =
       msgLines = map (("    " <>) . san) (diagMessage diag)
       hintLines = map (\h -> "    • Help: " <> san h) (diagHints diag)
       docLine = case diagCode diag of
-        Just c -> ["    • Documentation: https://errors.haskell.org/messages/GHC-" <> T.pack (show c) <> " (derived)"]
+        Just c -> ["    • Documentation: https://errors.haskell.org/messages/" <> ghcCode c <> " (derived)"]
         Nothing -> []
    in T.unlines ([header] <> msgLines <> hintLines <> docLine)
 formatDiagnosticWithStyle ErrorFriendly diag =
@@ -63,7 +64,7 @@ formatDiagnosticWithStyle ErrorFriendly diag =
         SeverityWarning -> "WARNING"
         SeverityInfo -> "INFO"
       codeStr = case diagCode diag of
-        Just c -> " [GHC-" <> T.pack (show c) <> "]"
+        Just c -> " [" <> ghcCode c <> "]"
         Nothing -> ""
       flagStr = case diagFlag diag of
         Just f -> " [" <> san f <> "]"
@@ -84,7 +85,7 @@ formatDiagnosticWithStyle ErrorFriendly diag =
           then []
           else "│" : map (\h -> "│  • Suggestion: " <> san h) (diagHints diag)
       docLine = case diagCode diag of
-        Just c -> ["│  • Error docs: https://errors.haskell.org/messages/GHC-" <> T.pack (show c) <> " (derived)"]
+        Just c -> ["│  • Error docs: https://errors.haskell.org/messages/" <> ghcCode c <> " (derived)"]
         Nothing -> []
       footer = "└─────────────────────────────────────────────────────────────"
    in T.unlines ([header] <> msgLines <> hintLines <> docLine <> [footer])

@@ -44,6 +44,7 @@ import Buildr.Event
   , UnitId
   , spanKnown
   )
+import Buildr.Exception (tryIO)
 import Buildr.Grammar
   ( ViewMode (ViewDashboard, ViewGraph, ViewMosaic, ViewZen)
   , asciiFor
@@ -99,7 +100,7 @@ import Data.Text.IO qualified as TIO (hPutStr)
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Environment (lookupEnv)
-import System.IO (Handle, hFlush, hReady, stdin)
+import System.IO (Handle, hFlush, hReady, isEOF, stdin)
 import System.Timeout (timeout)
 
 -- | TUI state managed by background renderer and interactive input thread.
@@ -149,36 +150,63 @@ handleTuiKey ev s = case ev of
   _ -> s
 
 -- | Non-blocking key event reader.
+-- Handles EOF cleanly without crashing, and drains complete CSI/SS3 escape
+-- sequences so trailing parameter digits never leak as keypresses (R-H05).
 readKeyNonBlocking :: IO (Maybe KeyEvent)
 readKeyNonBlocking = do
-  ready <- hReady stdin
-  if not ready
-    then pure Nothing
-    else do
-      c <- getChar
-      if c == '\n' || c == '\r'
-        then pure (Just KeyEnter)
-        else
-          if c == '\ESC'
-            then do
-              r2 <- hReady stdin
-              if not r2
-                then pure (Just (KeyChar '\ESC'))
-                else do
-                  c2 <- getChar
-                  if c2 == '['
-                    then do
-                      r3 <- hReady stdin
-                      if not r3
-                        then pure (Just KeyOther)
-                        else do
-                          c3 <- getChar
-                          case c3 of
-                            'A' -> pure (Just KeyUp)
-                            'B' -> pure (Just KeyDown)
-                            _ -> pure (Just KeyOther)
-                    else pure (Just KeyOther)
-            else pure (Just (KeyChar c))
+  eReady <- tryIO (hReady stdin)
+  case eReady of
+    Left _ -> pure Nothing
+    Right False -> pure Nothing
+    Right True -> do
+      eEof <- tryIO isEOF
+      case eEof of
+        Right False -> do
+          eChar <- tryIO getChar
+          case eChar of
+            Left _ -> pure Nothing
+            Right '\n' -> pure (Just KeyEnter)
+            Right '\r' -> pure (Just KeyEnter)
+            Right '\ESC' -> readEscSequence
+            Right c -> pure (Just (KeyChar c))
+        _ -> pure Nothing
+ where
+  readEscSequence = do
+    r2 <- tryIO (hReady stdin)
+    case r2 of
+      Right True -> do
+        ec2 <- tryIO getChar
+        case ec2 of
+          Right '[' -> readCsi []
+          Right 'O' -> do
+            r3 <- tryIO (hReady stdin)
+            case r3 of
+              Right True -> do
+                ec3 <- tryIO getChar
+                pure $ case ec3 of
+                  Right 'A' -> Just KeyUp
+                  Right 'B' -> Just KeyDown
+                  _ -> Just KeyOther
+              _ -> pure (Just KeyOther)
+          Right _ -> pure (Just KeyOther)
+          Left _ -> pure (Just (KeyChar '\ESC'))
+      _ -> pure (Just (KeyChar '\ESC'))
+  readCsi acc = do
+    r <- tryIO (hReady stdin)
+    case r of
+      Right True -> do
+        ec <- tryIO getChar
+        case ec of
+          Right ch
+            | ch >= '@' && ch <= '~' ->
+                pure $ case (reverse acc, ch) of
+                  ([], 'A') -> Just KeyUp
+                  ([], 'B') -> Just KeyDown
+                  _ -> Just KeyOther
+            | length acc >= 16 -> pure (Just KeyOther)
+            | otherwise -> readCsi (ch : acc)
+          Left _ -> pure (Just KeyOther)
+      _ -> pure (Just KeyOther)
 
 -- | Interactive keyboard control loop for TTY sessions.
 -- Routes all output through 'LiveConsole' so the live frame is never corrupted,

@@ -49,11 +49,11 @@ import Buildr.Grammar
   )
 import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitize, unSafeText)
 import Buildr.Theme (ColorDepth (..))
-import Data.Char (isDigit, ord)
+import Data.Char (GeneralCategory (Format), generalCategory, isDigit, ord)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
-import Data.Text qualified as T (filter, pack, unlines)
+import Data.Text qualified as T (filter, justifyRight, pack, unlines)
 import Data.Word (Word64)
 import Text.Read (readMaybe)
 
@@ -129,11 +129,13 @@ pureDetectColorDepth :: [(String, String)] -> ColorDepth
 pureDetectColorDepth env
   -- 1. NO_COLOR specification takes precedence over all other variables
   | hasEnv "NO_COLOR" = DepthMonochrome
-  -- 2. Apple Terminal explicitly lacks 24-bit TrueColor support regardless of COLORTERM
-  | getEnv "TERM_PROGRAM" == "Apple_Terminal" = DepthPalette256
-  -- 3. Explicit FORCE_COLOR levels (0 disables forcing; 1=16, 2=256, 3=truecolor)
+  -- 2. Explicit FORCE_COLOR levels (0 disables colour; 1=16, 2=256, 3=truecolor)
+  | getEnv "FORCE_COLOR" == "0" = DepthMonochrome
   | getEnv "FORCE_COLOR" == "3" = DepthTrueColor24
   | getEnv "FORCE_COLOR" == "2" = DepthPalette256
+  | getEnv "FORCE_COLOR" == "1" = DepthAnsi16
+  -- 3. Apple Terminal lacks 24-bit TrueColor support regardless of COLORTERM
+  | getEnv "TERM_PROGRAM" == "Apple_Terminal" = DepthPalette256
   -- 4. Confirmed 24-bit modern terminal emulators
   | isModernTrueColorTerminal = DepthTrueColor24
   -- 5. Explicit COLORTERM truecolor indication (non-Apple)
@@ -141,7 +143,7 @@ pureDetectColorDepth env
   -- 6. 256-color palette terminals
   | "256" `isInfixOf` getEnv "TERM" = DepthPalette256
   | getEnv "TERM" `elem` ["xterm-color", "screen", "tmux"] = DepthPalette256
-  -- 7. Baseline ANSI 16 color (including FORCE_COLOR / CLICOLOR_FORCE non-empty & non-"0")
+  -- 7. Baseline ANSI 16 color (including CLICOLOR_FORCE non-empty & non-"0")
   | not (null (getEnv "TERM")) && getEnv "TERM" /= "dumb" = DepthAnsi16
   | isForceOn "FORCE_COLOR" || isForceOn "CLICOLOR_FORCE" = DepthAnsi16
   -- 8. Dumb terminal
@@ -201,12 +203,23 @@ pureDetectCaps env
     let digits = takeWhile isDigit str
      in if null digits then 0 else fromMaybe 0 (readMaybe digits :: Maybe Int)
 
--- | Generates an OSC 8 clickable hyperlink sequence, stripping ESC/BEL/control
--- characters from both URL and label to prevent escape injection.
+-- | Generates an OSC 8 clickable hyperlink sequence, stripping C0, DEL, C1
+-- (including U+009C ST), and bidi/format characters from both URL and label (R-C05).
 formatOsc8Link :: Text -> Text -> Text
 formatOsc8Link url text =
-  let safeUrl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) url
-      safeLbl = T.filter (\c -> ord c >= 0x20 && ord c /= 0x7F) text
+  let safeCh c =
+        let o = ord c
+         in o >= 0x20
+              && o /= 0x7F
+              && not (o >= 0x80 && o <= 0x9F)
+              && generalCategory c /= Format
+              && not (o >= 0x202A && o <= 0x202E)
+              && not (o >= 0x2066 && o <= 0x2069)
+              && o /= 0x200E
+              && o /= 0x200F
+              && o /= 0x061C
+      safeUrl = T.filter safeCh url
+      safeLbl = T.filter safeCh text
    in "\ESC]8;;" <> safeUrl <> "\ESC\\" <> safeLbl <> "\ESC]8;;\ESC\\"
 
 -- | Formats a clickable percent-encoded file:// URL hyperlink if supported.
@@ -227,9 +240,10 @@ formatUndercurl :: TerminalCaps -> (Int, Int, Int) -> Text -> Text
 formatUndercurl caps (r, g, b) text
   | not (tcColorEnabled caps) = text
   | tcUndercurl caps =
-      let rS = T.pack (show r)
-          gS = T.pack (show g)
-          bS = T.pack (show b)
+      let clamp = max 0 . min 255
+          rS = T.pack (show (clamp r))
+          gS = T.pack (show (clamp g))
+          bS = T.pack (show (clamp b))
        in "\ESC[4:3m\ESC[58;2;" <> rS <> ";" <> gS <> ";" <> bS <> "m" <> text <> "\ESC[59m\ESC[4:0m"
   | otherwise = "\ESC[4m" <> text <> "\ESC[24m"
 
@@ -271,14 +285,16 @@ formatDiagnosticWithCaps caps style diag =
           SeverityWarning -> formatUndercurl caps (255, 175, 0) (if style == ErrorFriendly then "WARNING" else "warning")
           SeverityInfo -> if style == ErrorFriendly then "INFO" else "info"
 
+        padCode c = "GHC-" <> T.justifyRight 5 '0' (T.pack (show c))
         codeStr = case diagCode diag of
-          Just c -> " [GHC-" <> T.pack (show c) <> "]"
+          Just c | c >= 0 -> " [" <> padCode c <> "]"
+          Just _ -> " [GHC-unknown]"
           Nothing -> ""
         flagStr = case diagFlag diag of
           Just f -> " [" <> san f <> "]"
           Nothing -> ""
 
-        docUrl c = "https://errors.haskell.org/messages/GHC-" <> T.pack (show c)
+        docUrl c = "https://errors.haskell.org/messages/" <> padCode c
         docLink c = formatDocHyperlink caps (docUrl c)
      in case style of
           ErrorClassic ->

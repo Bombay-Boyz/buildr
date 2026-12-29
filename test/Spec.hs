@@ -22,6 +22,7 @@ import Audit (auditTestTree)
 import Audit.Tier1 (runTier1Tests)
 import Audit.Tier2 (runTier2Tests)
 import Audit.Tier3 (runTier3Tests)
+import Audit.Tier4 (runTier4Tests)
 import TestPaths (requireFixture)
 import Buildr.Cli
 import Buildr.Config
@@ -775,7 +776,7 @@ prop_formatDiagnosticWithCapsHonesty = forAll genDiagnosticPayload $ \diag ->
         allMsgsIn = all (`T.isInfixOf` formatted) (diagMessage diag)
         fileLinked = T.isInfixOf "file://" formatted
         docLinked = case diagCode diag of
-          Just c  -> T.isInfixOf ("GHC-" <> T.pack (show c)) formatted
+          Just c  -> T.isInfixOf ("GHC-" <> T.justifyRight 5 '0' (T.pack (show c))) formatted
           Nothing -> True
     in allMsgsIn && fileLinked && docLinked
 
@@ -1481,6 +1482,7 @@ main = do
           , check "Tier 1 unified analytics/view/text" runTier1Tests
           , check "Tier 2 data truth/model/validate/history" runTier2Tests
           , check "Tier 3 IPC/concurrency/lifecycle hardening" runTier3Tests
+          , check "Tier 4 security/sanitize/caps/width/args/export" runTier4Tests
           ]
       , auditTestTree qcOverride
       , testGroup "properties"

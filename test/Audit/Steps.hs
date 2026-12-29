@@ -563,8 +563,8 @@ runStep4DashboardTests = do
       mPinned = initialModel{bmUnits = Map.singleton uid (mkUnitInfo uid "pkg" (UnitBuilding 0) manyCompiling)}
       pinnedFrame = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 10 100) defaultDashboardOptions FinalRunning mPinned)
       pinnedOverflowOk =
-        "window too short for pinned rows" `T.isInfixOf` pinnedFrame
-          && all (\i -> ("M" <> T.pack (show i)) `T.isInfixOf` pinnedFrame) [1 :: Int .. 10]
+        "more pinned rows (window too short)" `T.isInfixOf` pinnedFrame
+          && length (T.lines pinnedFrame) <= 10
 
       -- DASH-04: Version dropped when hierW < 24 (cols < 54 -> zen; test at cols=60 -> hierW=30 keeps version)
       verFrame60 = stripAnsi (renderDashboard defaultCaps rasikaTheme (TerminalDimensions 24 60) optsSample FinalSuccess mSample)

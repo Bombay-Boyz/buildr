@@ -342,6 +342,43 @@ buildrParserInfo isPlugin =
           )
     )
 
+-- | Standard Cabal flags that consume the immediately following token (D13 / R-H06).
+cabalValueFlags :: [String]
+cabalValueFlags =
+  [ "-w"
+  , "--with-compiler"
+  , "--with-ghc"
+  , "--with-ghc-pkg"
+  , "--with-hc-pkg"
+  , "--with-gcc"
+  , "--with-hsc2hs"
+  , "--with-alex"
+  , "--with-happy"
+  , "-j"
+  , "--jobs"
+  , "-O"
+  , "--optimization"
+  , "-f"
+  , "--flags"
+  , "-c"
+  , "--constraint"
+  , "--preference"
+  , "--allow-newer"
+  , "--allow-older"
+  , "--index-state"
+  , "--package-db"
+  , "--max-backjumps"
+  , "--extra-include-dirs"
+  , "--extra-lib-dirs"
+  , "--project-file"
+  , "--project-dir"
+  , "--builddir"
+  , "--store-dir"
+  , "--logs-dir"
+  , "--ghc-option"
+  , "--ghc-options"
+  ]
+
 -- | Split build tokens into buildr-owned flags/targets and unrecognized Cabal flags
 -- while keeping everything after @--@ verbatim as Cabal passthrough args.
 splitBuildAndCabal :: [String] -> ([String], [String])
@@ -354,27 +391,6 @@ splitBuildAndCabal raw =
   buildrValueFlags = ["--view", "--errors", "--json", "--record", "--sarif", "--chrome-trace", "--theme", "--cabal-arg"]
   buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--sarif=", "--chrome-trace=", "--theme=", "--cabal-arg="]
   buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary", "--no-wait"]
-  -- Cabal flags that consume the immediately following argument token so their
-  -- value (e.g. `-w /path/to/ghc`) is never misclassified as a build target.
-  cabalValueFlags =
-    [ "-w"
-    , "--with-compiler"
-    , "--with-ghc"
-    , "--with-ghc-pkg"
-    , "--with-hc-pkg"
-    , "-f"
-    , "--flags"
-    , "-c"
-    , "--constraint"
-    , "--preference"
-    , "--project-file"
-    , "--project-dir"
-    , "--builddir"
-    , "--store-dir"
-    , "--logs-dir"
-    , "--ghc-option"
-    , "--ghc-options"
-    ]
   go [] bAcc cAcc = (bAcc, cAcc)
   go (t : ts) bAcc cAcc
     | t `elem` buildrValueFlags = case ts of
@@ -389,19 +405,24 @@ splitBuildAndCabal raw =
     | otherwise = go ts (t : bAcc) cAcc
 
 -- | Extracts any user-supplied compiler selection (@-w@, @--with-compiler@,
--- @--with-ghc@, last flag wins) and returns the remaining Cabal args without it
--- so @buildr@ can inject its own wrapper via @-w@ while pointing @BUILDR_REAL_GHC@
--- at the user's chosen compiler.
+-- @--with-ghc@, attached @-w/path@, last flag wins) while skipping values of
+-- other Cabal flags (so @--ghc-options -w@ is never stolen, R-H07).
 extractCompilerOverride :: [String] -> (Maybe FilePath, [String])
 extractCompilerOverride = go Nothing []
  where
+  compilerFlags = ["-w", "--with-compiler", "--with-ghc"]
   eqPrefixes = ["-w=", "--with-compiler=", "--with-ghc="]
+  otherValueFlags = filter (`notElem` compilerFlags) cabalValueFlags
   go sel acc [] = (sel, reverse acc)
   go sel acc (t : ts)
-    | t `elem` ["-w", "--with-compiler", "--with-ghc"] = case ts of
+    | t `elem` compilerFlags = case ts of
         (v : rest) -> go (Just v) acc rest
         [] -> (sel, reverse (t : acc))
     | Just v <- matchEq t = go (Just v) acc ts
+    | "-w" `isPrefixOf` t && length t > 2 = go (Just (drop 2 t)) acc ts
+    | t `elem` otherValueFlags = case ts of
+        (v : rest) -> go sel (v : t : acc) rest
+        [] -> (sel, reverse (t : acc))
     | otherwise = go sel (t : acc) ts
   matchEq tok = foldr (\p rest -> stripPref p tok <|> rest) Nothing eqPrefixes
   stripPref p s = if p `isPrefixOf` s then Just (drop (length p) s) else Nothing

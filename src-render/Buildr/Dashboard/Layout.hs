@@ -97,9 +97,10 @@ fitBudget allRows pinned other analytics footer availAfterTop
        in (kept <> [truncRow], [], [])
   | length pinned <= availAfterTop =
       (pinned, [], [])
-  -- Case 5: pinned rows alone exceed budget; keep all pinned + explicit warning footer
+  -- Case 5: pinned rows alone exceed budget; truncate to fit strictly within availAfterTop (R-H21).
   | otherwise =
-      (pinned, [], ["! window too short for pinned rows"])
+      let keep = max 0 (availAfterTop - 1)
+       in (take keep pinned, [], ["! " <> T.pack (show (length pinned - keep)) <> " more pinned rows (window too short)"])
  where
   keepInOrder _ [] = []
   keepInOrder budgetOther (r : rs)
@@ -128,7 +129,7 @@ paintRoleDash caps theme role txt
 -- | Styles bold text using a 'SemanticRole' resolved against theme and colour depth.
 paintBoldDash :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
 paintBoldDash caps theme role txt
-  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = "\ESC[1m" <> txt <> "\ESC[0m"
+  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = txt
   | otherwise =
       let depth = tcColorDepth caps
        in case Map.lookup role (themePalette theme) of

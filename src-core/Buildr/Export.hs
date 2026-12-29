@@ -23,6 +23,7 @@ module Buildr.Export
   , renderShellCompletion
   ) where
 
+import Buildr.Analytics (ghcCode)
 import Buildr.Event
   ( BuildOutcome (..)
   , DiagnosticPayload (..)
@@ -42,6 +43,7 @@ import Buildr.Model
   )
 import Data.Aeson (Value, encode, object, (.=))
 import Data.ByteString.Lazy qualified as BSL
+import Data.Char (isControl)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -109,10 +111,11 @@ diagToSarifResult d =
         )
 
 -- | Renders an Event Protocol v1 stream as a Chrome Trace Event / Perfetto
--- JSON document (@{\"traceEvents\":[...]}@) with microsecond timestamps.
+-- JSON document (@{\"traceEvents\":[...]}@) with microsecond timestamps in
+-- chronological emission order (R-H13).
 renderChromeTrace :: [Event] -> BSL.ByteString
 renderChromeTrace events =
-  encode $ object ["traceEvents" .= traceEvents]
+  encode $ object ["traceEvents" .= reverse traceEvents]
  where
   (_, traceEvents) = foldl' step (Map.empty, []) events
   toUs :: Int64 -> Double
@@ -195,7 +198,7 @@ renderChromeTrace events =
             let tid = maybe "buildr" unUnitId mUid
                 evObj =
                   object
-                    [ "name" .= maybe "diagnostic" (\c -> "GHC-" <> T.pack (show c)) (diagCode d)
+                    [ "name" .= maybe "diagnostic" ghcCode (diagCode d)
                     , "cat" .= ("diagnostic" :: Text)
                     , "ph" .= ("i" :: Text)
                     , "s" .= ("t" :: Text)
@@ -224,14 +227,34 @@ renderStepSummary model wallNs =
       diags = reverse (bmDiagnosticRecords model)
       errs = [drPayload r | r <- diags, diagSeverity (drPayload r) == SeverityError]
       warns = [drPayload r | r <- diags, diagSeverity (drPayload r) == SeverityWarning]
+      escapeMd :: Text -> Text
+      escapeMd =
+        T.replace "<" "&lt;"
+          . T.replace ">" "&gt;"
+          . T.replace "&" "&amp;"
+          . T.replace "|" "\\|"
+          . T.filter (\c -> c /= '\r' && c /= '\n' && not (isControl c))
+      codeSpan :: Text -> Text
+      codeSpan raw =
+        let clean = T.filter (\c -> c /= '\r' && c /= '\n' && not (isControl c)) raw
+            maxRun = maximumRun '`' clean
+            fence = T.replicate (max 1 (maxRun + 1)) "`"
+         in fence <> clean <> fence
+      maximumRun ch = go 0 0
+       where
+        go best cur t = case T.uncons t of
+          Nothing -> max best cur
+          Just (c, rest)
+            | c == ch -> go best (cur + 1) rest
+            | otherwise -> go (max best cur) 0 rest
       fmtDiag d =
         let loc =
               if spanKnown (diagSpan d)
-                then "`" <> T.pack (spanFile (diagSpan d)) <> ":" <> T.pack (show (spanStartLine (diagSpan d))) <> "`"
+                then codeSpan (T.pack (spanFile (diagSpan d)) <> ":" <> T.pack (show (spanStartLine (diagSpan d))))
                 else "`(no location)`"
-            code = maybe "" (\c -> " [GHC-" <> T.justifyRight 5 '0' (T.pack (show c)) <> "]") (diagCode d)
+            code = maybe "" (\c -> " [" <> ghcCode c <> "]") (diagCode d)
             first = case diagMessage d of
-              (l : _) -> T.take 120 (T.strip (T.takeWhile (/= '\n') (T.strip l)))
+              (l : _) -> T.take 120 (escapeMd (T.strip (T.takeWhile (/= '\n') (T.strip l))))
               [] -> ""
          in "- " <> loc <> code <> " " <> first
       diagSection =

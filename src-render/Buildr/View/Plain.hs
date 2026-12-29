@@ -64,13 +64,22 @@ renderPlainViewWithSet gs model =
       diagSection =
         if null diags
           then ""
-          else "\n--- Diagnostics ---\n" <> T.concat (map formatDiagnostic (reverse diags))
+          else "\n--- Diagnostics ---\n" <> T.concat (map (unSafeText . sanitize StripAll . formatDiagnostic) (reverse diags))
    in T.concat (map renderUnitPlain units) <> diagSection
 
 -- | Renders the Plain view tailored for GitHub Actions with collapsible groups and annotations.
 renderPlainViewCi :: BuildModel -> Text
 renderPlainViewCi model =
   let sanLine = T.replace "\n" " " . unSafeText . sanitize StripAll
+      escapeGhaMsg =
+        T.replace "%" "%25"
+          . T.replace "\r" "%0D"
+          . T.replace "\n" "%0A"
+          . sanLine
+      escapeGhaProp =
+        T.replace ":" "%3A"
+          . T.replace "," "%2C"
+          . escapeGhaMsg
       units = Map.elems (bmUnits model)
       renderUnitCi u =
         let mods = Map.elems (uiModules u)
@@ -96,16 +105,16 @@ renderPlainViewCi model =
       diags = bmDiagnostics model
       renderDiagCi d =
         let sp = diagSpan d
-            file = sanLine (T.pack (spanFile sp))
+            file = escapeGhaProp (T.pack (spanFile sp))
             line = spanStartLine sp
             col = spanStartCol sp
             cmd = if diagSeverity d == SeverityError then "::error " else "::warning "
             -- GitHub accepts an annotation without a location; never invent one
             loc =
               if spanKnown sp
-                then "file=" <> sanLine file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
+                then "file=" <> file <> ",line=" <> T.pack (show line) <> ",col=" <> T.pack (show col) <> "::"
                 else "::"
-            msg = sanLine (T.intercalate " " (diagMessage d))
+            msg = escapeGhaMsg (T.intercalate " " (diagMessage d))
          in cmd <> loc <> msg <> "\n"
       diagSection =
         if null diags

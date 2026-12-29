@@ -28,9 +28,10 @@ module Buildr.Terminal.Sanitize
   , isSgrSequence
   ) where
 
-import Data.Char (isControl, isDigit)
+import Data.Char (GeneralCategory (Format), generalCategory, isControl, isDigit)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Text.Read (readMaybe)
 
 -- | Terminal-safe text whose constructor is intentionally hidden.
 -- Only printable characters, @\\t@, @\\n@, and (under 'SgrOnly') validated
@@ -58,7 +59,8 @@ maxSgrParamsLen = 64
 --     dropped under 'StripAll'.
 --   * Any other @ESC@ is rendered inert as the literal two-character text @^[*.
 --   * Bare @\\r@ is dropped so compiler output cannot overwrite prior lines.
---   * Every other C0, DEL, or C1 control character (including U+009B CSI) is
+--   * Every other C0, DEL, C1 control (including U+009B CSI / U+009C ST),
+--     Unicode bidi control (Trojan Source), and Format (@Cf@) character is
 --     replaced with @U+FFFD@.
 sanitize :: SanitizePolicy -> Text -> SafeText
 sanitize pol = SafeText . T.concat . go
@@ -78,18 +80,31 @@ sanitize pol = SafeText . T.concat . go
               Just ('\r', r) -> go r
               Just (_, r) -> "\xFFFD" : go r
 
-  isPlain c = c == '\n' || c == '\t' || not (isControl c)
+  isPlain c =
+    c == '\n'
+      || c == '\t'
+      || (not (isControl c) && not (isBidiOrFormat c))
+
+  isBidiOrFormat c =
+    generalCategory c == Format
+      || (c >= '\x202A' && c <= '\x202E')
+      || (c >= '\x2066' && c <= '\x2069')
+      || c == '\x200E'
+      || c == '\x200F'
+      || c == '\x061C'
 
 -- | Convenience alias for single-line sanitization.
 sanitizeLine :: SanitizePolicy -> Text -> SafeText
 sanitizeLine = sanitize
 
--- | Parses the tail immediately after @\\ESC@ if it is a valid SGR sequence.
+-- | Parses the tail immediately after @\\ESC@ if it is a safe visual SGR sequence.
+-- Rejects dangerous/disruptive parameters such as blink (5/6), conceal (8), and
+-- strikethrough (9) (R-H18).
 takeSgr :: Text -> Maybe (Text, Text)
 takeSgr t = do
   ('[', r) <- T.uncons t
   let (ps, r1) = T.span isSgrParam r
-  if T.compareLength ps maxSgrParamsLen == GT
+  if T.compareLength ps maxSgrParamsLen == GT || not (isSafeSgrParams ps)
     then Nothing
     else do
       ('m', r2) <- T.uncons r1
@@ -97,6 +112,31 @@ takeSgr t = do
 
 isSgrParam :: Char -> Bool
 isSgrParam c = isDigit c || c == ';' || c == ':'
+
+isSafeSgrParams :: Text -> Bool
+isSafeSgrParams ps
+  | T.null ps = True
+  | otherwise = goTokens (T.splitOn ";" ps)
+ where
+  goTokens [] = True
+  goTokens (tok : rest)
+    | tok `elem` ["38", "48", "58"] = case rest of
+        ("2" : _r : _g : _b : more) -> goTokens more
+        ("5" : _n : more) -> goTokens more
+        _ -> False
+    | Just (base, _sub) <- matchColon tok = base `elem` ["4", "38", "48", "58"] && goTokens rest
+    | otherwise = case readMaybe (T.unpack tok) :: Maybe Int of
+        Just n -> safeCode n && goTokens rest
+        Nothing -> False
+  matchColon tok =
+    let (a, b) = T.breakOn ":" tok
+     in if T.null b then Nothing else Just (a, T.drop 1 b)
+  safeCode n =
+    n `elem` [0, 1, 2, 3, 4, 22, 23, 24, 59]
+      || (n >= 30 && n <= 39)
+      || (n >= 40 && n <= 49)
+      || (n >= 90 && n <= 97)
+      || (n >= 100 && n <= 107)
 
 -- | Returns 'True' iff the text following an @\\ESC@ starts with a valid SGR sequence
 -- and contains no unescaped trailing control bytes before @m@.

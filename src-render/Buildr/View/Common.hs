@@ -84,7 +84,7 @@ paintRole = paintRoleWithCaps defaultCaps
 -- | Colors bold text using semantic role and terminal depth capabilities.
 paintBoldWithCaps :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
 paintBoldWithCaps caps theme role txt
-  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = "\ESC[1m" <> txt <> "\ESC[0m"
+  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome = txt
   | otherwise =
       let depth = tcColorDepth caps
        in case Map.lookup role (themePalette theme) of

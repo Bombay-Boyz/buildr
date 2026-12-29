@@ -158,22 +158,30 @@ wideRanges =
   , (0x30000, 0x3FFFD)
   ]
 
--- | Terminal display width of text in cells, ignoring ANSI CSI and OSC
--- sequences. A code point that follows a ZWJ (U+200D) is treated as part of
--- the same emoji cluster and contributes 0 cells, matching terminals that
--- render ZWJ sequences as one glyph; terminals that do not will under-report
--- (documented limitation).
+-- | Terminal display width of text in cells, ignoring ANSI CSI, OSC, DCS,
+-- APC, PM, SOS, 2-byte ESC, and C1 CSI/OSC sequences (R-H20).
+-- A code point that follows a ZWJ (U+200D) coalesces into the same cluster
+-- only when the preceding character was wide/emoji.
 visibleWidth :: Text -> Int
-visibleWidth = go False 0 . T.unpack
+visibleWidth = go False False 0 . T.unpack
  where
-  go :: Bool -> Int -> String -> Int
-  go _ !acc [] = acc
-  go _ acc ('\ESC' : '[' : cs) = go False acc (dropAnsi cs)
-  go _ acc ('\ESC' : ']' : cs) = go False acc (dropOsc cs)
-  go afterZwj acc (ch : cs)
-    | ch == '\x200D' = go True acc cs
-    | afterZwj = go False acc cs
-    | otherwise = go False (acc + charCellWidth ch) cs
+  go :: Bool -> Bool -> Int -> String -> Int
+  go _ _ !acc [] = acc
+  go _ _ acc ('\ESC' : '[' : cs) = go False False acc (dropAnsi cs)
+  go _ _ acc ('\x009B' : cs) = go False False acc (dropAnsi cs)
+  go _ _ acc ('\ESC' : ']' : cs) = go False False acc (dropOsc cs)
+  go _ _ acc ('\x009D' : cs) = go False False acc (dropOsc cs)
+  go _ _ acc ('\ESC' : 'P' : cs) = go False False acc (dropOsc cs)
+  go _ _ acc ('\ESC' : '_' : cs) = go False False acc (dropOsc cs)
+  go _ _ acc ('\ESC' : '^' : cs) = go False False acc (dropOsc cs)
+  go _ _ acc ('\ESC' : 'X' : cs) = go False False acc (dropOsc cs)
+  go _ _ acc ('\ESC' : _ : cs) = go False False acc cs
+  go prevEmoji afterZwj acc (ch : cs)
+    | ch == '\x200D' && prevEmoji = go True True acc cs
+    | afterZwj = go prevEmoji False acc cs
+    | otherwise =
+        let w = charCellWidth ch
+         in go (w == 2) False (acc + w) cs
 
   dropAnsi [] = []
   dropAnsi (c : cs)
@@ -182,42 +190,56 @@ visibleWidth = go False 0 . T.unpack
 
   dropOsc [] = []
   dropOsc ('\ESC' : '\\' : cs) = cs
+  dropOsc ('\x009C' : cs) = cs
   dropOsc ('\a' : cs) = cs
   dropOsc (_ : cs) = dropOsc cs
 
 -- | Truncates text to at most @cols@ terminal cells, appending an ellipsis
--- when anything was cut. Embedded ANSI/OSC sequences are preserved and do not
--- count toward width. A wide character that would straddle the boundary is
--- dropped rather than split, and trailing zero-width marks stay attached to
--- the character they modify.
+-- when anything was cut. Embedded ANSI/OSC/DCS/APC/C1 sequences are preserved
+-- and do not count toward width. A wide character that would straddle the
+-- boundary is dropped rather than split, and ZWJ sequences obey the budget (R-H20).
 truncateToCols :: Int -> Text -> Text
 truncateToCols cols txt
   | cols <= 0 = ""
   | visibleWidth txt <= cols = txt
-  | otherwise = T.pack (takeVisible (cols - 1) False (T.unpack txt)) <> "…"
+  | otherwise = T.pack (takeVisible (cols - 1) False False (T.unpack txt)) <> "…"
  where
-  takeVisible :: Int -> Bool -> String -> String
-  takeVisible _ _ [] = []
-  takeVisible n _ ('\ESC' : '[' : cs) =
+  takeVisible :: Int -> Bool -> Bool -> String -> String
+  takeVisible _ _ _ [] = []
+  takeVisible n _ _ ('\ESC' : '[' : cs) =
     let (seqChars, rest) = spanAnsi cs
-     in '\ESC' : '[' : seqChars ++ takeVisible n False rest
-  takeVisible n _ ('\ESC' : ']' : cs) =
+     in '\ESC' : '[' : seqChars ++ takeVisible n False False rest
+  takeVisible n _ _ ('\x009B' : cs) =
+    let (seqChars, rest) = spanAnsi cs
+     in '\x009B' : seqChars ++ takeVisible n False False rest
+  takeVisible n _ _ ('\ESC' : ']' : cs) =
     let (seqChars, rest) = spanOsc cs
-     in '\ESC' : ']' : seqChars ++ takeVisible n False rest
-  takeVisible n afterZwj (c : cs)
-    | c == '\x200D' = c : takeVisible n True cs
-    | afterZwj = c : takeVisible n False cs
-    | w == 0 = c : takeVisible n False cs
+     in '\ESC' : ']' : seqChars ++ takeVisible n False False rest
+  takeVisible n _ _ ('\x009D' : cs) =
+    let (seqChars, rest) = spanOsc cs
+     in '\x009D' : seqChars ++ takeVisible n False False rest
+  takeVisible n _ _ ('\ESC' : intro : cs)
+    | intro `elem` ("P_^X" :: String) =
+        let (seqChars, rest) = spanOsc cs
+         in '\ESC' : intro : seqChars ++ takeVisible n False False rest
+    | otherwise = '\ESC' : intro : takeVisible n False False cs
+  takeVisible n prevEmoji afterZwj (c : cs)
+    | c == '\x200D' && prevEmoji && n > 0 = c : takeVisible n True True cs
+    | afterZwj = c : takeVisible n prevEmoji False cs
+    | w == 0 = c : takeVisible n prevEmoji False cs
     | w > n = keepEscapes cs
-    | otherwise = c : takeVisible (n - w) False cs
+    | otherwise = c : takeVisible (n - w) (w == 2) False cs
    where
     w = charCellWidth c
 
-  -- After the budget is spent, keep only escape sequences (so SGR resets
-  -- and OSC 8 terminators are not lost) and drop visible characters.
   keepEscapes [] = []
   keepEscapes ('\ESC' : '[' : cs) = let (s, r) = spanAnsi cs in '\ESC' : '[' : s ++ keepEscapes r
+  keepEscapes ('\x009B' : cs) = let (s, r) = spanAnsi cs in '\x009B' : s ++ keepEscapes r
   keepEscapes ('\ESC' : ']' : cs) = let (s, r) = spanOsc cs in '\ESC' : ']' : s ++ keepEscapes r
+  keepEscapes ('\x009D' : cs) = let (s, r) = spanOsc cs in '\x009D' : s ++ keepEscapes r
+  keepEscapes ('\ESC' : intro : cs)
+    | intro `elem` ("P_^X" :: String) = let (s, r) = spanOsc cs in '\ESC' : intro : s ++ keepEscapes r
+    | otherwise = '\ESC' : intro : keepEscapes cs
   keepEscapes (_ : cs) = keepEscapes cs
 
   spanAnsi [] = ([], [])
@@ -227,6 +249,7 @@ truncateToCols cols txt
 
   spanOsc [] = ([], [])
   spanOsc ('\ESC' : '\\' : cs) = (['\ESC', '\\'], cs)
+  spanOsc ('\x009C' : cs) = (['\x009C'], cs)
   spanOsc ('\a' : cs) = (['\a'], cs)
   spanOsc (c : cs) = let (s, r) = spanOsc cs in (c : s, r)
 

@@ -134,23 +134,32 @@ parseGhcStdoutLine raw
         [src] -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) "" reason)
         [] -> Just (GhcCompiling k n (ModuleName modName) "" "" reason)
 
--- | Pending multi-line dump entry and its open-bracket depth.
-type DumpJoin = Maybe (Text, Int)
+-- | Bounded pending multi-line dump entry: @(reversedChunks, lineCount, byteCount, depth)@.
+type DumpJoin = Maybe ([Text], Int, Int, Int)
 
--- | Joins GHC dump entries that span several lines. Under @-ddump-timings@
--- the Simplifier prints @Simplifier (SimplMode {...,@ and continues the record
--- on following lines until the brackets close (@...}) [M]: alloc=… time=…@).
--- Only lines that /start/ a dump entry (@*** @ or @Simplifier@) can open a
--- join, so ordinary output is never held back. Returns the next state and,
--- when an entry is complete, the whole entry as one line.
+maxDumpJoinLines :: Int
+maxDumpJoinLines = 16
+
+maxDumpJoinBytes :: Int
+maxDumpJoinBytes = 16_384
+
+-- | Joins GHC dump entries that span several lines with strict line and byte
+-- bounds so an unmatched bracket never buffers or swallows stdout forever (R-H17).
 stepDumpJoin :: DumpJoin -> Text -> (DumpJoin, Maybe Text)
 stepDumpJoin pending line = case pending of
-  Just (acc, depth) ->
-    let acc' = acc <> " " <> T.strip line
+  Just (chunks, lnCnt, byteCnt, depth) ->
+    let trimmed = T.strip line
+        chunks' = trimmed : chunks
+        lnCnt' = lnCnt + 1
+        byteCnt' = byteCnt + T.length trimmed + 1
         depth' = depth + bracketDelta line
-     in if depth' <= 0 then (Nothing, Just acc') else (Just (acc', depth'), Nothing)
+     in if depth' <= 0 || lnCnt' >= maxDumpJoinLines || byteCnt' >= maxDumpJoinBytes
+          then (Nothing, Just (T.unwords (reverse chunks')))
+          else (Just (chunks', lnCnt', byteCnt', depth'), Nothing)
   Nothing
-    | startsDump && d > 0 -> (Just (T.stripEnd line, d), Nothing)
+    | startsDump && d > 0 ->
+        let first = T.stripEnd line
+         in (Just ([first], 1, T.length first, d), Nothing)
     | otherwise -> (Nothing, Just line)
  where
   d = bracketDelta line
@@ -159,7 +168,7 @@ stepDumpJoin pending line = case pending of
 
 -- | At end of stream: an unfinished entry is released as-is.
 flushDumpJoin :: DumpJoin -> Maybe Text
-flushDumpJoin = fmap fst
+flushDumpJoin = fmap (\(chunks, _, _, _) -> T.unwords (reverse chunks))
 
 bracketDelta :: Text -> Int
 bracketDelta = T.foldl' (\n c -> n + open c - close c) 0
