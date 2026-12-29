@@ -40,8 +40,8 @@ def validate_sarif_doc(doc):
                 uri = phys.get("artifactLocation", {}).get("uri")
                 assert isinstance(uri, str) and uri, f"result[{i}] missing artifactLocation.uri"
                 reg = phys.get("region", {})
-                assert isinstance(reg.get("startLine"), int) and reg["startLine"] >= 1, f"result[{i}] bad startLine"
-                assert isinstance(reg.get("startColumn"), int) and reg["startColumn"] >= 1, f"result[{i}] bad startColumn"
+                assert isinstance(reg.get("startLine"), int) and not isinstance(reg.get("startLine"), bool) and reg["startLine"] >= 1, f"result[{i}] bad startLine"
+                assert isinstance(reg.get("startColumn"), int) and not isinstance(reg.get("startColumn"), bool) and reg["startColumn"] >= 1, f"result[{i}] bad startColumn"
     return total_results
 
 
@@ -52,10 +52,10 @@ def validate_chrome_trace_doc(doc):
         assert isinstance(ev.get("name"), str) and ev["name"], f"event[{i}] missing name"
         assert isinstance(ev.get("cat"), str), f"event[{i}] missing cat"
         assert ev.get("ph") in VALID_PHASES, f"event[{i}] invalid ph: {ev.get('ph')!r}"
-        assert isinstance(ev.get("ts"), (int, float)) and ev["ts"] >= 0, f"event[{i}] invalid ts"
+        assert isinstance(ev.get("ts"), (int, float)) and not isinstance(ev.get("ts"), bool) and ev["ts"] >= 0, f"event[{i}] invalid ts"
         assert "pid" in ev and "tid" in ev, f"event[{i}] missing pid/tid"
         if ev["ph"] == "X":
-            assert isinstance(ev.get("dur"), (int, float)) and ev["dur"] >= 0, f"event[{i}] invalid dur"
+            assert isinstance(ev.get("dur"), (int, float)) and not isinstance(ev.get("dur"), bool) and ev["dur"] >= 0, f"event[{i}] invalid dur"
     return len(events)
 
 

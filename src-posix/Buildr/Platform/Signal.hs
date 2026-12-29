@@ -27,7 +27,9 @@ import System.Posix.Signals
   ( Handler (Catch)
   , Signal
   , installHandler
+  , sigHUP
   , sigINT
+  , sigQUIT
   , sigTERM
   , signalProcessGroup
   )
@@ -60,8 +62,9 @@ terminateProcessTree = forwardAbortSignals
 withKillOnCloseJob :: ProcessHandle -> IO a -> IO a
 withKillOnCloseJob _ action = action
 
--- | Installs SIGINT/SIGTERM handlers that forward to the child process group
--- and invoke the cancellation callback before interrupting the main thread.
+-- | Installs SIGINT/SIGTERM/SIGHUP/SIGQUIT handlers that forward to the child
+-- process group and invoke the cancellation callback before interrupting the
+-- main thread (R-L05).
 withProcessGroupSignals :: ProcessHandle -> IO () -> IO a -> IO a
 withProcessGroupSignals ph onAbort action = do
   mainTid <- myThreadId
@@ -76,7 +79,9 @@ withProcessGroupSignals ph onAbort action = do
       restoreSig sig old = installHandler sig old Nothing
 
   bracket (installSig sigINT) (restoreSig sigINT) $ \_ ->
-    bracket (installSig sigTERM) (restoreSig sigTERM) (const action)
+    bracket (installSig sigTERM) (restoreSig sigTERM) $ \_ ->
+      bracket (installSig sigHUP) (restoreSig sigHUP) $ \_ ->
+        bracket (installSig sigQUIT) (restoreSig sigQUIT) (const action)
 
 -- | Installs a SIGWINCH listener for terminal window resizes.
 withWindowResizeHandler :: IO () -> IO a -> IO a

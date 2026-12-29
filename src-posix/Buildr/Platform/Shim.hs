@@ -9,11 +9,13 @@ module Buildr.Platform.Shim
   ( ensureShim
   ) where
 
-import Buildr.Exception (trySync)
+import Buildr.Exception (ignoreIO, trySync)
+import Control.Exception (onException)
 import GHC.Clock (getMonotonicTimeNSec)
-import System.Directory (createFileLink, getSymbolicLinkTarget, renamePath)
+import System.Directory (createFileLink, getSymbolicLinkTarget, removeFile, renamePath)
 
--- | Atomically creates or updates a symlink at @dst@ pointing to @target@.
+-- | Atomically creates or updates a symlink at @dst@ pointing to @target@,
+-- cleaning up the temporary symlink if rename fails (R-L05).
 ensureShim :: FilePath -> FilePath -> IO ()
 ensureShim target dst = do
   current <- trySync (getSymbolicLinkTarget dst)
@@ -23,4 +25,4 @@ ensureShim target dst = do
       n <- getMonotonicTimeNSec
       let tmp = dst <> ".tmp" <> show n
       createFileLink target tmp
-      renamePath tmp dst
+      renamePath tmp dst `onException` ignoreIO (removeFile tmp)

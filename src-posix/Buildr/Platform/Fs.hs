@@ -15,10 +15,11 @@ module Buildr.Platform.Fs
 
 import Buildr.Exception (tryIO)
 import Control.Exception (bracket)
+import Control.Monad (unless)
 import Foreign.C.Error (eBADF, eINVAL, eOPNOTSUPP, eROFS, getErrno, throwErrnoIfMinus1_)
 import Foreign.C.Types (CInt (..))
 import System.Posix.Files (fileMode, getFileStatus, setFileMode)
-import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
+import System.Posix.IO (OpenFileFlags (cloexec, nofollow), OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
 import System.Posix.Types (Fd (..), FileMode)
 
 -- | Opaque POSIX permission mode captured prior to atomic replacement.
@@ -37,22 +38,22 @@ captureFileMode path = do
 applyFileMode :: FilePath -> PlatformMode -> IO ()
 applyFileMode path (PlatformMode mode) = setFileMode path mode
 
--- | Flushes file data and metadata to stable storage via @fsync@.
+-- | Flushes file data and metadata to stable storage via @fsync@ with
+-- @O_CLOEXEC | O_NOFOLLOW@ (R-L05).
 syncFile :: FilePath -> IO ()
 syncFile p =
-  bracket (openFd p ReadOnly defaultFileFlags) closeFd $ \(Fd fd) ->
-    throwErrnoIfMinus1_ "fsync" (c_fsync fd)
+  let flags = defaultFileFlags{cloexec = True, nofollow = True}
+   in bracket (openFd p ReadOnly flags) closeFd $ \(Fd fd) ->
+        throwErrnoIfMinus1_ "fsync" (c_fsync fd)
 
--- | Flushes directory entries to stable storage, ignoring filesystems that
--- refuse @fsync@ on directories.
+-- | Flushes directory entries to stable storage with @O_CLOEXEC | O_NOFOLLOW@,
+-- ignoring filesystems that refuse @fsync@ on directories (R-L05).
 syncDir :: FilePath -> IO ()
 syncDir p =
-  bracket (openFd p ReadOnly defaultFileFlags) closeFd $ \(Fd fd) -> do
-    rc <- c_fsync fd
-    if rc == 0
-      then pure ()
-      else do
-        err <- getErrno
-        if err `elem` [eINVAL, eROFS, eOPNOTSUPP, eBADF]
-          then pure ()
-          else throwErrnoIfMinus1_ "fsync(dir)" (pure rc)
+  let flags = defaultFileFlags{cloexec = True, nofollow = True}
+   in bracket (openFd p ReadOnly flags) closeFd $ \(Fd fd) -> do
+        rc <- c_fsync fd
+        unless (rc == 0) $ do
+          err <- getErrno
+          unless (err `elem` [eINVAL, eROFS, eOPNOTSUPP, eBADF]) $
+            throwErrnoIfMinus1_ "fsync(dir)" (pure rc)
