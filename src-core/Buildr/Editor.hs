@@ -61,11 +61,12 @@ import Data.Aeson ((.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
-import Data.Char (chr, isAlphaNum, ord, toUpper)
+import Data.Char (chr, isAlpha, isAlphaNum, ord, toUpper)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -129,26 +130,26 @@ spanToLspRangeWithLines srcLines sp =
       colToUtf16 lNum col1 = case lineAt lNum of
         Just l -> ghcColToUtf16 l col1
         Nothing -> max 0 (col1 - 1)
-   in LspRange
-        { lrStart =
-            LspPosition
-              { lpLine = max 0 (spanStartLine sp - 1)
-              , lpCharacter = colToUtf16 (spanStartLine sp) (spanStartCol sp)
-              }
-        , lrEnd =
-            LspPosition
-              { lpLine = max 0 (spanEndLine sp - 1)
-              , lpCharacter = colToUtf16 (spanEndLine sp) (spanEndCol sp)
-              }
-        }
+   in let sLine = max 0 (spanStartLine sp - 1)
+          sCol = colToUtf16 (spanStartLine sp) (spanStartCol sp)
+          eLine = max sLine (max 0 (spanEndLine sp - 1))
+          rawECol = colToUtf16 (spanEndLine sp) (spanEndCol sp)
+          eCol = if eLine == sLine then max sCol rawECol else rawECol
+       in LspRange
+            { lrStart = LspPosition{lpLine = sLine, lpCharacter = sCol}
+            , lrEnd = LspPosition{lpLine = eLine, lpCharacter = eCol}
+            }
 
 -- | Encodes a local file path into a canonical percent-encoded @file://@ URI,
--- stripping control characters.
+-- stripping control characters and preserving Windows drive colons (R-M24).
 pathToFileUri :: FilePath -> Text
 pathToFileUri fp =
   let clean = filter (\c -> ord c >= 0x20 && ord c /= 0x7F) fp
       norm = map (\c -> if c == '\\' then '/' else c) clean
-      bytes = BS.unpack (TE.encodeUtf8 (T.pack norm))
+      (drivePref, restPath) = case norm of
+        (d : ':' : xs) | isAlpha d -> (T.pack [d, ':'], xs)
+        _ -> ("", norm)
+      bytes = BS.unpack (TE.encodeUtf8 (T.pack restPath))
       encByte b =
         let c = chr (fromIntegral b)
          in if b < 128 && (isAlphaNum c || c `elem` ("-_.~/" :: String))
@@ -156,8 +157,11 @@ pathToFileUri fp =
               else
                 let h = map toUpper (showHex b "")
                  in T.pack ('%' : if length h == 1 then '0' : h else h)
-      prefix = if listToMaybe norm == Just '/' then "file://" else "file:///"
-   in prefix <> mconcat (map encByte bytes)
+      prefix
+        | not (T.null drivePref) = "file:///"
+        | listToMaybe norm == Just '/' = "file://"
+        | otherwise = "file:///"
+   in prefix <> drivePref <> mconcat (map encByte bytes)
 
 -- | Converts a 1-based buildr 'SourceSpan' into a 0-based LSP 'LspRange'.
 spanToLspRange :: SourceSpan -> LspRange
@@ -234,7 +238,7 @@ instance Aeson.FromJSON LspDiagnostic where
       <*> o .:? "code"
       <*> o .: "source"
       <*> o .: "message"
-      <*> o .: "hints"
+      <*> (fromMaybe [] <$> o .:? "hints")
 
 -- | Standard LSP textDocument/publishDiagnostics notification parameter.
 data LspPublishDiagnosticsParams = LspPublishDiagnosticsParams
@@ -354,7 +358,7 @@ data EditorState = EditorState
   { esBuildCounter :: !Int
   , esProgressToken :: !Text
   , esDiagnosticsByUri :: !(Map Text [LspDiagnostic])
-  , esPrevDirtyUris :: !(Set.Set Text)
+  , esPrevDirtyUris :: !(Set Text)
   }
   deriving stock (Eq, Show)
 

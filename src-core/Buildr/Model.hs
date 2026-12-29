@@ -288,6 +288,11 @@ resolveUnitRef target units =
   firstTier ([(k, u)] : _) = Resolved k u
   firstTier (_ : _) = Ambiguous
 
+resolvedUid :: UnitId -> BuildModel -> UnitId
+resolvedUid uid m = case resolveUnitRef uid (bmUnits m) of
+  Resolved k _ -> k
+  _ -> uid
+
 -- | Pure state fold: applies a single event to advance the model state.
 applyEvent :: BuildModel -> Event -> BuildModel
 applyEvent model0 ev =
@@ -323,9 +328,6 @@ applyEvent model0 ev =
   wasTerminal uid m = case resolveUnitRef uid (bmUnits m) of
     Resolved _ u -> isTerminalUnit (uiStatus u)
     _ -> False
-  resolvedUid uid m = case resolveUnitRef uid (bmUnits m) of
-    Resolved k _ -> k
-    _ -> uid
 
 isTerminalUnit :: UnitStatus -> Bool
 isTerminalUnit = \case
@@ -362,7 +364,7 @@ applyPayload model ev = case eventPayload ev of
             then m0
             else recordAnomaly ("GraphKnown for " <> unUnitId uid <> ": ignored " <> T.pack (show (length srcLessEdges)) <> " edge(s) without source") m0
         -- source-scan graphs are always partial by Protocol v1 / Dashboard Rev 1.2
-        m1 = m0b{bmGraphCoverage = Map.insert uid GraphPartial (bmGraphCoverage m0b)}
+        m1 = m0b{bmGraphCoverage = Map.insert (resolvedUid uid m0b) GraphPartial (bmGraphCoverage m0b)}
      in updateUnitByPkgOrId
           uid
           ( \u ->
@@ -705,6 +707,12 @@ applyPayload model ev = case eventPayload ev of
             }
         actual = countModulesByStatus model1
         getC k = Map.findWithDefault 0 k actual
+        totalReported =
+          countDone counts
+            + countFailed counts
+            + countBlocked counts
+            + countNotReached counts
+            + countSkipped counts
         mismatches =
           [ label
           | (label, rep, act) <-
@@ -714,7 +722,7 @@ applyPayload model ev = case eventPayload ev of
               , ("not_reached", countNotReached counts, getC "not_reached")
               , ("skipped", countSkipped counts, getC "skipped")
               ]
-          , rep /= 0 && rep /= act
+          , totalReported > 0 && rep /= act
           ]
      in if null mismatches
           then model1
@@ -745,11 +753,12 @@ applyPayload model ev = case eventPayload ev of
                         }
                 )
                 m
+            rUid = resolvedUid uid m1
             m2 = case logPath of
               Just p ->
-                if Map.member uid (bmStoreLogs m1)
+                if Map.member rUid (bmStoreLogs m1)
                   then m1
-                  else m1{bmStoreLogs = Map.insert uid (p, []) (bmStoreLogs m1)}
+                  else m1{bmStoreLogs = Map.insert rUid (p, []) (bmStoreLogs m1)}
               Nothing -> m1
             m3 = deriveBlockedAndNotReached uid m2
          in recountBusySlots m3

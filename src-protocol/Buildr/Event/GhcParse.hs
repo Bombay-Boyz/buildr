@@ -119,20 +119,32 @@ parseGhcStdoutLine raw
     rest4 <- T.stripPrefix "]" rest3
     k <- readMaybe (T.unpack (T.strip kTxt))
     n <- readMaybe (T.unpack (T.strip nTxt))
+    guard (k > 0 && k <= n)
     rest5 <- T.stripPrefix "Compiling " (T.stripStart rest4)
     let (modTxt, rest6) = T.breakOn "(" rest5
         modName = T.strip modTxt
-        (inside, rest7) = T.breakOn ")" (T.drop 1 rest6)
-        parts = map T.strip (T.splitOn "," inside)
+        -- Find the matching closing ')' for the opening '(' right after the module name,
+        -- handling nested parens inside paths or reasons (R-M23).
+        afterOpen = T.drop 1 rest6
+        (inside, afterClose) = splitBalancedParen 1 "" afterOpen
         reason =
-          let r0 = T.strip (T.drop 1 rest7)
+          let r0 = T.strip afterClose
            in if T.null r0 then Nothing else Just (T.dropAround (`elem` ['[', ']']) r0)
-    if T.null modName || T.any (== ' ') modName
+        parts = map (T.dropAround (== '"') . T.strip) (T.splitOn "," inside)
+    if T.null modName || T.any (== ' ') modName || T.null rest6
       then Nothing
       else case parts of
         (src : obj : _) -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) (T.unpack obj) reason)
         [src] -> Just (GhcCompiling k n (ModuleName modName) (T.unpack src) "" reason)
         [] -> Just (GhcCompiling k n (ModuleName modName) "" "" reason)
+  splitBalancedParen :: Int -> Text -> Text -> (Text, Text)
+  splitBalancedParen 0 acc rest = (T.dropEnd 1 acc, rest)
+  splitBalancedParen depth acc rest = case T.uncons rest of
+    Nothing -> (acc, "")
+    Just (c, xs)
+      | c == '(' -> splitBalancedParen (depth + 1) (T.snoc acc c) xs
+      | c == ')' -> splitBalancedParen (depth - 1) (T.snoc acc c) xs
+      | otherwise -> splitBalancedParen depth (T.snoc acc c) xs
 
 -- | Bounded pending multi-line dump entry: @(reversedChunks, lineCount, byteCount, depth)@.
 type DumpJoin = Maybe ([Text], Int, Int, Int)

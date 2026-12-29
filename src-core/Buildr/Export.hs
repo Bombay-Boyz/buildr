@@ -42,13 +42,16 @@ import Buildr.Model
   , countModulesByStatus
   )
 import Data.Aeson (Value, encode, object, (.=))
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BSL
-import Data.Char (isControl)
+import Data.Char (chr, isAlphaNum, isControl, ord, toUpper)
 import Data.Int (Int64)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as TE
+import Numeric (showHex)
 
 -- | Renders build diagnostics as a SARIF 2.1.0 JSON document suitable for
 -- GitHub Code Scanning and compatible static-analysis consumers.
@@ -85,18 +88,33 @@ diagToSarifResult d =
         Nothing -> "GHC-unknown"
       msgTxt = T.intercalate "\n" (diagMessage d)
       sp = diagSpan d
+      sLine = max 1 (spanStartLine sp)
+      sCol = max 1 (spanStartCol sp)
+      eLine = max sLine (spanEndLine sp)
+      eCol = if eLine == sLine then max sCol (spanEndCol sp) else max 1 (spanEndCol sp)
+      encodeSarifUri fp =
+        let norm = map (\c -> if c == '\\' then '/' else c) (filter (\c -> ord c >= 0x20 && ord c /= 0x7F) fp)
+            bytes = BS.unpack (TE.encodeUtf8 (T.pack norm))
+            encByte b =
+              let c = chr (fromIntegral b)
+               in if b < 128 && (isAlphaNum c || c `elem` ("-_.~/" :: String))
+                    then T.singleton c
+                    else
+                      let h = map toUpper (showHex b "")
+                       in T.pack ('%' : if length h == 1 then '0' : h else h)
+         in mconcat (map encByte bytes)
       locs
         | spanKnown sp =
             [ object
                 [ "physicalLocation"
                     .= object
-                      [ "artifactLocation" .= object ["uri" .= T.pack (spanFile sp)]
+                      [ "artifactLocation" .= object ["uri" .= encodeSarifUri (spanFile sp)]
                       , "region"
                           .= object
-                            [ "startLine" .= max 1 (spanStartLine sp)
-                            , "startColumn" .= max 1 (spanStartCol sp)
-                            , "endLine" .= max (max 1 (spanStartLine sp)) (spanEndLine sp)
-                            , "endColumn" .= max 1 (spanEndCol sp)
+                            [ "startLine" .= sLine
+                            , "startColumn" .= sCol
+                            , "endLine" .= eLine
+                            , "endColumn" .= eCol
                             ]
                       ]
                 ]
@@ -111,21 +129,29 @@ diagToSarifResult d =
         )
 
 -- | Renders an Event Protocol v1 stream as a Chrome Trace Event / Perfetto
--- JSON document (@{\"traceEvents\":[...]}@) with microsecond timestamps in
--- chronological emission order (R-H13).
+-- JSON document (@{\"traceEvents\":[...]}@) with microsecond timestamps,
+-- integer @tid@s, @Maybe ModuleName@ start-tracking keys, and @UnitStopped@
+-- closing spans in chronological emission order (R-H13, R-M24).
 renderChromeTrace :: [Event] -> BSL.ByteString
 renderChromeTrace events =
   encode $ object ["traceEvents" .= reverse traceEvents]
  where
-  (_, traceEvents) = foldl' step (Map.empty, []) events
+  (_, _, _, traceEvents) = foldl' step (Map.empty, Map.empty, 1 :: Int, []) events
   toUs :: Int64 -> Double
   toUs ns = fromIntegral (max 0 ns) / 1000.0
-  step :: (Map (Text, Text) Int64, [Value]) -> Event -> (Map (Text, Text) Int64, [Value])
-  step (starts, acc) ev =
+  getTid label tids nextTid = case Map.lookup label tids of
+    Just tid -> (tid, tids, nextTid)
+    Nothing -> (nextTid, Map.insert label nextTid tids, nextTid + 1)
+  step ::
+    (Map (UnitId, Maybe ModuleName) Int64, Map Text Int, Int, [Value]) ->
+    Event ->
+    (Map (UnitId, Maybe ModuleName) Int64, Map Text Int, Int, [Value])
+  step (starts, tids, nextTid, acc) ev =
     let tsUs = toUs (eventTimestamp ev)
      in case eventPayload ev of
           PayloadUnitStarted uid ->
-            let k = (unUnitId uid, "")
+            let k = (uid, Nothing)
+                (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
                 evObj =
                   object
                     [ "name" .= unUnitId uid
@@ -133,38 +159,54 @@ renderChromeTrace events =
                     , "ph" .= ("B" :: Text)
                     , "ts" .= tsUs
                     , "pid" .= (1 :: Int)
-                    , "tid" .= unUnitId uid
+                    , "tid" .= tid
                     ]
-             in (Map.insert k (eventTimestamp ev) starts, evObj : acc)
+             in (Map.insert k (eventTimestamp ev) starts, tids', nextTid', evObj : acc)
           PayloadUnitCompleted uid code ->
-            let evObj =
+            let (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
+                evObj =
                   object
                     [ "name" .= unUnitId uid
                     , "cat" .= ("unit" :: Text)
                     , "ph" .= ("E" :: Text)
                     , "ts" .= tsUs
                     , "pid" .= (1 :: Int)
-                    , "tid" .= unUnitId uid
+                    , "tid" .= tid
                     , "args" .= object ["exitCode" .= code]
                     ]
-             in (Map.delete (unUnitId uid, "") starts, evObj : acc)
+             in (Map.delete (uid, Nothing) starts, tids', nextTid', evObj : acc)
           PayloadUnitFailed uid code _ ->
-            let evObj =
+            let (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
+                evObj =
                   object
                     [ "name" .= unUnitId uid
                     , "cat" .= ("unit" :: Text)
                     , "ph" .= ("E" :: Text)
                     , "ts" .= tsUs
                     , "pid" .= (1 :: Int)
-                    , "tid" .= unUnitId uid
+                    , "tid" .= tid
                     , "args" .= object ["exitCode" .= code, "failed" .= True]
                     ]
-             in (Map.delete (unUnitId uid, "") starts, evObj : acc)
+             in (Map.delete (uid, Nothing) starts, tids', nextTid', evObj : acc)
+          PayloadUnitStopped uid ->
+            let (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
+                evObj =
+                  object
+                    [ "name" .= unUnitId uid
+                    , "cat" .= ("unit" :: Text)
+                    , "ph" .= ("E" :: Text)
+                    , "ts" .= tsUs
+                    , "pid" .= (1 :: Int)
+                    , "tid" .= tid
+                    , "args" .= object ["stopped" .= True]
+                    ]
+             in (Map.delete (uid, Nothing) starts, tids', nextTid', evObj : acc)
           PayloadModuleStarted uid m _ _ _ _ _ ->
-            let k = (unUnitId uid, unModuleName m)
-             in (Map.insert k (eventTimestamp ev) starts, acc)
+            let k = (uid, Just m)
+             in (Map.insert k (eventTimestamp ev) starts, tids, nextTid, acc)
           PayloadModulePhase uid m phase ms alloc ->
-            let durUs = fromIntegral (max 0 ms) * 1000.0 :: Double
+            let (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
+                durUs = fromIntegral (max 0 ms) * 1000.0 :: Double
                 evObj =
                   object
                     [ "name" .= (unModuleName m <> ": " <> phase)
@@ -173,12 +215,13 @@ renderChromeTrace events =
                     , "ts" .= max 0 (tsUs - durUs)
                     , "dur" .= durUs
                     , "pid" .= (1 :: Int)
-                    , "tid" .= unUnitId uid
+                    , "tid" .= tid
                     , "args" .= object ["alloc" .= alloc, "ms" .= ms]
                     ]
-             in (starts, evObj : acc)
+             in (starts, tids', nextTid', evObj : acc)
           PayloadModuleFinished uid m ->
-            let k = (unUnitId uid, unModuleName m)
+            let k = (uid, Just m)
+                (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
                 (startNs, starts') = case Map.lookup k starts of
                   Just s -> (s, Map.delete k starts)
                   Nothing -> (eventTimestamp ev, starts)
@@ -191,11 +234,11 @@ renderChromeTrace events =
                     , "ts" .= toUs startNs
                     , "dur" .= durUs
                     , "pid" .= (1 :: Int)
-                    , "tid" .= unUnitId uid
+                    , "tid" .= tid
                     ]
-             in (starts', evObj : acc)
+             in (starts', tids', nextTid', evObj : acc)
           PayloadDiagnostic mUid d ->
-            let tid = maybe "buildr" unUnitId mUid
+            let (tid, tids', nextTid') = getTid (maybe "buildr" unUnitId mUid) tids nextTid
                 evObj =
                   object
                     [ "name" .= maybe "diagnostic" ghcCode (diagCode d)
@@ -207,8 +250,8 @@ renderChromeTrace events =
                     , "tid" .= tid
                     , "args" .= object ["file" .= spanFile (diagSpan d)]
                     ]
-             in (starts, evObj : acc)
-          _ -> (starts, acc)
+             in (starts, tids', nextTid', evObj : acc)
+          _ -> (starts, tids, nextTid, acc)
 
 -- | Renders a concise Markdown build report suitable for @$GITHUB_STEP_SUMMARY@.
 renderStepSummary :: BuildModel -> Int64 -> Text
@@ -260,7 +303,12 @@ renderStepSummary model wallNs =
       diagSection =
         if null errs
           then []
-          else ["", "### Errors (" <> T.pack (show (length errs)) <> ")"] <> map fmtDiag (take 10 errs)
+          else
+            ["", "### Errors (" <> T.pack (show (length errs)) <> ")"]
+              <> map fmtDiag (take 10 errs)
+              <> [ "- ... and " <> T.pack (show (length errs - 10)) <> " more error(s)"
+                 | length errs > 10
+                 ]
       anomSection =
         if null (bmAnomalies model)
           then []
@@ -371,15 +419,20 @@ renderShellCompletion = \case
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l view -xa 'dashboard graph zen compact mosaic plain linear'"
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l errors -xa 'friendly classic'"
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l keep-going"
+      , "complete -c buildr -n '__fish_seen_subcommand_from build' -l no-keep-going"
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l explain-holes"
+      , "complete -c buildr -n '__fish_seen_subcommand_from build' -l no-explain-holes"
+      , "complete -c buildr -n '__fish_seen_subcommand_from build' -l no-wait"
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l json -r"
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l record -r"
       , "complete -c buildr -n '__fish_seen_subcommand_from build replay' -l sarif -r"
       , "complete -c buildr -n '__fish_seen_subcommand_from build replay' -l chrome-trace -r"
-      , "complete -c buildr -n '__fish_seen_subcommand_from build replay' -l theme -r"
+      , "complete -c buildr -n '__fish_seen_subcommand_from build replay timeline' -l theme -r"
       , "complete -c buildr -n '__fish_seen_subcommand_from build' -l summary"
       , "complete -c buildr -n '__fish_seen_subcommand_from replay' -l view -xa 'dashboard graph zen compact mosaic plain linear lanes'"
+      , "complete -c buildr -n '__fish_seen_subcommand_from replay' -l speed -r"
       , "complete -c buildr -n '__fish_seen_subcommand_from replay' -l final"
       , "complete -c buildr -n '__fish_seen_subcommand_from replay' -l paused"
+      , "complete -c buildr -n '__fish_seen_subcommand_from timeline' -l width -r"
       , "complete -c buildr -n '__fish_seen_subcommand_from completions' -xa 'bash zsh fish'"
       ]
