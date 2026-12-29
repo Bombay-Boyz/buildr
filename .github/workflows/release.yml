@@ -113,7 +113,7 @@ jobs:
   publish:
     name: publish GitHub release
     if: github.event_name == 'push' || inputs.dry_run == false
-    needs: build-binaries
+    needs: [build-binaries, build-linux-static]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

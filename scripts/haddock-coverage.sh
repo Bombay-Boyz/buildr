@@ -10,7 +10,7 @@ trap 'rm -f "$OUT"' EXIT
 
 cabal --project-file=cabal.project.ci haddock \
   lib:buildr-protocol lib:buildr-core lib:buildr-render lib:buildr \
-  --haddock-all >"$OUT" 2>&1 || true
+  --haddock-all >"$OUT" 2>&1
 
 python3 - "$OUT" "$MIN_COV" <<'PY'
 import re, sys
@@ -20,8 +20,8 @@ text = open(log_path, encoding="utf-8", errors="replace").read()
 pat = re.compile(r"^\s*(\d+)%\s*\(\s*(\d+)\s*/\s*(\d+)\)\s+in\s+'([^']+)'", re.M)
 rows = pat.findall(text)
 if not rows:
-    print("WARN: no Haddock coverage lines found in output")
-    sys.exit(0)
+    print("FAIL: no Haddock coverage lines found in output")
+    sys.exit(1)
 # Exclude Buildr.Core (re-export facade over private internal libs: Haddock
 # cannot find .haddock files for private re-exports, reporting ~1% falsely).
 real_rows = [(int(p), int(d), int(t), m) for p, d, t, m in rows if m != "Buildr.Core"]
