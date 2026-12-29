@@ -20,7 +20,7 @@ module Buildr.Term
 
 import Brick.AttrMap (AttrMap, attrMap, attrName)
 import Brick.BChan (BChan)
-import Brick.Main (App (..), customMain, halt, neverShowCursor)
+import Brick.Main (App (..), customMain, halt, neverShowCursor, suspendAndResume)
 import Brick.Types (BrickEvent (..), EventM, ViewportType (Vertical), Widget, get, put)
 import Brick.Widgets.Border (hBorder, vBorder)
 import Brick.Widgets.Core
@@ -63,7 +63,9 @@ import Data.Text qualified as T
 import Graphics.Vty (Attr, Event (..), Key (..), Modifier (..), defAttr, standout, withStyle)
 import Graphics.Vty.Config (defaultConfig)
 import Graphics.Vty.CrossPlatform (mkVty)
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, findExecutable)
+import System.Environment (lookupEnv)
+import System.Process (callProcess)
 
 -- | Resource names for @brick@ scrollable viewports.
 data TermName
@@ -155,8 +157,41 @@ handleAppEvent = \case
   applyAndCheck act = do
     st <- get
     let vs' = applyViewAction (tsReport st) act (tsView st)
-    put st{tsView = vs'}
-    when (vsShouldQuit vs') halt
+    case vsOpenEditor vs' of
+      Just (fp, ln) -> do
+        let cleared = vs'{vsOpenEditor = Nothing}
+        suspendAndResume $ do
+          notice <- launchEditorSafe fp ln
+          pure st{tsView = cleared{vsStatusNotice = notice}}
+      Nothing -> do
+        put st{tsView = vs'}
+        when (vsShouldQuit vs') halt
+
+-- | Launches @$VISUAL@ / @$EDITOR@ (falling back to @vi@) without a shell,
+-- surfacing any missing executable or launch failure as a status notice (IMP-U07).
+launchEditorSafe :: FilePath -> Int -> IO (Maybe Text)
+launchEditorSafe fp ln = do
+  mVis <- lookupEnv "VISUAL"
+  mEd <- lookupEnv "EDITOR"
+  let raw = case (mVis, mEd) of
+        (Just v, _) | not (null v) -> v
+        (_, Just e) | not (null e) -> e
+        _ -> "vi"
+  case words raw of
+    [] -> pure (Just "editor command is empty")
+    (exe : baseArgs) -> do
+      mFound <- findExecutable exe
+      case mFound of
+        Nothing -> pure (Just ("editor not found: " <> T.pack exe))
+        Just fullExe -> do
+          exists <- doesFileExist fp
+          if not exists
+            then pure (Just ("file not found: " <> T.pack fp))
+            else do
+              eRes <- tryIO (callProcess fullExe (baseArgs <> ["+" <> show (max 1 ln), fp]))
+              pure $ case eRes of
+                Right () -> Nothing
+                Left err -> Just ("editor failed: " <> T.pack (displayException err))
 
 translateKey :: Bool -> Key -> [Modifier] -> Maybe ViewAction
 translateKey searching key mods
@@ -175,6 +210,7 @@ translateKey searching key mods
       KLeft -> Just VaBack
       KEsc -> Just VaBack
       KChar 'q' -> Just VaQuit
+      KChar 'e' -> Just VaOpenEditor
       KChar 'n' -> Just VaNextError
       KChar 'c' -> Just VaCriticalPath
       KChar 'd' -> Just VaDiagnostics

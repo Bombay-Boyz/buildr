@@ -439,4 +439,9 @@ renderFooter st
   | otherwise =
       (if vsBuildCompleted st then "[finished]  " else "") <> baseKeys
  where
-  baseKeys = "↑↓ move  → open  ← back  n next error  c critical path  d diags  h history  / find  f failed  q quit"
+  editHint = case vsFocus st of
+    FnSource{} -> "  e edit"
+    FnDiagnostic _ -> "  e edit"
+    FnModule _ _ -> "  e edit"
+    _ -> ""
+  baseKeys = "↑↓ move  → open  ← back" <> editHint <> "  n next error  c critical path  d diags  h history  / find  f failed  q quit"

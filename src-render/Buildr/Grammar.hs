@@ -26,6 +26,8 @@ module Buildr.Grammar
   , pureDetectGlyphSet
   , asciiOnly
   , asciiFor
+  , asciiChromeOnly
+  , asciiChromeFor
 
     -- * Visual States & Glyphs
   , VisualState (..)
@@ -43,6 +45,7 @@ module Buildr.Grammar
   ) where
 
 import Data.Aeson (FromJSON, ToJSON)
+import Data.Char (toLower)
 import Data.List (isInfixOf)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -74,7 +77,8 @@ pureDetectGlyphSet env
   firstNonEmpty [] = ""
   firstNonEmpty (x : xs) = if null x then firstNonEmpty xs else x
   localeStr = firstNonEmpty [getEnv "LC_ALL", getEnv "LC_CTYPE", getEnv "LANG"]
-  isUtf8Locale = "UTF-8" `isInfixOf` localeStr || "utf8" `isInfixOf` localeStr
+  localeLower = map toLower localeStr
+  isUtf8Locale = "utf-8" `isInfixOf` localeLower || "utf8" `isInfixOf` localeLower
 
 -- | Closed sum of user-selectable viewing modes.
 data ViewMode
@@ -316,6 +320,45 @@ asciiOnly = T.map toAscii
         '–' -> '-'
         '—' -> '-'
         _ -> '?'
+
+-- | Transliterates buildr's own UI chrome glyphs to ASCII while preserving
+-- non-ASCII user identifiers and compiler messages verbatim (IMP-R03b).
+asciiChromeOnly :: Text -> Text
+asciiChromeOnly = T.map toChromeAscii
+ where
+  toChromeAscii c
+    | c < '\x80' = c
+    | otherwise = case c of
+        '·' -> '.'
+        '…' -> '~'
+        '→' -> '>'
+        '▸' -> '>'
+        '▶' -> '>'
+        '×' -> 'x'
+        '≈' -> '~'
+        '↑' -> '^'
+        '↓' -> 'v'
+        '•' -> '*'
+        '─' -> '-'
+        '│' -> '|'
+        '┌' -> '+'
+        '└' -> '+'
+        '╳' -> 'X'
+        '░' -> '.'
+        '█' -> '#'
+        '§' -> 'S'
+        '‘' -> '\''
+        '’' -> '\''
+        '“' -> '"'
+        '”' -> '"'
+        '–' -> '-'
+        '—' -> '-'
+        _ -> c
+
+-- | 'asciiChromeOnly' when the glyph set is 'GlyphAscii7', unchanged otherwise.
+asciiChromeFor :: GlyphSet -> Text -> Text
+asciiChromeFor GlyphAscii7 = asciiChromeOnly
+asciiChromeFor _ = id
 
 -- | 'asciiOnly' when the glyph set is 'GlyphAscii7', unchanged otherwise.
 asciiFor :: GlyphSet -> Text -> Text

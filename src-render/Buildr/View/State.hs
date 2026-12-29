@@ -34,7 +34,7 @@ import Buildr.Analytics
   , UnitReport (..)
   , isModuleStateFailed
   )
-import Buildr.Event (ModuleName (..), PackageName (..), UnitId (..))
+import Buildr.Event (DiagnosticPayload (diagSpan), ModuleName (..), PackageName (..), SourceSpan (..), UnitId (..))
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -102,6 +102,7 @@ data ViewAction
   | VaSearchCancel
   | VaToggleWarnings
   | VaToggleFailedOnly
+  | VaOpenEditor
   | VaResize !Int !Int
   | VaQuit
   deriving stock (Eq, Show)
@@ -123,6 +124,7 @@ data ViewState = ViewState
   , vsBuildCompleted :: !Bool
   , vsShouldQuit :: !Bool
   , vsStatusNotice :: !(Maybe Text)
+  , vsOpenEditor :: !(Maybe (FilePath, Int))
   }
   deriving stock (Eq, Show)
 
@@ -145,6 +147,7 @@ initialViewState cols rows =
     , vsBuildCompleted = False
     , vsShouldQuit = False
     , vsStatusNotice = Nothing
+    , vsOpenEditor = Nothing
     }
 
 -- | Appends newly discovered units and modules without ever re-sorting or
@@ -246,6 +249,7 @@ applyViewAction rep action st
       VaToggleFailedOnly ->
         let nf = not (vsFailedOnly st)
          in st{vsFailedOnly = nf, vsStatusNotice = Just (if nf then "filter: failed modules only" else "filter: all modules")}
+      VaOpenEditor -> requestEditorLaunch rep st
       VaSearchStart -> st{vsSearchActive = True, vsStatusNotice = Just "search modules/packages (Enter to keep, Esc to clear)"}
       VaSearchChar _ -> st
       VaSearchBackspace -> st
@@ -262,6 +266,28 @@ applyViewAction rep action st
       VaDown -> moveFocus rep 1 st
       VaOpen -> openFocus rep st
       VaBack -> backFocus st
+
+requestEditorLaunch :: BuildReport -> ViewState -> ViewState
+requestEditorLaunch rep st =
+  let diagTarget dId = do
+        g <- find (\d -> dgId d == dId) (brDiagnostics rep)
+        let sp = diagSpan (dgPayload g)
+        if null (spanFile sp)
+          then Nothing
+          else Just (spanFile sp, max 1 (spanStartLine sp))
+      modTarget uid mn = do
+        mr <- findModule rep uid mn
+        if null (mrSourcePath mr)
+          then Nothing
+          else Just (mrSourcePath mr, 1)
+      mTarget = case vsFocus st of
+        FnSource _ _ dId -> diagTarget dId
+        FnDiagnostic dId -> diagTarget dId
+        FnModule uid mn -> modTarget uid mn
+        _ -> Nothing
+   in case mTarget of
+        Just target -> st{vsOpenEditor = Just target, vsStatusNotice = Nothing}
+        Nothing -> st{vsStatusNotice = Just "no source file available for editor"}
 
 pushFocus :: FocusNode -> ViewState -> ViewState
 pushFocus target st
