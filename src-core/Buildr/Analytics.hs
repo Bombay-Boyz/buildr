@@ -25,6 +25,7 @@ module Buildr.Analytics
     -- * Canonical Formatting Helpers
   , ghcCode
   , formatMsPrecise
+  , formatPhaseTime
   , formatAllocBytes
 
     -- * Unified Report Types
@@ -225,10 +226,19 @@ isModuleStateFailed = \case
   MsvFailed _ -> True
   _ -> False
 
+-- | Formats a phase duration using microsecond precision when available and
+-- sub-millisecond (e.g. @250µs@), otherwise delegating to 'formatMsPrecise'.
+formatPhaseTime :: Int64 -> Maybe Int64 -> Text
+formatPhaseTime _ (Just us)
+  | us >= 0 && us < 1000 = T.pack (show us) <> "µs"
+  | us >= 1000 = formatMsPrecise (us `div` 1000)
+formatPhaseTime ms _ = formatMsPrecise ms
+
 -- | Single compiler phase timing and allocation entry.
 data PhaseReport = PhaseReport
   { prName :: !Text
   , prTimeMs :: !Int64
+  , prTimeUs :: !(Maybe Int64)
   , prAllocBytes :: !Int64
   }
   deriving stock (Eq, Show)
@@ -656,7 +666,7 @@ buildUnitReport allDiags diagsByMod importersByKey blockedCounts critSet clockNs
             phases =
               sortBy
                 (\a b -> compare (Down (prTimeMs a), prName a) (Down (prTimeMs b), prName b))
-                [PhaseReport nm ms al | (nm, (ms, al)) <- Map.toList (miPhases mi)]
+                [PhaseReport nm ms (Map.lookup nm (miPhasesUs mi)) al | (nm, (ms, al)) <- Map.toList (miPhases mi)]
             hist = Map.findWithDefault [] key (aoModuleHistory opts)
             pathDiags = Map.findWithDefault [] key diagsByMod
             -- Fall back to unit diagnostics whose file matches the module name segment if path wasn't recorded
@@ -762,14 +772,14 @@ computePhaseTotals :: [ModuleReport] -> [PhaseReport]
 computePhaseTotals mods =
   let agg =
         Map.fromListWith
-          (\(t1, a1) (t2, a2) -> (t1 + t2, a1 + a2))
-          [ (prName pr, (prTimeMs pr, prAllocBytes pr))
+          (\(t1, u1, a1) (t2, u2, a2) -> (t1 + t2, liftA2 (+) u1 u2, a1 + a2))
+          [ (prName pr, (prTimeMs pr, prTimeUs pr, prAllocBytes pr))
           | mr <- mods
           , pr <- mrPhases mr
           ]
    in sortBy
         (\a b -> compare (Down (prTimeMs a), prName a) (Down (prTimeMs b), prName b))
-        [PhaseReport nm t a | (nm, (t, a)) <- Map.toList agg]
+        [PhaseReport nm t u a | (nm, (t, u, a)) <- Map.toList agg]
 
 countFromModules :: [ModuleReport] -> BuildCountsReport
 countFromModules =

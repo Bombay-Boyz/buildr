@@ -31,6 +31,7 @@ import Buildr.Analytics
   , UnitReport (..)
   , formatAllocBytes
   , formatMsPrecise
+  , formatPhaseTime
   , ghcCode
   , moduleStateGlyph
   , moduleStateLabel
@@ -267,7 +268,7 @@ renderBuildOverview rep =
   ]
     <> ( if null (brPhaseTotals rep)
            then ["Phases —"]
-           else "Phases (reported sum)" : map (\p -> "  " <> san (prName p) <> "  " <> formatMsPrecise (prTimeMs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 6 (brPhaseTotals rep))
+           else "Phases (reported sum)" : map (\p -> "  " <> san (prName p) <> "  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 6 (brPhaseTotals rep))
        )
     <> ( if null (brLinking rep)
            then []
@@ -365,7 +366,7 @@ renderModuleInspector rep uid mn = case findMod rep uid mn of
         ]
           <> ( if null (mrPhases mr)
                  then ["Phases —"]
-                 else "Phases (Enter to inspect)" : map (\p -> "  " <> san (prName p) <> "  " <> formatMsPrecise (prTimeMs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 8 (mrPhases mr))
+                 else "Phases (Enter to inspect)" : map (\p -> "  " <> san (prName p) <> "  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 8 (mrPhases mr))
              )
           <> ( if null (mrDiagnostics mr)
                  then []
@@ -386,7 +387,7 @@ renderPhaseInspector rep uid mn phName = case findMod rep uid mn of
     Nothing -> ["Phase", "Phase not found."]
     Just pr ->
       [ san (unModuleName mn) <> " › " <> san (prName pr)
-      , "Reported time  " <> formatMsPrecise (prTimeMs pr)
+      , "Reported time  " <> formatPhaseTime (prTimeMs pr) (prTimeUs pr)
       , "Reported alloc " <> formatAllocBytes (prAllocBytes pr)
       , "Note: GHC timing output does not expose per-function breakdown."
       ]

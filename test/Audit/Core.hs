@@ -351,7 +351,7 @@ runStrictFoldResidencyTest = do
   n <- readIORef nRef -- runtime value: the event list is produced and consumed lazily, never retained whole
   let events =
         ev 0 (PayloadPlanReady [pu "u" "u"])
-          : [ ev (fromIntegral i) (PayloadModulePhase "u" (ModuleName ("M" <> T.pack (show (i `mod` 50)))) "typecheck" (fromIntegral i) 1)
+          : [ ev (fromIntegral i) (PayloadModulePhase "u" (ModuleName ("M" <> T.pack (show (i `mod` 50)))) "typecheck" (fromIntegral i) 1 Nothing)
             | i <- [1 .. n]
             ]
   m <- evaluate (foldEvents initialModel events)
@@ -551,7 +551,7 @@ runCompareTests = do
           ]
             <> concat
               [ [ ev (10 + i) (PayloadModuleStarted u m 1 2 "" "" Nothing)
-                , ev (20 + i) (PayloadModulePhase u m "tc" ms 1)
+                , ev (20 + i) (PayloadModulePhase u m "tc" ms 1 Nothing)
                 , ev (30 + i) (PayloadModuleFinished u m)
                 ]
               | (i, (m, ms)) <- zip [0 ..] compiled
@@ -815,8 +815,8 @@ runSmallDefectTests = do
       evs =
         [ ev 0 (PayloadPlanReady [local, dep])
         , ev 1 (PayloadModuleStarted "app-inplace" "A" 1 1 "" "" Nothing)
-        , ev 2 (PayloadModulePhase "app-inplace" "A" "Parser" 1 1)
-        , ev 3 (PayloadModulePhase "app-inplace" "A" "Renamer/typechecker" 5 1)
+        , ev 2 (PayloadModulePhase "app-inplace" "A" "Parser" 1 1 Nothing)
+        , ev 3 (PayloadModulePhase "app-inplace" "A" "Renamer/typechecker" 5 1 Nothing)
         ]
       m = foldEvents initialModel evs
       plain = stripAnsi (renderGraphViewWithDimsAndCaps defaultCaps rasikaTheme (TerminalDimensions 24 120) Nothing m)
@@ -1432,7 +1432,7 @@ genEventStream = do
     diag <- frequency [(3, pure Nothing), (1, Just <$> ((,,) <$> elements [SeverityError, SeverityWarning] <*> choose (1, 300) <*> choose (1, 80)))]
     pure
       ( [PayloadModuleStarted u mn k (length ms) ("src/" <> T.unpack (unModuleName mn) <> ".hs") "" Nothing]
-          <> [PayloadModulePhase u mn ph pms al | (ph, pms, al) <- phs]
+          <> [PayloadModulePhase u mn ph pms al Nothing | (ph, pms, al) <- phs]
           <> [PayloadDiagnostic (Just u) (DiagnosticPayload sev (Just 30000) (SourceSpan ("src/" <> T.unpack (unModuleName mn) <> ".hs") ln col ln col) ["msg"] [] Nothing) | Just (sev, ln, col) <- [diag]]
           <> ( case outcome of
                  0 -> [PayloadModuleFinished u mn]
@@ -1495,12 +1495,12 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
             <> [stripAnsi (renderSummaryBlockWithCaps defaultCaps rasikaTheme m wallNs)]
         toks = concatMap numberTokens rendered
         -- what the events actually contain
-        phaseMs = [ms | e <- evs, PayloadModulePhase _ _ _ ms _ <- [eventPayload e]]
-        allocs = [a | e <- evs, PayloadModulePhase _ _ _ _ a <- [eventPayload e]]
-        perModule f = [sum xs | xs <- Map.elems (Map.fromListWith (<>) [((u, mn), [f p]) | e <- evs, p@(PayloadModulePhase u mn _ _ _) <- [eventPayload e]])]
-        msOf (PayloadModulePhase _ _ _ ms _) = ms
+        phaseMs = [ms | e <- evs, PayloadModulePhase _ _ _ ms _ _ <- [eventPayload e]]
+        allocs = [a | e <- evs, PayloadModulePhase _ _ _ _ a _ <- [eventPayload e]]
+        perModule f = [sum xs | xs <- Map.elems (Map.fromListWith (<>) [((u, mn), [f p]) | e <- evs, p@(PayloadModulePhase u mn _ _ _ _) <- [eventPayload e]])]
+        msOf (PayloadModulePhase _ _ _ ms _ _) = ms
         msOf _ = 0
-        alOf (PayloadModulePhase _ _ _ _ a) = a
+        alOf (PayloadModulePhase _ _ _ _ a _) = a
         alOf _ = 0
         stamps = map eventTimestamp evs
         diffsMs = [(a - b) `div` 1000000 | a <- stamps, b <- stamps, a >= b]
@@ -1541,7 +1541,7 @@ prop_everyDisplayedNumberTracesToEvents = forAll genEventStream $ \evs0 ->
         phasePercents =
           map
             (toInteger . psPercent)
-            (phaseDistributionLargestRemainder (Map.fromListWith (+) [(ph, ms) | e <- evs, PayloadModulePhase _ _ ph ms _ <- [eventPayload e], ms > 0]))
+            (phaseDistributionLargestRemainder (Map.fromListWith (+) [(ph, ms) | e <- evs, PayloadModulePhase _ _ ph ms _ _ <- [eventPayload e], ms > 0]))
         percents = [(100 * a) `div` b | a <- [0 .. bound], b <- [1 .. bound], a <= b] <> phasePercents
         secOf ms = formatDurationMs ms
         okTok t = case t of

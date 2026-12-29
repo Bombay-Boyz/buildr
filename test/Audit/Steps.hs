@@ -300,7 +300,7 @@ runStep2CTests = do
           && fmap mtAllocationBytes mtUnk == Just Nothing
 
   -- ModulePhase without start -> anomaly + SomePhaseTiming + unknown start
-  let mPhOnly = foldEvents initialModel [mkEvent 1 100 SrcGhc ValueReported (PayloadModulePhase u "Ph" "Parser" 12 1024)]
+  let mPhOnly = foldEvents initialModel [mkEvent 1 100 SrcGhc ValueReported (PayloadModulePhase u "Ph" "Parser" 12 1024 (Just 12_340))]
       miPh = Map.lookup u (bmUnits mPhOnly) >>= Map.lookup "Ph" . uiModules
       okPhOnly =
         (miPh >>= miStartNs) == Nothing
@@ -508,7 +508,7 @@ runStep4DashboardTests = do
           [ mkEvent 1 1000000 SrcBuildr ValueReported (PayloadBuildStarted "0.1.0" "3.16" "9.10.3" "-O1" [])
           , mkEvent 2 2000000 SrcPlan ValueReported (PayloadPlanReady [mkPU uid "pkg" "0.1.0" "lib" StyleLocal])
           , mkEvent 3 3000000 SrcGhc ValueObserved (PayloadModuleStarted uid "Main" 1 1 "src/Main.hs" "Main.o" Nothing)
-          , mkEvent 4 50000000 SrcGhc ValueReported (PayloadModulePhase uid "Main" "Parser" 20 1000)
+          , mkEvent 4 50000000 SrcGhc ValueReported (PayloadModulePhase uid "Main" "Parser" 20 1000 Nothing)
           , mkEvent 5 90000000 SrcGhc ValueObserved (PayloadModuleFinished uid "Main")
           , mkEvent 6 100000000 SrcCabal ValueObserved (PayloadUnitCompleted uid 0)
           , mkEvent 7 110000000 SrcBuildr ValueDerived (PayloadBuildDone BuildSuccess (BuildCounts 1 0 0 0 0) 110000000)
@@ -779,7 +779,7 @@ runStep4DashboardTests = do
                 (fromIntegral (i * 1000000 + 500000))
                 SrcGhc
                 ValueReported
-                (PayloadModulePhase uid (ModuleName ("E" <> T.pack (show i))) "Parser" 10 1000)
+                (PayloadModulePhase uid (ModuleName ("E" <> T.pack (show i))) "Parser" 10 1000 Nothing)
             , mkEvent
                 (fromIntegral (i * 3 + 3))
                 (fromIntegral (i * 1000000 + 900000))
@@ -831,7 +831,7 @@ runStep4DashboardTests = do
             (fromIntegral (10_000_000 + i * 1000))
             SrcGhc
             ValueReported
-            (PayloadModulePhase uid "M0" "CodeGen" 1 100)
+            (PayloadModulePhase uid "M0" "CodeGen" 1 100 Nothing)
     te0 <- getMonotonicTimeNSec
     let m' = applyEvent m1k evOne
         out = renderDashboard defaultCaps rasikaTheme (TerminalDimensions 40 120) defaultDashboardOptions FinalRunning m'

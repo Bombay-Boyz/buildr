@@ -373,7 +373,7 @@ runBoundaryTests = do
         , mkEvent 4 400 SrcGhc ValueObserved
             (PayloadModuleStarted "u1" "Core.Main" 1 1 "src/Main.hs" "src/Main.o" Nothing)
         , mkEvent 5 500 SrcGhc ValueReported
-            (PayloadModulePhase "u1" "Core.Main" "codegen" 150 2048000)
+            (PayloadModulePhase "u1" "Core.Main" "codegen" 150 2048000 (Just 150_250))
         , mkEvent 6 600 SrcGhc ValueReported
             (PayloadModuleFinished "u1" "Core.Main")
         , mkEvent 7 700 SrcCabal ValueObserved

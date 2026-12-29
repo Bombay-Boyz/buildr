@@ -115,6 +115,7 @@
           "module": { "type": "string" },
           "phase": { "type": "string" },
           "ms": { "type": "integer", "minimum": 0 },
+          "us": { "type": ["integer", "null"], "minimum": 0 },
           "alloc": { "type": "integer", "minimum": 0 }
         }
       }

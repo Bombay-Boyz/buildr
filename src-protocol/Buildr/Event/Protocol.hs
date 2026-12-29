@@ -360,7 +360,7 @@ data EventPayload
   | PayloadUnitFailed !UnitId !Int !(Maybe FilePath)
   | PayloadUnitStopped !UnitId
   | PayloadModuleStarted !UnitId !ModuleName !Int !Int !FilePath !FilePath !(Maybe Text)
-  | PayloadModulePhase !UnitId !ModuleName !Text !Int64 !Int64
+  | PayloadModulePhase !UnitId !ModuleName !Text !Int64 !Int64 !(Maybe Int64)
   | PayloadModuleFinished !UnitId !ModuleName
   | PayloadModuleSkipped !UnitId !ModuleName !Text
   | PayloadDiagnostic !(Maybe UnitId) !DiagnosticPayload
@@ -418,15 +418,17 @@ instance ToJSON EventPayload where
         , "reason" .= reas
         ]
     -- was "src", which collides with the envelope's "src" and was always lost
-    PayloadModulePhase u m phase ms alloc ->
+    PayloadModulePhase u m phase ms alloc mUs ->
       object
-        [ "kind" .= ("ModulePhase" :: Text)
-        , "unit" .= u
-        , "module" .= m
-        , "phase" .= phase
-        , "ms" .= ms
-        , "alloc" .= alloc
-        ]
+        ( [ "kind" .= ("ModulePhase" :: Text)
+          , "unit" .= u
+          , "module" .= m
+          , "phase" .= phase
+          , "ms" .= ms
+          , "alloc" .= alloc
+          ]
+            <> ["us" .= us | Just us <- [mUs]]
+        )
     PayloadModuleFinished u m ->
       object
         ["kind" .= ("ModuleFinished" :: Text), "unit" .= u, "module" .= m]
@@ -481,13 +483,18 @@ instance FromJSON EventPayload where
           <*> (fromMaybe "" <$> o .:? "sourcePath")
           <*> o .: "obj"
           <*> o .:? "reason"
-      "ModulePhase" ->
-        PayloadModulePhase
-          <$> o .: "unit"
-          <*> o .: "module"
-          <*> o .: "phase"
-          <*> o .: "ms"
-          <*> o .: "alloc"
+      "ModulePhase" -> do
+        mUs <- o .:? "us"
+        case (mUs :: Maybe Int64) of
+          Just us | us < 0 -> fail "us must be >= 0"
+          _ ->
+            PayloadModulePhase
+              <$> o .: "unit"
+              <*> o .: "module"
+              <*> o .: "phase"
+              <*> o .: "ms"
+              <*> o .: "alloc"
+              <*> pure mUs
       "ModuleFinished" -> PayloadModuleFinished <$> o .: "unit" <*> o .: "module"
       "ModuleSkipped" -> PayloadModuleSkipped <$> o .: "unit" <*> o .: "module" <*> o .: "reason"
       "Diagnostic" -> PayloadDiagnostic <$> o .:? "unit" <*> o .: "diagnostic"

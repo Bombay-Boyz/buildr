@@ -204,9 +204,14 @@ renderChromeTrace events =
           PayloadModuleStarted uid m _ _ _ _ _ ->
             let k = (uid, Just m)
              in (Map.insert k (eventTimestamp ev) starts, tids, nextTid, acc)
-          PayloadModulePhase uid m phase ms alloc ->
+          PayloadModulePhase uid m phase ms alloc mUs ->
             let (tid, tids', nextTid') = getTid (unUnitId uid) tids nextTid
-                durUs = fromIntegral (max 0 ms) * 1000.0 :: Double
+                durUs = case mUs of
+                  Just us | us >= 0 -> fromIntegral us :: Double
+                  _ -> fromIntegral (max 0 ms) * 1000.0 :: Double
+                argsObj =
+                  ["alloc" .= alloc, "ms" .= ms]
+                    <> ["us" .= us | Just us <- [mUs]]
                 evObj =
                   object
                     [ "name" .= (unModuleName m <> ": " <> phase)
@@ -216,7 +221,7 @@ renderChromeTrace events =
                     , "dur" .= durUs
                     , "pid" .= (1 :: Int)
                     , "tid" .= tid
-                    , "args" .= object ["alloc" .= alloc, "ms" .= ms]
+                    , "args" .= object argsObj
                     ]
              in (starts, tids', nextTid', evObj : acc)
           PayloadModuleFinished uid m ->

@@ -30,6 +30,7 @@ import Buildr.Event
   , ValueKind (..)
   , flushDumpJoin
   , mkEvent
+  , parseTimingLineUs
   , stepDumpJoin
   )
 import Buildr.Ghc.Output
@@ -275,7 +276,8 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
             case resolveModule p0 name of
               Nothing -> pure () -- names a file we never saw compiled: not attributable
               Just m -> do
-                emit ValueReported (PayloadModulePhase unitId m phase ms alloc)
+                let mUs = (\(_, _, us, _) -> us) <$> parseTimingLineUs line
+                emit ValueReported (PayloadModulePhase unitId m phase ms alloc mUs)
                 firstIface <- modifyMVar progress $ \p ->
                   if phase == "WriteIface" && not (Set.member m (pgFinished p))
                     then pure (p{pgFinished = Set.insert m (pgFinished p)}, True)

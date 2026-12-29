@@ -120,13 +120,14 @@ data ModuleInfo = ModuleInfo
   , miTiming :: !(Maybe ModuleTiming)
   , miHasReportedFinish :: !Bool
   , miPhases :: !(Map Text (Int64, Int64))
+  , miPhasesUs :: !(Map Text Int64)
   }
   deriving stock (Eq, Show)
 
 -- | Smart constructor initializing optional Dashboard v1.2 metadata fields.
 mkModuleInfo :: ModuleName -> UnitId -> ModuleStatus -> Set ModuleName -> Bool -> Map Text (Int64, Int64) -> ModuleInfo
-mkModuleInfo name uid st deps =
-  ModuleInfo name uid st deps Set.empty "" Nothing Nothing
+mkModuleInfo name uid st deps fin phases =
+  ModuleInfo name uid st deps Set.empty "" Nothing Nothing fin phases Map.empty
 
 -- | State tracking record for a Cabal unit.
 data UnitInfo = UnitInfo
@@ -303,7 +304,7 @@ applyEvent model0 ev =
   let model = model0{bmClockNs = max (bmClockNs model0) (eventTimestamp ev)}
       after = applyPayload model ev
    in case eventPayload ev of
-        PayloadModulePhase uid modName phase _ _ ->
+        PayloadModulePhase uid modName phase _ _ _ ->
           after{bmLastPhase = Map.insert (resolvedUid uid after, modName) phase (bmLastPhase after)}
         PayloadPlanReady units ->
           after
@@ -519,7 +520,7 @@ applyPayload model ev = case eventPayload ev of
                                       }
                 )
                 m0
-  PayloadModulePhase uid modName phase ms alloc ->
+  PayloadModulePhase uid modName phase ms alloc mUs ->
     let missingStart = case resolveUnitRef uid (bmUnits model) of
           Resolved _ u -> case Map.lookup modName (uiModules u) of
             Just _ -> False
@@ -529,6 +530,9 @@ applyPayload model ev = case eventPayload ev of
           if missingStart
             then recordAnomaly ("ModulePhase without ModuleStarted for " <> unUnitId uid <> "/" <> unModuleName modName) model
             else model
+        usDelta = case mUs of
+          Just u | u >= 0 -> Map.singleton phase u
+          _ -> Map.empty
      in updateUnitByPkgOrId
           uid
           ( \u ->
@@ -540,9 +544,12 @@ applyPayload model ev = case eventPayload ev of
                           let phases = Map.singleton phase (ms, alloc)
                               timing = ModuleTiming (if ms > 0 then Just ms else Nothing) DurationPhaseSum (Just alloc) SomePhaseTiming
                               base = mkModuleInfo modName (uiId u) (ModCompiling 0) Set.empty False phases
-                           in u{uiModules = Map.insert modName (base{miStartNs = Nothing, miTiming = Just timing}) mods}
+                           in u{uiModules = Map.insert modName (base{miStartNs = Nothing, miTiming = Just timing, miPhasesUs = usDelta}) mods}
                     Just m ->
                       let newPhases = Map.insertWith (\(a1, b1) (a2, b2) -> (a1 + a2, b1 + b2)) phase (ms, alloc) (miPhases m)
+                          newPhasesUs = case mUs of
+                            Just us | us >= 0 -> Map.insertWith (+) phase us (miPhasesUs m)
+                            _ -> miPhasesUs m
                           totalMs = sum (map fst (Map.elems newPhases))
                           totalAlloc = sum (map snd (Map.elems newPhases))
                           timing =
@@ -551,7 +558,7 @@ applyPayload model ev = case eventPayload ev of
                               (if totalMs > 0 then DurationPhaseSum else DurationUnknown)
                               (Just totalAlloc)
                               SomePhaseTiming
-                       in u{uiModules = Map.insert modName (m{miPhases = newPhases, miTiming = Just timing}) mods}
+                       in u{uiModules = Map.insert modName (m{miPhases = newPhases, miPhasesUs = newPhasesUs, miTiming = Just timing}) mods}
           )
           m0
   PayloadModuleFinished uid modName ->

@@ -9,7 +9,7 @@ module Audit.Phase1
   ( runPhase1Tests
   ) where
 
-import Buildr.Analytics (BuildReport (brCabalLogs, brLinking), buildReport, defaultAnalyticsOptions)
+import Buildr.Analytics (BuildReport (brCabalLogs, brLinking, brUnits), ModuleReport (mrPhases), PhaseReport (prTimeUs), UnitReport (urModules), buildReport, defaultAnalyticsOptions, formatPhaseTime)
 import Buildr.Caps (TerminalDimensions (tdCols), defaultCaps, defaultDimensions)
 import Buildr.Editor (LspPosition (..), LspRange (..), pathToFileUri, spanToLspRange)
 import Buildr.Event
@@ -25,6 +25,8 @@ import Buildr.Event
   , UnitId (..)
   , UnitStyle (..)
   , ValueKind (..)
+  , decodeEventLine
+  , encodeEventLine
   , mkEvent
   )
 import Buildr.Event.GhcParse (GhcStdoutLine (..), parseGhcStdoutLine)
@@ -140,6 +142,24 @@ runPhase1Tests = do
       brLinking rLinkLog == [(u1, "dist/build/app")]
         && brCabalLogs rLinkLog == ["Resolving dependencies..."]
 
+    -- IMP-D02: microsecond precision round-trips through JSON -> Model -> BuildReport -> formatPhaseTime
+    evUs = mkEvent 3 30 SrcGhc ValueReported (PayloadModulePhase u1 "A" "Parser" 0 512 (Just 250))
+    mUsRt = case decodeEventLine (encodeEventLine evUs) of
+      Just e ->
+        foldEvents
+          initialModel
+          [ mkEvent 1 10 SrcPlan ValueReported (PayloadPlanReady [PlanUnit u1 "pkg" "0.1" "lib" StyleLocal [] Nothing])
+          , mkEvent 2 20 SrcGhc ValueObserved (PayloadModuleStarted u1 "A" 1 1 "src/A.hs" "A.o" Nothing)
+          , e
+          ]
+      Nothing -> initialModel
+    rUsRt = buildReport defaultAnalyticsOptions mUsRt
+    usPhases = [pr | u <- brUnits rUsRt, mr <- urModules u, pr <- mrPhases mr]
+    impD02Ok =
+      case usPhases of
+        [pr] -> prTimeUs pr == Just 250 && formatPhaseTime 0 (prTimeUs pr) == "250µs"
+        _ -> False
+
     checks =
       [ ("IMP-D09 parseGhcMakefileDeps continuations/.hi/.hi-boot", impD09Ok)
       , ("IMP-R03b/R-M25 asciiChromeOnly & lowercase UTF-8 locale", impR03bOk)
@@ -148,6 +168,7 @@ runPhase1Tests = do
       , ("R-M24 Editor URI/clamp, Export SARIF/tid/UnitStopped, Model resolvedUid", rm24Ok)
       , ("R-M25 Mosaic returns empty when cols <= 0", rm25Ok)
       , ("IMP-A03/IMP-R03a linking & cabal stdout in BuildReport", linkAndCabalOk)
+      , ("IMP-D02 microsecond phase timing wire round-trip", impD02Ok)
       ]
     failed = [nm | (nm, ok) <- checks, not ok]
   if null failed

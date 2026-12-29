@@ -42,7 +42,7 @@ sampleEvents =
   [ mkEvent 1 0 SrcPlan ValueReported (PayloadPlanReady [PlanUnit "u1" "pkg" "0.1" "lib" StyleLocal [] Nothing])
   , mkEvent 2 1000 SrcGhc ValueObserved (PayloadUnitStarted "u1")
   , mkEvent 3 2000 SrcGhc ValueObserved (PayloadModuleStarted "u1" "A" 1 1 "src/A.hs" "A.o" Nothing)
-  , mkEvent 4 5000000 SrcGhc ValueReported (PayloadModulePhase "u1" "A" "Parser" 2 1024)
+  , mkEvent 4 5000000 SrcGhc ValueReported (PayloadModulePhase "u1" "A" "Parser" 2 1024 (Just 2100))
   , mkEvent
       5
       6000000
