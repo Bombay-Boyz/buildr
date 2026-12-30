@@ -32,7 +32,7 @@ import Buildr.Event (GraphEdge (..), ModuleName (..), ModuleNode (..))
 import Buildr.Exception (trySync)
 import Buildr.Utf8 (readUtf8File)
 import Data.Either (lefts, rights)
-import Data.List (isSuffixOf, sort)
+import Data.List (isSuffixOf, sort, stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, mapMaybe)
@@ -146,11 +146,17 @@ parseGhcMakefileDeps srcRoot raw =
         , let srcPath = d
               isBoot = ext `elem` [".hs-boot", ".lhs-boot"]
         ]
+      stripDotParts = dropWhile (== ".") . splitDirectories . normalise
       pathToMod :: FilePath -> ModuleName
       pathToMod fp =
-        let rel = normalise (makeRelative (normalise srcRoot) (normalise fp))
-            noExt = dropExtension rel
-            parts = filter (\s -> s /= "." && not (null s)) (splitDirectories noExt)
+        let rootParts = stripDotParts srcRoot
+            fileParts = stripDotParts fp
+            relParts = case stripPrefix rootParts fileParts of
+              Just r | not (null r) -> r
+              _ -> filter (\s -> s /= "." && not (null s)) (splitDirectories (makeRelative (normalise srcRoot) (normalise fp)))
+            parts = case reverse relParts of
+              (lastP : revInit) -> reverse (dropExtension lastP : revInit)
+              [] -> []
          in ModuleName (T.intercalate "." (map T.pack parts))
       objToNode :: Map FilePath ModuleNode
       objToNode =

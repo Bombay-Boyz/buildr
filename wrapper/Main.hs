@@ -33,6 +33,7 @@ import Buildr.Event
   , parseTimingLineUs
   , stepDumpJoin
   )
+import Buildr.Exception (tryIO)
 import Buildr.Ghc.Output
   ( GhcOutput (..)
   , GhcOutputStream (GhcStreamStderr, GhcStreamStdout)
@@ -64,10 +65,12 @@ import Buildr.Terminal.Sanitize
   )
 import Buildr.Theme (ColorDepth (DepthMonochrome))
 import Control.Concurrent.Async (wait, withAsync)
-import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar, withMVar)
 import Control.Exception (bracket, finally, onException)
 import Control.Monad (forM_, unless, void, when)
+import Data.Char (isSpace)
 import Data.Int (Int64)
+import Data.List (stripPrefix)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe)
@@ -107,12 +110,65 @@ isQueryFlag arg =
 isQueryInvocation :: [String] -> Bool
 isQueryInvocation = any isQueryFlag
 
--- | Extracts the unit identifier from GHC arguments (-this-unit-id).
-extractUnitId :: [String] -> UnitId
-extractUnitId = \case
-  [] -> "unknown-unit"
-  ("-this-unit-id" : uid : _) -> UnitId (T.pack uid)
-  (_ : rest) -> extractUnitId rest
+-- | Tokenizes a GHC @\@response-file@ supporting single quotes, double quotes,
+-- backslash escapes, and whitespace separation.
+tokenizeResponseFile :: String -> [String]
+tokenizeResponseFile = go . dropWhile isSpace
+ where
+  go [] = []
+  go s =
+    let (tok, rest) = readTok [] s
+     in tok : go (dropWhile isSpace rest)
+  readTok acc [] = (reverse acc, [])
+  readTok acc (c : cs)
+    | isSpace c = (reverse acc, cs)
+    | c == '\'' = readSingle acc cs
+    | c == '"' = readDouble acc cs
+    | c == '\\' = case cs of
+        (x : xs) -> readTok (x : acc) xs
+        [] -> (reverse acc, [])
+    | otherwise = readTok (c : acc) cs
+  readSingle acc [] = (reverse acc, [])
+  readSingle acc ('\'' : cs) = readTok acc cs
+  readSingle acc (c : cs) = readSingle (c : acc) cs
+  readDouble acc [] = (reverse acc, [])
+  readDouble acc ('"' : cs) = readTok acc cs
+  readDouble acc ('\\' : x : xs) = readDouble (x : acc) xs
+  readDouble acc (c : cs) = readDouble (c : acc) cs
+
+findUnitId :: [String] -> Maybe UnitId
+findUnitId = \case
+  [] -> Nothing
+  ("-this-unit-id" : uid : _) | not (null uid) -> Just (UnitId (T.pack uid))
+  (arg : rest)
+    | Just uid <- stripPrefix "-this-unit-id=" arg
+    , not (null uid) ->
+        Just (UnitId (T.pack uid))
+    | otherwise -> findUnitId rest
+
+-- | Extracts @-this-unit-id@, expanding Cabal @\@response-file@ arguments
+-- (bounded depth, tolerating missing/unreadable files).
+extractUnitIdWithResp :: [String] -> IO UnitId
+extractUnitIdWithResp args =
+  case findUnitId args of
+    Just uid -> pure uid
+    Nothing -> fromMaybe "unknown-unit" <$> go (4 :: Int) args
+ where
+  go _ [] = pure Nothing
+  go depth (arg : rest)
+    | depth > 0
+    , '@' : path <- arg
+    , not (null path) = do
+        eTxt <- tryIO (readFile path)
+        case eTxt of
+          Left _ -> go depth rest
+          Right txt -> do
+            let toks = tokenizeResponseFile txt
+            m <- case findUnitId toks of
+              Just uid -> pure (Just uid)
+              Nothing -> go (depth - 1) toks
+            maybe (go depth rest) (pure . Just) m
+    | otherwise = go depth rest
 
 -- | Wraps GHC invocation transparently, sending IPC events if BUILDR_SOCKET is set.
 main :: IO ()
@@ -146,8 +202,9 @@ main = do
                   sanPol = if pureDetectColorDepth env == DepthMonochrome then StripAll else SgrOnly
               styleEnv <- lookupEnv "BUILDR_ERROR_STYLE"
               let style = if styleEnv == Just "friendly" then ErrorFriendly else ErrorClassic
+              uid <- extractUnitIdWithResp args
               code <- bracket (pure client) closeIpcClient $ \c ->
-                runGhcObserved c glyphs sanPol style (extractUnitId args) args extraFlags
+                runGhcObserved c glyphs sanPol style uid args extraFlags
               exitWith code
 
 -- | Resolves the underlying real GHC executable, preferring @BUILDR_REAL_GHC@
@@ -213,8 +270,9 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
       ( do
           mapM_ tolerantInput [hOut, hErr]
           progress <- newMVar (Progress [] Set.empty Map.empty)
-          withAsync (readStdout hOut progress Nothing) $ \outWorker ->
-            withAsync (readStderr hErr Nothing) $ \errWorker -> do
+          ioLock <- newMVar ()
+          withAsync (readStdout ioLock hOut progress Nothing) $ \outWorker ->
+            withAsync (readStderr ioLock hErr Nothing) $ \errWorker -> do
               code <- waitForProcess ph `onException` terminateProcess ph
               wait outWorker
               wait errWorker
@@ -238,23 +296,26 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
     void (sendIpcClient client (mkEvent 0 (fromIntegral nowNs :: Int64) SrcGhc vk payload))
 
   -- Multi-line dump entries are joined first (only when the dump is ours).
-  readStdout :: Handle -> MVar Progress -> DumpJoin -> IO ()
-  readStdout h progress pending = do
+  readStdout :: MVar () -> Handle -> MVar Progress -> DumpJoin -> IO ()
+  readStdout ioLock h progress pending = do
     eof <- hIsEOF h
     if eof
-      then mapM_ (handleOut progress) (flushDumpJoin pending)
+      then mapM_ (handleOut ioLock progress) (flushDumpJoin pending)
       else do
         raw <- TIO.hGetLine h
         let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
-        mapM_ (handleOut progress) complete
-        readStdout h progress pending'
+        mapM_ (handleOut ioLock progress) complete
+        readStdout ioLock h progress pending'
 
-  handleOut :: MVar Progress -> Text -> IO ()
-  handleOut progress line =
+  putOut :: MVar () -> Text -> IO ()
+  putOut ioLock txt = withMVar ioLock $ \_ -> TIO.putStrLn txt >> hFlush stdout
+
+  handleOut :: MVar () -> MVar Progress -> Text -> IO ()
+  handleOut ioLock progress line =
     let sanOut = unSafeText (sanitizeLine sanPol line)
      in case classifyGhcLine GhcStreamStdout line of
           OutCompiling k n m src obj reason -> do
-            TIO.putStrLn sanOut >> hFlush stdout
+            putOut ioLock sanOut
             modifyMVar
               progress
               ( \p ->
@@ -271,7 +332,7 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
               )
             emit ValueObserved (PayloadModuleStarted unitId m k n src obj reason)
           OutTiming (Just name) phase ms alloc -> do
-            unless ownDump (TIO.putStrLn sanOut >> hFlush stdout)
+            unless ownDump (putOut ioLock sanOut)
             p0 <- readMVar progress
             case resolveModule p0 name of
               Nothing -> pure () -- names a file we never saw compiled: not attributable
@@ -288,40 +349,41 @@ runGhcObserved client glyphs sanPol style unitId userArgs extraFlags = do
           OutUnrecognised kind raw -> do
             emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stdout" [raw] (unrecognisedClassTag kind))
             -- Always forward unrecognised stdout lines verbatim for wrapper transparency (R-H10).
-            TIO.putStrLn sanOut >> hFlush stdout
+            putOut ioLock sanOut
           OutProse prose
             | Just rest <- T.stripPrefix "Linking " (T.stripStart prose) -> do
                 let target = T.stripEnd (T.dropWhileEnd (== '.') rest)
                 unless (T.null target) $
                   emit ValueObserved (PayloadLinking (unUnitId unitId) target)
-                TIO.putStrLn sanOut >> hFlush stdout
-          _ -> TIO.putStrLn sanOut >> hFlush stdout -- everything else, or a dump the user asked for
+                putOut ioLock sanOut
+          _ -> putOut ioLock sanOut -- everything else, or a dump the user asked for
 
   -- The timing dump is ours to hide only if the user did not ask for it
   -- (their own -ddump-timings or -v2 and above).
   ownDump = not (any (`elem` ["-ddump-timings", "-v2", "-v3", "-v4", "-v5"]) userArgs)
 
-  readStderr :: Handle -> DumpJoin -> IO ()
-  readStderr h pending = do
+  readStderr :: MVar () -> Handle -> DumpJoin -> IO ()
+  readStderr ioLock h pending = do
     eof <- hIsEOF h
     if eof
-      then mapM_ handleErr (flushDumpJoin pending)
+      then mapM_ (handleErr ioLock) (flushDumpJoin pending)
       else do
         raw <- TIO.hGetLine h
         let (pending', complete) = if ownDump then stepDumpJoin pending raw else (Nothing, Just raw)
-        mapM_ handleErr complete
-        readStderr h pending'
+        mapM_ (handleErr ioLock) complete
+        readStderr ioLock h pending'
 
-  handleErr :: Text -> IO ()
-  handleErr line = do
+  handleErr :: MVar () -> Text -> IO ()
+  handleErr ioLock line =
     case classifyGhcLine GhcStreamStderr line of
       OutDiagnostic diag -> do
         emit ValueReported (PayloadDiagnostic (Just unitId) diag)
-        TIO.hPutStr stderr (unSafeText (sanitize sanPol (asciiFor glyphs (formatDiagnosticWithStyle style diag))))
+        withMVar ioLock $ \_ -> do
+          TIO.hPutStr stderr (unSafeText (sanitize sanPol (asciiFor glyphs (formatDiagnosticWithStyle style diag))))
+          hFlush stderr
       OutDumpNoise | ownDump -> pure ()
       OutTiming{} | ownDump -> pure ()
       OutUnrecognised kind raw -> do
         emit ValueObserved (PayloadOpaque (Just (unUnitId unitId)) "stderr" [raw] (unrecognisedClassTag kind))
-        TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
-      _ -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line))
-    hFlush stderr
+        withMVar ioLock $ \_ -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line)) >> hFlush stderr
+      _ -> withMVar ioLock $ \_ -> TIO.hPutStrLn stderr (unSafeText (sanitizeLine sanPol line)) >> hFlush stderr

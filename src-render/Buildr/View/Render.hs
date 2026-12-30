@@ -52,7 +52,7 @@ import Buildr.View.State
   , ViewState (..)
   , visibleTreeRows
   )
-import Buildr.Width (truncateToCols)
+import Buildr.Width (truncateToCols, visibleWidth)
 import Data.Int (Int64)
 import Data.List (find)
 import Data.Map.Strict qualified as Map
@@ -125,11 +125,18 @@ renderHeader rep st =
         FinalInterrupted -> "◌ INTERRUPTED"
         FinalBuildrError -> "✖ BUILDR ERROR"
       wallTxt = maybe "—" (\ms -> formatMsPrecise ms <> if brWallIsLive rep then " elapsed" else "") (brWallMs rep)
+      slotTxt = case brFinality rep of
+        FinalRunning ->
+          [T.pack (show (brBusyModules rep)) <> "/" <> T.pack (show (brTotalSlots rep)) <> " modules compiling"]
+        _
+          | brTotalSlots rep > 0 ->
+              [T.pack (show (brTotalSlots rep)) <> " jobs"]
+          | otherwise -> []
       metaParts =
         [ maybe "—" (\v -> "GHC " <> san v) (brGhcVersion rep)
         , maybe "—" san (brProfile rep)
-        , T.pack (show (brBusyModules rep)) <> "/" <> T.pack (show (brTotalSlots rep)) <> " modules compiling"
         ]
+          <> slotTxt
       spark = renderBuildSparkline (brBuildHistoryMs rep)
       trendTxt =
         if T.null spark
@@ -442,15 +449,51 @@ findMod rep uid mn = do
 renderFooter :: ViewState -> Text
 renderFooter st
   | vsSearchActive st =
-      "find: " <> san (vsSearchQuery st) <> "   Enter keep · Esc clear"
+      truncateToCols cols ("find: " <> san (vsSearchQuery st) <> "   Enter keep · Esc clear")
   | Just msg <- vsStatusNotice st =
-      san msg <> "   ·   " <> baseKeys
+      fitFooter cols (san msg <> " · ") fullItems compactItems
   | otherwise =
-      (if vsBuildCompleted st then "[finished]  " else "") <> baseKeys
+      fitFooter cols (if vsBuildCompleted st then "[finished]  " else "") fullItems compactItems
  where
-  editHint = case vsFocus st of
-    FnSource{} -> "  e edit"
-    FnDiagnostic _ -> "  e edit"
-    FnModule _ _ -> "  e edit"
-    _ -> ""
-  baseKeys = "↑↓ move  → open  ← back" <> editHint <> "  n next error  c critical path  d diags  h history  / find  f failed  q quit"
+  cols = max 1 (vsCols st)
+  hasEdit = case vsFocus st of
+    FnSource{} -> True
+    FnDiagnostic _ -> True
+    FnModule _ _ -> True
+    _ -> False
+  fullItems =
+    ["↑↓ move", "→ open", "← back"]
+      <> ["e edit" | hasEdit]
+      <> ["n next error", "c critical path", "d diags", "h history", "/ find", "f failed", "q quit"]
+  compactItems =
+    ["↑↓", "→ open", "← back"]
+      <> ["e edit" | hasEdit]
+      <> ["n err", "c path", "d diag", "h hist", "/ find", "f fail", "q quit"]
+
+fitFooter :: Int -> Text -> [Text] -> [Text] -> Text
+fitFooter cols prefix fullItems compactItems
+  | visibleWidth fullLine <= cols = fullLine
+  | visibleWidth compactLine <= cols = compactLine
+  | otherwise = packFitting prefix compactItems
+ where
+  joinItems = T.intercalate "  "
+  fullLine = prefix <> joinItems fullItems
+  compactLine = prefix <> joinItems compactItems
+  packFitting pfx items =
+    case reverse items of
+      [] -> truncateToCols cols pfx
+      (quitTok : revRest) ->
+        let budget = cols - visibleWidth pfx
+            -- Keep earlier navigation hints greedily, always reserving space for quit.
+            pick [] acc = acc
+            pick (it : rest) acc =
+              let cand = acc <> [it]
+                  candLine = joinItems (cand <> [quitTok])
+               in if visibleWidth candLine <= budget
+                    then pick rest cand
+                    else pick rest acc
+            chosen = pick (reverse revRest) []
+            rendered = pfx <> joinItems (chosen <> [quitTok])
+         in if visibleWidth rendered <= cols
+              then rendered
+              else truncateToCols cols (joinItems [quitTok])

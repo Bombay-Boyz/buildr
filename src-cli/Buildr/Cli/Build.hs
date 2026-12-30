@@ -71,6 +71,7 @@ import Buildr.Cli.Build.Stream
   , onIpcEvent
   , onIpcEventWithConsole
   , readCabalStdout
+  , readCabalStdoutWithMeta
   , withOptionalTraceSink
   )
 import Buildr.Cli.Toolchain
@@ -129,12 +130,12 @@ import Buildr.History
   )
 import Buildr.Ipc (createPrivateSessionDir, sessionEndpoint, startIpcServer, stopIpcServerReport)
 import Buildr.Model (BuildModel (bmDiagnosticRecords), applyEvent, foldEvents, initialModel)
-import Buildr.Plan (loadPlanJson)
+import Buildr.Plan (loadLocalPackageDirs, loadPlanJson)
 import Buildr.Signal
   ( forwardAbortSignals
   , withProcessGroupSignals
   )
-import Buildr.Term (TermEvent (TeBuildFinished, TeReport), captureDiagnosticExcerpts, runUnifiedBrickUi)
+import Buildr.Term (TermEvent (TeBuildFinished, TeReport), captureDiagnosticExcerptsWithDirs, runUnifiedBrickUi)
 import Buildr.Terminal (detectTerminalCaps, getTerminalDimensions, tolerantInput)
 import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitizeLine, unSafeText)
 import Buildr.Text (isNoOpBuild, renderBuildReportText)
@@ -151,7 +152,7 @@ import Data.Char (toLower)
 import Data.Either (fromRight)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
-import Data.Map.Strict qualified as Map (fromList, toList)
+import Data.Map.Strict qualified as Map (fromList, mapKeys, toList)
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import Data.Text qualified as T (isPrefixOf, pack, strip, unpack)
@@ -288,20 +289,21 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           buildHist <- loadBuildHistory buildHistPath (hcProject hctx)
           let buildHistMs = map bsWallMs buildHist
           startedNs <- getMonotonicTimeNSec
-          logEvent
-            ( mkEvent
-                0
-                (fromIntegral startedNs)
-                SrcBuildr
-                ValueObserved
-                ( PayloadBuildStarted
-                    (T.pack buildrVersionString)
-                    (hcCabalVersion hctx)
-                    (hcGhcVersion hctx)
-                    (hcOptLevel hctx)
-                    (map T.pack (["--keep-going" | keepGoing] <> targets <> cabalArgs))
-                )
-            )
+          let startEv =
+                mkEvent
+                  0
+                  (fromIntegral startedNs)
+                  SrcBuildr
+                  ValueObserved
+                  ( PayloadBuildStarted
+                      (T.pack buildrVersionString)
+                      (hcCabalVersion hctx)
+                      (hcGhcVersion hctx)
+                      (hcOptLevel hctx)
+                      (map T.pack (["--keep-going" | keepGoing] <> targets <> cabalArgs))
+                  )
+          logEvent startEv
+          modifyMVar_ modelVar (pure . (`applyEvent` startEv))
           when (isJust upfront) (logEvent planEvent)
           logEvent slotsEvent
           mapM_ logEvent graphEvents
@@ -386,6 +388,8 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           let sanPol = if not outTty || tcColorDepth caps == DepthMonochrome then StripAll else SgrOnly
           console <- newLiveConsole humanH
           unitMetaRef <- newIORef (Map.fromList [(puId pu, pu) | pu <- units])
+          initPkgDirs <- loadLocalPackageDirs planPath
+          pkgDirsRef <- newIORef (Map.mapKeys UnitId initPkgDirs)
           let modHistMap =
                 Map.fromList
                   [ ((UnitId (hkUnitId k), ModuleName (hkModule k)), mthDurationsMs v)
@@ -411,7 +415,8 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                     , aoSourceExcerpts = mExcerpts
                     }
               snapshotReport mChan mWallNs mCmpLine mModel = do
-                excerpts <- captureDiagnosticExcerpts (bmDiagnosticRecords mModel)
+                pDirs <- readIORef pkgDirsRef
+                excerpts <- captureDiagnosticExcerptsWithDirs pDirs (bmDiagnosticRecords mModel)
                 opts <- mkAnalyticsOpts mWallNs mCmpLine excerpts
                 let rep = buildReport opts mModel
                 forM_ mChan $ \ch ->
@@ -426,6 +431,8 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
           let gated = gatedEvent gate handler
               openWith us = openPlanGate gate handler $ do
                 writeIORef unitMetaRef (Map.fromList [(puId pu, pu) | pu <- us])
+                loadedDirs <- loadLocalPackageDirs planPath
+                writeIORef pkgDirsRef (Map.mapKeys UnitId loadedDirs)
                 planNow <- getMonotonicTimeNSec
                 let pe = mkEvent 1 (fromIntegral planNow) SrcPlan ValueReported (PayloadPlanReady us)
                 ges <- discoverLocalUnitGraphsFrom planPath us
@@ -444,7 +451,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
             Right serverHandle -> do
               initDims <- getTerminalDimensions
               let live = not useBrick && opLiveTui outPlan
-                  runBuildCore :: Maybe (BChan TermEvent) -> IO BuildRunResult
+                  runBuildCore :: Maybe (BChan TermEvent) -> IO (BuildRunResult, [Text])
                   runBuildCore mChan = do
                     let pushLoop stopFlag = do
                           stopped <- readIORef stopFlag
@@ -588,35 +595,32 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                                 drainStderr ref h
 
                         errBufRef <- newIORef ([] :: [Text])
-                        bracket (createProcess cabalProc) cleanupChild $ \case
-                          (_, Just hOut, mErr, ph) -> do
-                            mapM_ tolerantInput (hOut : maybe [] pure mErr)
-                            withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
-                              withAsync (unless (isJust upfront) (deferredPlanLoaderFrom planPath planBefore openWith)) $ \loader ->
-                                withAsync (readCabalStdout sanPol humanH gated hOut (if useBrick then ViewDashboard else viewMode) nonTtyNoteRef) $ \cabalWorker -> do
-                                  res <- finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker cabalWorker ph
-                                  when useBrick $ do
-                                    errs <- reverse <$> readIORef errBufRef
-                                    forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
-                                  pure res
-                          (_, Nothing, mErr, ph) -> do
-                            withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
-                              withAsync (unless (isJust upfront) (deferredPlanLoaderFrom planPath planBefore openWith)) $ \loader ->
-                                withAsync (pure ()) $ \noopWorker -> do
-                                  res <- finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker noopWorker ph
-                                  when useBrick $ do
-                                    errs <- reverse <$> readIORef errBufRef
-                                    forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
-                                  pure res
-
+                        res <-
+                          bracket (createProcess cabalProc) cleanupChild $ \case
+                            (_, Just hOut, mErr, ph) -> do
+                              mapM_ tolerantInput (hOut : maybe [] pure mErr)
+                              withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
+                                withAsync (unless (isJust upfront) (deferredPlanLoaderFrom planPath planBefore openWith)) $ \loader ->
+                                  withAsync (readCabalStdoutWithMeta (Just unitMetaRef) sanPol humanH gated hOut (if useBrick then ViewDashboard else viewMode) nonTtyNoteRef) $ \cabalWorker ->
+                                    finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker cabalWorker ph
+                            (_, Nothing, mErr, ph) -> do
+                              withAsync (mapM_ (\h -> if useBrick then drainStderr errBufRef h else forwardStderr sanPol (asciiFor (tcGlyphSet caps)) console h) mErr) $ \errWorker ->
+                                withAsync (unless (isJust upfront) (deferredPlanLoaderFrom planPath planBefore openWith)) $ \loader ->
+                                  withAsync (pure ()) $ \noopWorker ->
+                                    finalizeAndReport (if isJust upfront then Nothing else Just loader) errWorker noopWorker ph
+                        errs <- reverse <$> readIORef errBufRef
+                        pure (res, errs)
               if useBrick
                 then do
                   chan <- newBChan 64
-                  initRep <- snapshotReport Nothing Nothing Nothing m1
-                  withAsync (runBuildCore (Just chan)) $ \buildWorker -> do
+                  initModel <- readMVar modelVar
+                  initRep <- snapshotReport Nothing Nothing Nothing initModel
+                  (res, errs) <- withAsync (runBuildCore (Just chan)) $ \buildWorker -> do
                     _ <- runUnifiedBrickUi chan (tdCols initDims) (tdRows initDims) initRep
                     wait buildWorker
-                else runBuildCore Nothing
+                  forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
+                  pure res
+                else fst <$> runBuildCore Nothing
 
 -- | Watch mode rebuilding targets continuously on change.
 -- Resolves project/user configuration and separates cabal flags from targets (R-M11).

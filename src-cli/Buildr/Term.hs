@@ -16,6 +16,7 @@ module Buildr.Term
   , TermState (..)
   , runUnifiedBrickUi
   , captureDiagnosticExcerpts
+  , captureDiagnosticExcerptsWithDirs
   ) where
 
 import Brick.AttrMap (AttrMap, attrMap, attrName)
@@ -29,6 +30,7 @@ import Brick.Widgets.Core
   , hLimitPercent
   , padRight
   , txt
+  , txtWrap
   , vBox
   , viewport
   , visible
@@ -40,9 +42,9 @@ import Buildr.Analytics
   , SourceExcerpt (..)
   , diagnosticIdentity
   )
-import Buildr.Event (DiagnosticPayload (diagSpan), SourceSpan (..))
+import Buildr.Event (DiagnosticPayload (diagSpan), SourceSpan (..), UnitId)
 import Buildr.Exception (tryIO)
-import Buildr.Model (DiagnosticRecord (drPayload))
+import Buildr.Model (DiagnosticRecord (drPayload, drUnit))
 import Buildr.Utf8 (readUtf8File)
 import Buildr.View.Render (ViewFrame (..), renderUnifiedFrame)
 import Buildr.View.State
@@ -54,7 +56,7 @@ import Buildr.View.State
   , syncRowOrder
   )
 import Control.Exception (displayException)
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import Data.Foldable (for_)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -65,6 +67,7 @@ import Graphics.Vty.Config (defaultConfig)
 import Graphics.Vty.CrossPlatform (mkVty)
 import System.Directory (doesFileExist, findExecutable)
 import System.Environment (lookupEnv)
+import System.FilePath ((</>))
 import System.Process (callProcess)
 
 -- | Resource names for @brick@ scrollable viewports.
@@ -122,16 +125,21 @@ drawApp st =
         if null treeRows
           then txt "No modules discovered yet."
           else viewport RnTree Vertical (vBox treeRows)
-      inspW = viewport RnInspector Vertical (vBox (map txt (vfInspector frame)))
+      inspW = viewport RnInspector Vertical (vBox (map drawInspectorLine (vfInspector frame)))
       bodyW
         | vfSideBySide frame =
-            hBox [hLimitPercent 42 treeW, vBorder, inspW]
+            hBox [hLimitPercent 48 treeW, vBorder, inspW]
         | vsInspectorOpen (tsView st) =
             inspW
         | otherwise =
             treeW
       footerW = txt (vfFooter frame)
    in [vBox [headerW, hBorder, bodyW, hBorder, footerW]]
+
+drawInspectorLine :: Text -> Widget TermName
+drawInspectorLine t
+  | T.null t = txt " "
+  | otherwise = txtWrap t
 
 drawTreeRow :: (FocusNode, Text, Bool) -> Widget TermName
 drawTreeRow (_node, label, isFocused) =
@@ -223,10 +231,31 @@ translateKey searching key mods
 -- | Captures bounded source excerpts from disk for diagnostics whose files exist.
 -- Any read error is captured in 'seError' instead of being silently ignored.
 captureDiagnosticExcerpts :: [DiagnosticRecord] -> IO (Map DiagnosticKey SourceExcerpt)
-captureDiagnosticExcerpts recs = do
+captureDiagnosticExcerpts = captureDiagnosticExcerptsWithDirs Map.empty
+
+-- | Variant of 'captureDiagnosticExcerpts' that resolves relative paths against
+-- the owning unit's package directory from @plan.json@ (or a unique match across
+-- known local package directories when the unit is unknown).
+captureDiagnosticExcerptsWithDirs :: Map UnitId FilePath -> [DiagnosticRecord] -> IO (Map DiagnosticKey SourceExcerpt)
+captureDiagnosticExcerptsWithDirs pkgDirs recs = do
   pairs <- mapM readOne recs
   pure (Map.fromList pairs)
  where
+  resolvePath mUid fp = do
+    direct <- doesFileExist fp
+    if direct
+      then pure (Just fp)
+      else case mUid >>= (`Map.lookup` pkgDirs) of
+        Just d -> do
+          let cand = d </> fp
+          ok <- doesFileExist cand
+          if ok then pure (Just cand) else uniqueMatch fp
+        Nothing -> uniqueMatch fp
+  uniqueMatch fp = do
+    hits <- filterM doesFileExist [d </> fp | d <- Map.elems pkgDirs]
+    pure $ case hits of
+      [one] -> Just one
+      _ -> Nothing
   readOne rec = do
     let k = diagnosticIdentity rec
         sp = diagSpan (drPayload rec)
@@ -234,11 +263,11 @@ captureDiagnosticExcerpts recs = do
     if null fp || spanStartLine sp <= 0
       then pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just "no source location reported"))
       else do
-        exists <- doesFileExist fp
-        if not exists
-          then pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just "file not found on disk"))
-          else do
-            eTxt <- tryIO (readUtf8File fp)
+        mPath <- resolvePath (drUnit rec) fp
+        case mPath of
+          Nothing -> pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just "file not found on disk"))
+          Just resolved -> do
+            eTxt <- tryIO (readUtf8File resolved)
             case eTxt of
               Left err ->
                 pure (k, SourceExcerpt fp (spanStartLine sp) [] (Just (T.pack (displayException err))))

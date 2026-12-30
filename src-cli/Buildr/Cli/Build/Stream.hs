@@ -11,6 +11,7 @@ module Buildr.Cli.Build.Stream
   , withOptionalTraceSink
   , forwardStderr
   , readCabalStdout
+  , readCabalStdoutWithMeta
   , lookupModule
   , onIpcEvent
   , onIpcEventWithConsole
@@ -21,9 +22,11 @@ import Buildr.Cli.Tui (LiveConsole, consolePrintAbove)
 import Buildr.Event
   ( DiagnosticPayload (diagHints, diagMessage, diagSpan)
   , Event (eventPayload)
-  , EventPayload (PayloadDiagnostic, PayloadModuleFinished, PayloadOpaque)
+  , EventPayload (PayloadDiagnostic, PayloadModuleFinished, PayloadOpaque, PayloadUnitCompleted, PayloadUnitFailed, PayloadUnitStarted)
   , EventSource (SrcCabal)
   , ModuleName (unModuleName)
+  , PackageName (unPackageName)
+  , PlanUnit (puComponent, puId, puPackage, puVersion)
   , SourceSpan (spanFile)
   , UnitId (unUnitId)
   , ValueKind (ValueObserved)
@@ -45,9 +48,10 @@ import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_)
 import Control.Monad (unless, when)
 import Data.IORef (IORef, readIORef, writeIORef)
 import Data.Int (Int64)
+import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map (elems, lookup)
 import Data.Text (Text)
-import Data.Text qualified as T (null, pack, strip, unlines)
+import Data.Text qualified as T (dropAround, isPrefixOf, null, pack, strip, unlines, words)
 import Data.Text.IO qualified as TIO (hGetLine, hPutStrLn)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (createDirectoryIfMissing)
@@ -109,12 +113,63 @@ forwardStderr sanPol toTerm console h = do
     consolePrintAbove console (sanitizeLine sanPol (toTerm line))
     forwardStderr sanPol toTerm console h
 
+-- | Extracts a component hint from Cabal lifecycle output (e.g. @lib@,
+-- @exe:foo@, @test:bar@) so multi-component package names resolve cleanly.
+cabalComponentHint :: Text -> Maybe Text
+cabalComponentHint rawLine =
+  let unquote = T.dropAround (\c -> c == '\'' || c == '"')
+      hasPrefix p t = p `T.isPrefixOf` t
+   in case T.words (T.strip rawLine) of
+        ("Building" : "library" : "for" : _) -> Just "lib"
+        ("Building" : "library" : sub : "for" : _) -> Just ("lib:" <> unquote sub)
+        ("Building" : "foreign" : "library" : fl : "for" : _) -> Just ("flib:" <> unquote fl)
+        ("Building" : "executable" : exe : "for" : _) -> Just ("exe:" <> unquote exe)
+        ("Building" : "test" : "suite" : tst : "for" : _) -> Just ("test:" <> unquote tst)
+        ("Building" : "benchmark" : bn : "for" : _) -> Just ("bench:" <> unquote bn)
+        ("Failed" : "to" : "build" : tgt : _)
+          | any (`hasPrefix` tgt) ["lib:", "exe:", "test:", "bench:", "flib:"] -> Just tgt
+          | otherwise -> Just "lib"
+        ("cabal:" : "Failed" : "to" : "build" : tgt : _)
+          | any (`hasPrefix` tgt) ["lib:", "exe:", "test:", "bench:", "flib:"] -> Just tgt
+          | otherwise -> Just "lib"
+        _ -> Nothing
+
+-- | Resolves an ambiguous @pkg-ver@ unit reference using a component hint and
+-- plan metadata. Leaves the payload untouched when already unique or unknown.
+disambiguateLifecyclePayload :: Map UnitId PlanUnit -> Text -> EventPayload -> EventPayload
+disambiguateLifecyclePayload meta rawLine payload =
+  case cabalComponentHint rawLine of
+    Nothing -> payload
+    Just compHint ->
+      let resolve uid =
+            let raw = unUnitId uid
+                matches =
+                  [ puId pu
+                  | pu <- Map.elems meta
+                  , unPackageName (puPackage pu) <> "-" <> puVersion pu == raw
+                      || unPackageName (puPackage pu) == raw
+                  , puComponent pu == compHint
+                  ]
+             in case matches of
+                  [exact] -> exact
+                  _ -> uid
+       in case payload of
+            PayloadUnitStarted u -> PayloadUnitStarted (resolve u)
+            PayloadUnitCompleted u ec -> PayloadUnitCompleted (resolve u) ec
+            PayloadUnitFailed u ec lp -> PayloadUnitFailed (resolve u) ec lp
+            other -> other
+
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
 -- When @nonTtyNoteRef@ is @Just ref@, Cabal's bare @"Up to date"@ line is held back
 -- (so Vision B3 no-op builds stay a single line) and the non-TTY fallback note is
 -- emitted once to @stderr@ on the first substantive output line.
 readCabalStdout :: SanitizePolicy -> Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
-readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef = do
+readCabalStdout = readCabalStdoutWithMeta Nothing
+
+-- | Variant of 'readCabalStdout' that consults plan metadata to disambiguate
+-- multi-component Cabal lifecycle lines (e.g. @single-demo-0.1.0.0@).
+readCabalStdoutWithMeta :: Maybe (IORef (Map UnitId PlanUnit)) -> SanitizePolicy -> Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
+readCabalStdoutWithMeta mMetaRef sanPol humanH handler hOut viewMode nonTtyNoteRef = do
   eof <- hIsEOF hOut
   unless eof $ do
     line <- TIO.hGetLine hOut
@@ -134,7 +189,12 @@ readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef = do
             TIO.hPutStrLn humanH safeLine
             hFlush humanH
     case parseCabalLifecycleLine line of
-      Just payload -> do
+      Just rawPayload -> do
+        payload <- case mMetaRef of
+          Just ref -> do
+            meta <- readIORef ref
+            pure (disambiguateLifecyclePayload meta line rawPayload)
+          Nothing -> pure rawPayload
         nowNs <- getMonotonicTimeNSec
         let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved payload
         handler ev
@@ -146,7 +206,7 @@ readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef = do
             let ev = mkEvent 0 (fromIntegral nowNs :: Int64) SrcCabal ValueObserved (PayloadOpaque Nothing "stdout" [safeLine] "cabal-stdout")
             handler ev
         | otherwise -> pure ()
-    readCabalStdout sanPol humanH handler hOut viewMode nonTtyNoteRef
+    readCabalStdoutWithMeta mMetaRef sanPol humanH handler hOut viewMode nonTtyNoteRef
 
 lookupModule :: UnitId -> ModuleName -> BuildModel -> Maybe ModuleStatus
 lookupModule uid modName m =

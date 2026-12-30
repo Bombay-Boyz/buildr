@@ -34,6 +34,7 @@ import Buildr.Analytics
   , isModuleStateFailed
   )
 import Buildr.Event (DiagnosticPayload (diagSpan), ModuleName (..), PackageName (..), SourceSpan (..), UnitId (..))
+import Buildr.Model (UnitStatus (UnitPlanned))
 import Data.List (find)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
@@ -165,22 +166,33 @@ syncRowOrder rep st =
       modOrder' = foldl' stepModOrder (vsModuleOrder st) (brUnits rep)
       -- Auto-expand units on first discovery so users see modules immediately
       expanded' = foldl' (flip Set.insert) (vsExpandedUnits st) newUnitIds
+      st' =
+        st
+          { vsUnitOrder = unitOrder'
+          , vsModuleOrder = modOrder'
+          , vsExpandedUnits = expanded'
+          }
+      -- Prefer focusing a unit with modules (or failed) over empty boot libraries.
       focus' = case vsFocus st of
-        FnBuild -> case unitOrder' of
-          (firstU : _) -> FnUnit firstU
+        FnBuild -> case visibleTreeRows rep st' of
+          (r : _) -> rowToFocus r
           [] -> FnBuild
+        FnUnit curU
+          | Just u <- find (\ur -> urId ur == curU) (brUnits rep)
+          , null (urModules u)
+          , not (all (null . urModules) (brUnits rep)) ->
+              case visibleTreeRows rep st' of
+                (r : _) -> rowToFocus r
+                [] -> FnUnit curU
         other -> other
-   in st
-        { vsUnitOrder = unitOrder'
-        , vsModuleOrder = modOrder'
-        , vsExpandedUnits = expanded'
-        , vsFocus = focus'
-        }
+   in st'{vsFocus = focus'}
 
 -- | Produces the flat, stably ordered tree rows matching current expansion and filters.
+-- Hides empty planned dependency/boot units once at least one unit has modules.
 visibleTreeRows :: BuildReport -> ViewState -> [TreeRow]
 visibleTreeRows rep st =
   let unitMap = Map.fromList [(urId u, u) | u <- brUnits rep]
+      hasRealUnits = not (all (null . urModules) (brUnits rep))
       q = T.toLower (T.strip (vsSearchQuery st))
       matchesQuery txt = T.null q || q `T.isInfixOf` T.toLower txt
       modVisible mr =
@@ -188,18 +200,20 @@ visibleTreeRows rep st =
           && matchesQuery (showModuleName (mrName mr))
       forUnit uid = case Map.lookup uid unitMap of
         Nothing -> []
-        Just u ->
-          let modMap = Map.fromList [(mrName m, m) | m <- urModules u]
-              orderedNames = Map.findWithDefault [] uid (vsModuleOrder st)
-              mods = [m | mn <- orderedNames, Just m <- [Map.lookup mn modMap], modVisible m]
-              unitMatches =
-                not (vsFailedOnly st)
-                  && (T.null q || matchesQuery (showUnitLabel u) || not (null mods))
-              modRows =
-                if Set.member uid (vsExpandedUnits st) || not (T.null q) || vsFailedOnly st
-                  then [TrModule uid (mrName m) | m <- mods]
-                  else []
-           in [TrUnit uid | unitMatches || not (null modRows)] <> modRows
+        Just u
+          | hasRealUnits && null (urModules u) && urStatus u == UnitPlanned && T.null q -> []
+          | otherwise ->
+              let modMap = Map.fromList [(mrName m, m) | m <- urModules u]
+                  orderedNames = Map.findWithDefault [] uid (vsModuleOrder st)
+                  mods = [m | mn <- orderedNames, Just m <- [Map.lookup mn modMap], modVisible m]
+                  unitMatches =
+                    not (vsFailedOnly st)
+                      && (T.null q || matchesQuery (showUnitLabel u) || not (null mods))
+                  modRows =
+                    if Set.member uid (vsExpandedUnits st) || not (T.null q) || vsFailedOnly st
+                      then [TrModule uid (mrName m) | m <- mods]
+                      else []
+               in [TrUnit uid | unitMatches || not (null modRows)] <> modRows
    in concatMap forUnit (vsUnitOrder st)
 
 showModuleName :: ModuleName -> Text
@@ -221,7 +235,9 @@ applyViewAction rep action st
       VaSearchBackspace ->
         let q = vsSearchQuery st
          in st{vsSearchQuery = if T.null q then "" else T.take (T.length q - 1) q}
-      VaSearchAccept -> st{vsSearchActive = False, vsStatusNotice = Nothing}
+      VaSearchAccept ->
+        let st' = st{vsSearchActive = False, vsStatusNotice = Nothing}
+         in focusFirstVisible rep st'
       VaSearchCancel -> st{vsSearchActive = False, vsSearchQuery = "", vsStatusNotice = Nothing}
       VaQuit -> st{vsSearchActive = False}
       _ -> st
@@ -238,7 +254,8 @@ applyViewAction rep action st
          in st{vsShowWarnings = nw, vsStatusNotice = Just (if nw then "warnings shown" else "warnings hidden")}
       VaToggleFailedOnly ->
         let nf = not (vsFailedOnly st)
-         in st{vsFailedOnly = nf, vsStatusNotice = Just (if nf then "filter: failed modules only" else "filter: all modules")}
+            st' = st{vsFailedOnly = nf, vsStatusNotice = Just (if nf then "filter: failed modules only" else "filter: all modules")}
+         in if nf then focusFirstModuleOrRow rep st' else st'
       VaOpenEditor -> requestEditorLaunch rep st
       VaSearchStart -> st{vsSearchActive = True, vsStatusNotice = Just "search modules/packages (Enter to keep, Esc to clear)"}
       VaSearchChar _ -> st
@@ -278,6 +295,24 @@ requestEditorLaunch rep st =
    in case mTarget of
         Just target -> st{vsOpenEditor = Just target, vsStatusNotice = Nothing}
         Nothing -> st{vsStatusNotice = Just "no source file available for editor"}
+
+focusFirstVisible :: BuildReport -> ViewState -> ViewState
+focusFirstVisible rep st =
+  let rows = visibleTreeRows rep st
+      focuses = map rowToFocus rows
+   in if vsFocus st `elem` focuses
+        then st
+        else case focuses of
+          (f0 : _) -> st{vsFocus = f0}
+          [] -> st
+
+focusFirstModuleOrRow :: BuildReport -> ViewState -> ViewState
+focusFirstModuleOrRow rep st =
+  let rows = visibleTreeRows rep st
+      modFocuses = [FnModule u m | TrModule u m <- rows]
+   in case modFocuses of
+        (f0 : _) -> st{vsFocus = f0, vsInspectorOpen = True}
+        [] -> focusFirstVisible rep st
 
 pushFocus :: FocusNode -> ViewState -> ViewState
 pushFocus target st

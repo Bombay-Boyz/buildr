@@ -58,7 +58,7 @@ import System.Directory
   , removeDirectoryRecursive
   )
 import System.Exit (ExitCode (ExitSuccess))
-import System.FilePath (takeExtension, takeFileName, (</>))
+import System.FilePath (makeRelative, takeExtension, takeFileName, (</>))
 import System.Process (readProcessWithExitCode)
 import System.Timeout (timeout)
 
@@ -214,7 +214,13 @@ discoverUnitGraphWithGhc ghcBin srcDir = do
                   then pure Nothing
                   else do
                     txt <- readUtf8File mkPath
-                    let (ns, es) = parseGhcMakefileDeps srcDir txt
+                    cwd <- canonicalizePath "."
+                    absSrc <- canonicalizePath srcDir
+                    let rel = makeRelative cwd absSrc
+                        -- Only substitute the cwd-relative root when srcDir sits inside cwd;
+                        -- otherwise preserve srcDir verbatim (avoids /var -> /private/var mismatch on macOS).
+                        effRoot = if rel /= absSrc then rel else srcDir
+                        (ns, es) = parseGhcMakefileDeps effRoot txt
                     pure (if null ns then Nothing else Just (ns, es))
               _ -> pure Nothing
       pure (fromRight Nothing eRes)

@@ -63,6 +63,7 @@ import Buildr.View.State
   , syncRowOrder
   , visibleTreeRows
   )
+import Buildr.Width (visibleWidth)
 import Data.Map.Strict qualified as Map
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -135,7 +136,8 @@ runTier1Tests = do
       dRec = DiagnosticRecord (Just u1) (mkSampleDiag "u1" 6617 "src/Alpha/Core.hs" 12 5 ["Couldn't match expected type"]) 1
       excerpts =
         Map.fromList
-          [ ( diagnosticIdentity dRec
+          [
+            ( diagnosticIdentity dRec
             , SourceExcerpt "src/Alpha/Core.hs" 11 [(11, "foo :: Int"), (12, "foo = True")] Nothing
             )
           ]
@@ -148,6 +150,8 @@ runTier1Tests = do
           , aoSourceExcerpts = excerpts
           }
       rep = buildReport opts sampleModel
+      runningRep = buildReport opts sampleModel{bmLifecycle = BuildRunning}
+      frameRunning = renderUnifiedFrame runningRep (syncRowOrder runningRep (initialViewState 120 30))
       c = brCounts rep
       txt = renderBuildReportText defaultCaps rep
       st0 = syncRowOrder rep (initialViewState 120 30)
@@ -246,7 +250,10 @@ runTier1Tests = do
         , ("missing excerpt error surfaced explicitly", "file not found on disk" `T.isInfixOf` missingExcTxt)
         , ("sanitization strips escapes from text output", not ("\ESC" `T.isInfixOf` evilTxt) && not ("\x009B" `T.isInfixOf` evilTxt))
         , ("sanitization strips escapes from unified frame", not (any (\l -> "\ESC" `T.isInfixOf` l || "\x009B" `T.isInfixOf` l) (vfHeader evilFrame <> [t | (_, t, _) <- vfTree evilFrame] <> vfInspector evilFrame)))
-        , ("slots labelled as modules compiling", any ("modules compiling" `T.isInfixOf`) (vfHeader frameWide))
+        , ("slots labelled as modules compiling while running", any ("modules compiling" `T.isInfixOf`) (vfHeader frameRunning))
+        , ("finished header shows jobs instead of modules compiling", not (any ("modules compiling" `T.isInfixOf`) (vfHeader frameWide)) && any ("4 jobs" `T.isInfixOf`) (vfHeader frameWide))
+        , ("narrow footer stays within cols without clipping quit", visibleWidth (vfFooter frameNarrow) <= 99 && "q quit" `T.isInfixOf` vfFooter frameNarrow)
+        , ("very narrow footer keeps quit intact", let f = vfFooter (renderUnifiedFrame rep (initialViewState 45 20)) in visibleWidth f <= 45 && "q quit" `T.isInfixOf` f)
         ]
       failed = [nm | (nm, ok) <- checks, not ok]
   if null failed

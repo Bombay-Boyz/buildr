@@ -186,7 +186,7 @@ import Data.List (intercalate)
 import Data.Map.Strict qualified as Map (lookup, toList)
 import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Text (Text)
-import Data.Text qualified as T (breakOn, intercalate, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines)
+import Data.Text qualified as T (breakOn, intercalate, isInfixOf, isPrefixOf, isSuffixOf, lines, null, pack, strip, stripStart, unlines)
 import Data.Text.Encoding qualified as TE (encodeUtf8)
 import Data.Text.IO qualified as TIO
   ( hPutStrLn
@@ -526,7 +526,15 @@ runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
     Left err -> conErrLn con ("buildr timeline: failed to read " <> T.pack filePath <> ": " <> T.pack (show err)) >> exitFailure
     Right r -> pure r
   let events = svrAcceptedEvents vr
-  mapM_ (\a -> conErrLn con ("buildr timeline: " <> a)) (take 10 (svrAnomalies vr))
+      isTsRegress a = "timestamp regression" `T.isInfixOf` a
+      tsCount = length (filter isTsRegress (svrAnomalies vr))
+      otherAnoms = filter (not . isTsRegress) (svrAnomalies vr)
+      tsNote =
+        [ "note: " <> T.pack (show tsCount) <> " timestamp regression(s) kept in seq order"
+        | tsCount > 0
+        ]
+      displayAnoms = otherAnoms <> tsNote
+  mapM_ (\a -> conErrLn con ("buildr timeline: " <> a)) (take 10 displayAnoms)
   if null events
     then conErrLn con "buildr timeline: no valid Event Protocol v1 events decoded." >> exitFailure
     else do
