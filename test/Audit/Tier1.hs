@@ -211,6 +211,17 @@ runTier1Tests = do
       stOpenSrc = applyViewAction rep VaOpen stOpenDiag
       stBack1 = applyViewAction rep VaBack stOpenSrc
       stCrit = applyViewAction rep VaCriticalPath st0
+      stGraph = applyViewAction rep VaGraph st0
+      graphFrame = renderUnifiedFrame rep stGraph
+      mRun = case Map.lookup u1 (bmUnits sampleModel) of
+        Just u ->
+          let comp = mkModuleInfo "Alpha.Comp" u1 (ModCompiling 100_000_000) Set.empty False Map.empty
+           in sampleModel{bmUnits = Map.insert u1 u{uiStatus = UnitBuilding 0, uiModules = Map.insert "Alpha.Comp" comp (uiModules u)} (bmUnits sampleModel), bmLifecycle = BuildRunning}
+        Nothing -> sampleModel{bmLifecycle = BuildRunning}
+      repCompRun = buildReport defaultAnalyticsOptions mRun
+      frameCompRun = renderUnifiedFrame repCompRun (syncRowOrder repCompRun (initialViewState 120 30))
+      treeText = T.unlines [t | (_, t, _) <- vfTree frameCompRun]
+      treeDoneText = T.unlines [t | (_, t, _) <- vfTree frameWide]
       stSearch = applyViewAction rep (VaSearchChar 'q') (applyViewAction rep VaSearchStart st0)
       stSearchCancel = applyViewAction rep VaSearchCancel stSearch
       stQuit = applyViewAction rep VaQuit st0
@@ -254,6 +265,9 @@ runTier1Tests = do
         , ("sparkline suppressed below 2 samples", T.null (renderBuildSparkline []) && T.null (renderBuildSparkline [100]) && not (T.null (renderBuildSparkline [100, 200])))
         , ("drill-down next error -> diagnostic -> source -> back", vsFocus stNextErr == FnModule u1 "Alpha.Core" && focusDrillLevel (vsFocus stOpenDiag) == LevelDetail && focusDrillLevel (vsFocus stOpenSrc) == LevelSource && vsFocus stBack1 == vsFocus stOpenDiag)
         , ("critical path hotkey focuses critical path", vsFocus stCrit == FnCriticalPath)
+        , ("graph hotkey focuses package graph view", vsFocus stGraph == FnGraph && any ("Package graph" `T.isInfixOf`) (vfInspector graphFrame))
+        , ("unit rows render Cargo-style progress bar", "[" `T.isInfixOf` treeDoneText && "]" `T.isInfixOf` treeDoneText && "1/3" `T.isInfixOf` treeDoneText && "1/1" `T.isInfixOf` treeDoneText)
+        , ("module rows render mini bars for compiling/compiled", "==>" `T.isInfixOf` treeText && "█" `T.isInfixOf` treeDoneText && "······" `T.isInfixOf` treeDoneText)
         , ("search swallows q instead of quitting", not (vsShouldQuit stSearch) && vsSearchQuery stSearch == "q" && T.null (vsSearchQuery stSearchCancel))
         , ("quit hotkey sets vsShouldQuit", vsShouldQuit stQuit)
         , ("text output includes padded GHC code, excerpt, and no fabricated advice", "GHC-06617" `T.isInfixOf` txt && "Source excerpt (added by buildr)" `T.isInfixOf` txt && "^^^^" `T.isInfixOf` txt && not ("Next steps:" `T.isInfixOf` txt))
@@ -301,6 +315,7 @@ runTier1Tests = do
       repErr = buildReport defaultAnalyticsOptions sampleModel{bmLifecycle = BuildRunning}
       focusNodes =
         [ FnBuild
+        , FnGraph
         , FnCriticalPath
         , FnDiagnostics
         , FnHistory
@@ -321,7 +336,7 @@ runTier1Tests = do
         | fn <- focusNodes
         ]
           <> [ vfInspector (renderUnifiedFrame emptyRep st0{vsFocus = fn})
-             | fn <- [FnBuild, FnCriticalPath, FnDiagnostics, FnHistory]
+             | fn <- [FnBuild, FnGraph, FnCriticalPath, FnDiagnostics, FnHistory]
              ]
           <> [ vfInspector (renderUnifiedFrame rep2 st0{vsFocus = FnCriticalPath})
              , vfInspector (renderUnifiedFrame repCancel st0{vsFocus = FnBuild})
@@ -332,7 +347,7 @@ runTier1Tests = do
         | fn <- focusNodes
         ]
           <> [ svfInspector (renderUnifiedStyledFrame emptyRep st0{vsFocus = fn})
-             | fn <- [FnBuild, FnCriticalPath, FnDiagnostics, FnHistory]
+             | fn <- [FnBuild, FnGraph, FnCriticalPath, FnDiagnostics, FnHistory]
              ]
           <> [ svfInspector (renderUnifiedStyledFrame rep2 st0{vsFocus = FnCriticalPath})
              , svfInspector (renderUnifiedStyledFrame repCancel st0{vsFocus = FnBuild})

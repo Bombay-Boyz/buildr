@@ -47,6 +47,7 @@ import Data.Text qualified as T
 -- | Stable node identity used for focus and drill-down across updates.
 data FocusNode
   = FnBuild
+  | FnGraph
   | FnCriticalPath
   | FnDiagnostics
   | FnHistory
@@ -70,6 +71,7 @@ data DrillLevel
 focusDrillLevel :: FocusNode -> DrillLevel
 focusDrillLevel = \case
   FnBuild -> LevelBuild
+  FnGraph -> LevelBuild
   FnCriticalPath -> LevelBuild
   FnDiagnostics -> LevelBuild
   FnHistory -> LevelBuild
@@ -92,6 +94,7 @@ data ViewAction
   | VaOpen
   | VaBack
   | VaNextError
+  | VaGraph
   | VaCriticalPath
   | VaDiagnostics
   | VaHistory
@@ -262,6 +265,7 @@ applyViewAction rep action st
       VaSearchBackspace -> st
       VaSearchAccept -> st
       VaSearchCancel -> st{vsSearchQuery = "", vsStatusNotice = Nothing}
+      VaGraph -> pushFocus FnGraph st{vsInspectorOpen = True, vsStatusNotice = Nothing}
       VaCriticalPath ->
         case brCriticalPath rep of
           CprEmpty -> st{vsStatusNotice = Just "no critical path measurements yet"}

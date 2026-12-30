@@ -12,6 +12,7 @@ cabal.project.local*
 # Local drafts and private notes (never committed)
 buildr-vision-v1.0.docx
 pending.md
+testing.md
 AI-README.md
 haskell-engineering-standard.md
 buildr - Forensic Audit Report*.md

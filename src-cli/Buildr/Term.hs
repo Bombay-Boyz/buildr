@@ -393,6 +393,7 @@ translateKey searching key mods
       KChar 'q' -> Just VaQuit
       KChar 'e' -> Just VaOpenEditor
       KChar 'n' -> Just VaNextError
+      KChar 'g' -> Just VaGraph
       KChar 'c' -> Just VaCriticalPath
       KChar 'd' -> Just VaDiagnostics
       KChar 'h' -> Just VaHistory
