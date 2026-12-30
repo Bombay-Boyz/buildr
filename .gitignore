@@ -13,6 +13,7 @@ cabal.project.local*
 buildr-vision-v1.0.docx
 pending.md
 testing.md
+run-demo.sh
 AI-README.md
 haskell-engineering-standard.md
 buildr - Forensic Audit Report*.md
