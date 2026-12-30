@@ -10,6 +10,7 @@ module Audit
 
 import Audit.Core
 import Audit.Export
+import Audit.ExtremeStress
 import Audit.GhcContract
 import Audit.Hardening
 import Audit.Runtime
@@ -112,4 +113,5 @@ auditTestTree qcOverride =
         , exportTestTree
         , tufteTestTree
         , stressTestTree qcOverride
+        , extremeStressTestTree qcOverride
         ]
