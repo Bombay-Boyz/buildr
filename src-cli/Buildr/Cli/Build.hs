@@ -640,9 +640,19 @@ runBuildWithTheme activeTheme reqViewMode errStyle keepGoing explainHoles jsonSi
                   chan <- newBChan 64
                   initModel <- readMVar modelVar
                   initRep <- snapshotReport Nothing Nothing Nothing initModel
-                  (res, errs) <- withAsync (runBuildCore (Just chan)) $ \buildWorker -> do
+                  buildDoneRef <- newIORef False
+                  let runTracked = do
+                        out <- runBuildCore (Just chan)
+                        writeIORef buildDoneRef True
+                        pure out
+                  (res, errs) <- withAsync runTracked $ \buildWorker -> do
                     _ <- runUnifiedBrickUi activeTheme (tcColorDepth caps) chan (tdCols initDims) (tdRows initDims) initRep
-                    wait buildWorker
+                    done <- readIORef buildDoneRef
+                    if done
+                      then wait buildWorker
+                      else do
+                        cancel buildWorker
+                        pure (BuildRunCancelled, [])
                   forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
                   pure res
                 else fst <$> runBuildCore Nothing

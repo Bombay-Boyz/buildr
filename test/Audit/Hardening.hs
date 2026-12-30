@@ -419,6 +419,7 @@ runColorEnvAndCvdTests = do
            && pureDetectColorDepth [("FORCE_COLOR", "0"), ("TERM", "dumb")] == DepthMonochrome
            && pureDetectColorDepth [("CLICOLOR_FORCE", "1"), ("TERM", "dumb")] == DepthAnsi16
            && pureDetectColorDepth [("CLICOLOR_FORCE", "0"), ("TERM", "dumb")] == DepthMonochrome
+           && pureDetectColorDepth [("TERM", "dumb"), ("COLORTERM", "truecolor"), ("TERM_PROGRAM", "Ghostty")] == DepthMonochrome
       toLin :: Int -> Double
       toLin c = let s = fromIntegral c / 255.0
                 in if s <= 0.04045 then s / 12.92 else ((s + 0.055) / 1.055) ** (2.4 :: Double)

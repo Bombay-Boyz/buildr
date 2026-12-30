@@ -134,7 +134,9 @@ pureDetectColorDepth env
   | getEnv "FORCE_COLOR" == "3" = DepthTrueColor24
   | getEnv "FORCE_COLOR" == "2" = DepthPalette256
   | getEnv "FORCE_COLOR" == "1" = DepthAnsi16
-  -- 3. Apple Terminal lacks 24-bit TrueColor support regardless of COLORTERM
+  -- 3. Explicit TERM=dumb disables colour unless force-colour is requested
+  | getEnv "TERM" == "dumb" && not (isForceOn "FORCE_COLOR" || isForceOn "CLICOLOR_FORCE") = DepthMonochrome
+  -- 4. Apple Terminal lacks 24-bit TrueColor support regardless of COLORTERM
   | getEnv "TERM_PROGRAM" == "Apple_Terminal" = DepthPalette256
   -- 4. Confirmed 24-bit modern terminal emulators
   | isModernTrueColorTerminal = DepthTrueColor24
