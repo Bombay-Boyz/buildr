@@ -136,14 +136,17 @@ planGateClosed (PlanGate v) = do
     GateOpening -> False
     GateOpen -> False
 
--- | Delivers an event now if the gate is open, otherwise holds it (bounded by
--- 'maxGatedEvents', dropping oldest only if the cap is exceeded).
+-- | Delivers an event now if the gate is open, otherwise holds it up to
+-- 'maxGatedEvents'. If the cap is reached (for example, a producer that never
+-- writes @plan.json@ flooding events), flushes the buffered events in arrival
+-- order and opens the gate so memory stays bounded without silently dropping
+-- events or burning O(n^2) time in @take@.
 gatedEvent :: PlanGate -> (Event -> IO ()) -> Event -> IO ()
 gatedEvent (PlanGate v) handler ev = modifyMVar_ v $ \case
   GateOpen -> handler ev >> pure GateOpen
   GateOpening -> handler ev >> pure GateOpening
   GateClosed q n
-    | n >= maxGatedEvents -> pure (GateClosed (ev : take (maxGatedEvents - 1) q) maxGatedEvents)
+    | n + 1 >= maxGatedEvents -> uninterruptibleMask_ (mapM_ handler (reverse (ev : q)) >> pure GateOpen)
     | otherwise -> pure (GateClosed (ev : q) (n + 1))
 
 -- | Transitions @GateClosed -> GateOpening -> GateOpen@ under
