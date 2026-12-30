@@ -9,28 +9,29 @@
 -- Runs the single unified interactive view over @brick@ and @vty-crossplatform@
 -- (alternate screen, line diffing, native resize and key parsing). Updates live
 -- via a 'BChan' and stays open after build completion with the final outcome in
--- the header until the user presses @q@.
+-- the header until the user presses @q@. Applies 'Buildr.Theme.Theme' roles
+-- degraded cleanly to the active 'Buildr.Theme.ColorDepth'.
 module Buildr.Term
   ( TermEvent (..)
   , TermName (..)
   , TermState (..)
+  , buildThemeAttrMap
   , runUnifiedBrickUi
   , captureDiagnosticExcerpts
   , captureDiagnosticExcerptsWithDirs
   ) where
 
-import Brick.AttrMap (AttrMap, attrMap, attrName)
+import Brick.AttrMap (AttrMap, AttrName, attrMap, attrName)
 import Brick.BChan (BChan)
 import Brick.Main (App (..), customMain, halt, neverShowCursor, suspendAndResume)
 import Brick.Types (BrickEvent (..), EventM, ViewportType (Vertical), Widget, get, put)
-import Brick.Widgets.Border (hBorder, vBorder)
+import Brick.Widgets.Border (borderAttr, hBorder, vBorder)
 import Brick.Widgets.Core
   ( Padding (Max)
   , hBox
   , hLimitPercent
   , padRight
   , txt
-  , txtWrap
   , vBox
   , viewport
   , visible
@@ -45,8 +46,23 @@ import Buildr.Analytics
 import Buildr.Event (DiagnosticPayload (diagSpan), SourceSpan (..), UnitId)
 import Buildr.Exception (tryIO)
 import Buildr.Model (DiagnosticRecord (drPayload, drUnit))
+import Buildr.Theme
+  ( ColorDepth (..)
+  , RgbColor (..)
+  , SemanticRole (..)
+  , Theme (themeBackground, themeName)
+  , allSemanticRoles
+  , rgbTo256Index
+  , roleLabel
+  , themeColorOf
+  )
 import Buildr.Utf8 (readUtf8File)
-import Buildr.View.Render (ViewFrame (..), renderUnifiedFrame)
+import Buildr.View.Render
+  ( StyledLine
+  , StyledViewFrame (..)
+  , renderUnifiedStyledFrame
+  , wrapStyledLine
+  )
 import Buildr.View.State
   ( FocusNode
   , ViewAction (..)
@@ -62,7 +78,19 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
-import Graphics.Vty (Attr, Event (..), Key (..), Modifier (..), defAttr, standout, withStyle)
+import Data.Word (Word8)
+import Graphics.Vty
+  ( Color (Color240, ISOColor, RGBColor)
+  , Event (..)
+  , Key (..)
+  , Modifier (..)
+  , bold
+  , defAttr
+  , standout
+  , withBackColor
+  , withForeColor
+  , withStyle
+  )
 import Graphics.Vty.Config (defaultConfig)
 import Graphics.Vty.CrossPlatform (mkVty)
 import System.Directory (doesFileExist, findExecutable)
@@ -87,64 +115,162 @@ data TermState = TermState
   , tsView :: !ViewState
   }
 
-focusedAttr :: Attr
-focusedAttr = withStyle defAttr standout
+roleAttr :: SemanticRole -> AttrName
+roleAttr = attrName . T.unpack . roleLabel
+
+focusedAttrName :: AttrName
+focusedAttrName = attrName "focused"
+
+-- | Maps a 'SemanticRole' colour onto a @vty@ 'Color' for the negotiated 'ColorDepth'.
+-- Matches the @Cube n -> Color240 (n - 16)@ offset used by @rasika-theme-vty@.
+toVtyColor :: ColorDepth -> SemanticRole -> RgbColor -> Maybe Color
+toVtyColor depth role rgb@(RgbColor r g b) = case depth of
+  DepthMonochrome -> Nothing
+  DepthTrueColor24 -> Just (RGBColor (clampW8 r) (clampW8 g) (clampW8 b))
+  DepthPalette256 ->
+    let idx = rgbTo256Index rgb
+     in Just $
+          if idx < 16
+            then ISOColor (fromIntegral idx)
+            else Color240 (fromIntegral (min 239 (idx - 16)))
+  DepthAnsi16 -> Just (ISOColor (roleAnsi16Index role))
+ where
+  clampW8 = fromIntegral . max 0 . min 255
+
+-- | Maps each semantic role to a standard 16-colour ANSI index (0..15).
+roleAnsi16Index :: SemanticRole -> Word8
+roleAnsi16Index = \case
+  RoleStateDone -> 10
+  RoleStateDoneDim -> 2
+  RoleStateCompiling -> 14
+  RoleStateOverrun -> 11
+  RoleStateWaiting -> 8
+  RoleStateSkipped -> 7
+  RoleStateFailed -> 9
+  RoleStateBlocked -> 5
+  RoleStateNotReached -> 8
+  RolePhaseParse -> 12
+  RolePhaseTypecheck -> 13
+  RolePhaseSimplify -> 14
+  RolePhaseCodegen -> 10
+  RolePhaseOther -> 7
+  RoleDiagError -> 9
+  RoleDiagWarning -> 11
+  RoleDiagAdvice -> 12
+  RoleDiagLabelPrimary -> 9
+  RoleDiagLabelSecondary -> 12
+  RoleDiagCode -> 8
+  RoleDiagFlag -> 14
+  RoleDiagHelp -> 10
+  RoleDiagLink -> 12
+  RoleDiagGutter -> 8
+  RoleDiagFrame -> 8
+  RoleDiagFilename -> 15
+  RoleChromeText -> 7
+  RoleChromeTextStrong -> 15
+  RoleChromeMuted -> 8
+  RoleChromeMutedStrong -> 7
+  RoleChromeAccent -> 12
+  RoleChromeBackground -> 8
+
+-- | Builds the @brick@ 'AttrMap' from a 'Theme' and negotiated 'ColorDepth'.
+-- Monochrome mode and the @plain@ theme preserve bold/standout hierarchy with
+-- zero colour escapes.
+buildThemeAttrMap :: Theme -> ColorDepth -> AttrMap
+buildThemeAttrMap theme depth
+  | themeName theme == "plain" || depth == DepthMonochrome =
+      attrMap
+        defAttr
+        [ (roleAttr RoleChromeTextStrong, withStyle defAttr bold)
+        , (focusedAttrName, withStyle defAttr standout)
+        ]
+  | otherwise =
+      let bgCol = case depth of
+            DepthTrueColor24 -> toVtyColor depth RoleChromeBackground (themeBackground theme)
+            DepthPalette256 -> toVtyColor depth RoleChromeBackground (themeBackground theme)
+            _ -> Nothing
+          fgBase = toVtyColor depth RoleChromeText (themeColorOf theme RoleChromeText)
+          baseAttr =
+            applyBg bgCol (applyFg fgBase defAttr)
+          roleEntry role =
+            let fg = toVtyColor depth role (themeColorOf theme role)
+                a0 = applyFg fg baseAttr
+                a1 = if role == RoleChromeTextStrong then withStyle a0 bold else a0
+             in (roleAttr role, a1)
+          borderCol = toVtyColor depth RoleDiagFrame (themeColorOf theme RoleDiagFrame)
+          borderA = applyFg borderCol baseAttr
+          focusA = withStyle baseAttr standout
+       in attrMap
+            baseAttr
+            ( (focusedAttrName, focusA)
+                : (borderAttr, borderA)
+                : map roleEntry allSemanticRoles
+            )
+ where
+  applyFg Nothing a = a
+  applyFg (Just c) a = withForeColor a c
+  applyBg Nothing a = a
+  applyBg (Just c) a = withBackColor a c
 
 -- | Runs the unified @brick@/@vty@ UI until the user presses @q@ (or @Ctrl-C@).
 -- On 'TeBuildFinished', updates to the final report and remains open so the
 -- user can inspect errors, phases, critical path, and source excerpts.
-runUnifiedBrickUi :: BChan TermEvent -> Int -> Int -> BuildReport -> IO ViewState
-runUnifiedBrickUi chan initCols initRows initRep = do
+runUnifiedBrickUi :: Theme -> ColorDepth -> BChan TermEvent -> Int -> Int -> BuildReport -> IO ViewState
+runUnifiedBrickUi theme depth chan initCols initRows initRep = do
   let initView = syncRowOrder initRep (initialViewState initCols initRows)
       initState = TermState{tsReport = initRep, tsView = initView}
+      aMap = buildThemeAttrMap theme depth
       app =
         App
           { appDraw = drawApp
           , appChooseCursor = neverShowCursor
           , appHandleEvent = handleAppEvent
           , appStartEvent = pure ()
-          , appAttrMap = const defaultAttrMap
+          , appAttrMap = const aMap
           }
       vtyBuilder = mkVty defaultConfig
   finalState <- customMain (Just vtyBuilder) (Just chan) app initState
   pure (tsView finalState)
 
-defaultAttrMap :: AttrMap
-defaultAttrMap =
-  attrMap
-    defAttr
-    [ (attrName "focused", focusedAttr)
-    ]
-
 drawApp :: TermState -> [Widget TermName]
 drawApp st =
-  let frame = renderUnifiedFrame (tsReport st) (tsView st)
-      headerW = vBox (map txt (vfHeader frame))
-      treeRows = map drawTreeRow (vfTree frame)
+  let frame = renderUnifiedStyledFrame (tsReport st) (tsView st)
+      cols = max 1 (vsCols (tsView st))
+      leftPct = 48
+      inspCols =
+        if svfSideBySide frame
+          then max 10 (cols - ((cols * leftPct) `div` 100) - 1)
+          else cols
+      headerW = vBox (map drawStyledLine (svfHeader frame))
+      treeRows = map drawTreeRow (svfTree frame)
       treeW =
         if null treeRows
-          then txt "No modules discovered yet."
+          then withAttr (roleAttr RoleChromeMuted) (txt "No modules discovered yet.")
           else viewport RnTree Vertical (vBox treeRows)
-      inspW = viewport RnInspector Vertical (vBox (map drawInspectorLine (vfInspector frame)))
+      inspLines = concatMap (wrapStyledLine inspCols) (svfInspector frame)
+      inspW = viewport RnInspector Vertical (vBox (map drawStyledLine inspLines))
       bodyW
-        | vfSideBySide frame =
-            hBox [hLimitPercent 48 treeW, vBorder, inspW]
+        | svfSideBySide frame =
+            hBox [hLimitPercent leftPct treeW, vBorder, inspW]
         | vsInspectorOpen (tsView st) =
             inspW
         | otherwise =
             treeW
-      footerW = txt (vfFooter frame)
+      footerW = padRight Max (drawStyledLine (svfFooter frame))
    in [vBox [headerW, hBorder, bodyW, hBorder, footerW]]
 
-drawInspectorLine :: Text -> Widget TermName
-drawInspectorLine t
-  | T.null t = txt " "
-  | otherwise = txtWrap t
+drawStyledLine :: StyledLine -> Widget TermName
+drawStyledLine [] = txt " "
+drawStyledLine chunks = hBox [withAttr (roleAttr r) (txt t) | (r, t) <- chunks]
 
-drawTreeRow :: (FocusNode, Text, Bool) -> Widget TermName
-drawTreeRow (_node, label, isFocused) =
-  let w = padRight Max (txt label)
-   in if isFocused then visible (withAttr (attrName "focused") w) else w
+drawTreeRow :: (FocusNode, StyledLine, Bool) -> Widget TermName
+drawTreeRow (_node, chunks, isFocused) =
+  let inner =
+        if isFocused
+          then txt (T.concat (map snd chunks))
+          else drawStyledLine chunks
+      w = padRight Max inner
+   in if isFocused then visible (withAttr focusedAttrName w) else w
 
 handleAppEvent :: BrickEvent TermName TermEvent -> EventM TermName TermState ()
 handleAppEvent = \case

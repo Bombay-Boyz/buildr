@@ -23,6 +23,7 @@ module Buildr.Cli.Build
   , attachFailedStoreLogs
   , planIsFresh
   , resolvePlanPath
+  , loadThemeSpec
   , readCabalStdout
   , lookupModule
   , onIpcEvent
@@ -99,7 +100,7 @@ import Buildr.Config
   , emptyBuildConfig
   , resolveEffectiveConfig
   )
-import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), ConfigError (ConfigDuplicateTraceSink), describeConfigError, describeError)
+import Buildr.Error (BuildrError (BuildrConfigError, BuildrIpcError), ConfigError (ConfigDuplicateTraceSink, ConfigInvalidOption), describeConfigError, describeError)
 import Buildr.Event
   ( ErrorStyle (ErrorClassic, ErrorFriendly)
   , Event (eventSeq, eventTimestamp)
@@ -138,8 +139,9 @@ import Buildr.Signal
 import Buildr.Term (TermEvent (TeBuildFinished, TeReport), captureDiagnosticExcerptsWithDirs, runUnifiedBrickUi)
 import Buildr.Terminal (detectTerminalCaps, getTerminalDimensions, tolerantInput)
 import Buildr.Terminal.Sanitize (SanitizePolicy (SgrOnly, StripAll), sanitizeLine, unSafeText)
-import Buildr.Text (isNoOpBuild, renderBuildReportText)
-import Buildr.Theme (ColorDepth (DepthMonochrome))
+import Buildr.Text (isNoOpBuild, renderBuildReportTextWithTheme)
+import Buildr.Theme (ColorDepth (DepthMonochrome), Theme, getThemeByName, parseThemeToml)
+import Buildr.Utf8 (readUtf8File)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities, threadDelay)
 import Control.Concurrent.Async (Async, cancel, wait, withAsync)
@@ -222,7 +224,32 @@ resolvePlanPath args =
     | otherwise = scanDirs bd pd rest
 
 runBuildValidated :: BuildOpts -> IO BuildRunResult
-runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile _themeNameOpt targets cabalArgs fullSummary noWait) = do
+runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile themeNameOpt targets cabalArgs fullSummary noWait) = do
+  eTheme <- loadThemeSpec (fromMaybe "rasika" themeNameOpt)
+  case eTheme of
+    Left themeErr -> do
+      let cfgErr = ConfigInvalidOption themeErr
+      TIO.hPutStrLn stderr (describeConfigError cfgErr)
+      hFlush stderr
+      pure (BuildInfrastructureFailure (BuildrConfigError cfgErr))
+    Right activeTheme -> runBuildWithTheme activeTheme reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile targets cabalArgs fullSummary noWait
+
+loadThemeSpec :: String -> IO (Either Text Theme)
+loadThemeSpec spec =
+  case getThemeByName (T.pack spec) of
+    Just t -> pure (Right t)
+    Nothing -> do
+      exists <- doesFileExist spec
+      if not exists
+        then pure (Left ("Unknown theme or file not found: '" <> T.pack spec <> "'. Use rasika, rasika-light, plain, or a .toml theme file."))
+        else do
+          eContent <- tryIO (readUtf8File spec)
+          pure $ case eContent of
+            Left ex -> Left ("Failed to read theme file '" <> T.pack spec <> "': " <> T.pack (show ex))
+            Right txt -> parseThemeToml txt
+
+runBuildWithTheme :: Theme -> ViewMode -> ErrorStyle -> Bool -> Bool -> Maybe String -> Maybe String -> Maybe String -> Maybe String -> [String] -> [String] -> Bool -> Bool -> IO BuildRunResult
+runBuildWithTheme activeTheme reqViewMode errStyle keepGoing explainHoles jsonSink recordFile sarifFile chromeTraceFile targets cabalArgs fullSummary noWait = do
   startNs <- getMonotonicTimeNSec
   outTty <- hIsTerminalDevice stdout
   inTty <- hIsTerminalDevice stdin
@@ -555,7 +582,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                               unless useBrick $ do
                                 if isNoOpBuild doneModel && not fullSummary && not wasCancelled
                                   then reportNoOp humanH caps hctx totalWallNs doneModel
-                                  else TIO.hPutStr humanH (renderBuildReportText caps finalRep)
+                                  else TIO.hPutStr humanH (renderBuildReportTextWithTheme caps activeTheme finalRep)
                                 hFlush humanH
                               -- Optional M-16 exporters: SARIF 2.1.0, Chrome Trace/Perfetto, $GITHUB_STEP_SUMMARY
                               mapM_
@@ -616,7 +643,7 @@ runBuildValidated (BuildOpts reqViewMode errStyle keepGoing explainHoles jsonSin
                   initModel <- readMVar modelVar
                   initRep <- snapshotReport Nothing Nothing Nothing initModel
                   (res, errs) <- withAsync (runBuildCore (Just chan)) $ \buildWorker -> do
-                    _ <- runUnifiedBrickUi chan (tdCols initDims) (tdRows initDims) initRep
+                    _ <- runUnifiedBrickUi activeTheme (tcColorDepth caps) chan (tdCols initDims) (tdRows initDims) initRep
                     wait buildWorker
                   forM_ errs (TIO.hPutStrLn stderr . unSafeText . sanitizeLine sanPol . asciiFor (tcGlyphSet caps))
                   pure res

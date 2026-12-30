@@ -147,11 +147,11 @@ applyTomlEntry rawKey val = case normalizeKey rawKey of
   "theme" ->
     expectString "theme" val >>= \s ->
       let name = T.strip s
-       in case getThemeByName name of
-            Just _ -> Right (\c -> c{cfgThemeName = Just (T.unpack name)})
-            Nothing ->
+       in if isAcceptedThemeSpec name
+            then Right (\c -> c{cfgThemeName = Just (T.unpack name)})
+            else
               let accepted = T.intercalate ", " (map themeName builtinThemes)
-               in Left ("Unknown theme: '" <> name <> "'. Expected one of: " <> accepted <> ".")
+               in Left ("Unknown theme: '" <> name <> "'. Expected one of: " <> accepted <> " (or a .toml file path).")
   other ->
     Left
       ( "Unknown config key: '"
@@ -276,7 +276,13 @@ resolveEffectiveConfig cliCfg = do
           let resolved = resolveBuildConfig cliCfg projCfg userCfg
            in case resThemeName resolved of
                 Just tName
-                  | Nothing <- getThemeByName (T.pack tName) ->
+                  | not (isAcceptedThemeSpec (T.pack tName)) ->
                       let accepted = T.intercalate ", " (map themeName builtinThemes)
-                       in pure (Left (ConfigInvalidOption ("Unknown theme: '" <> T.pack tName <> "'. Expected one of: " <> accepted <> ".")))
+                       in pure (Left (ConfigInvalidOption ("Unknown theme: '" <> T.pack tName <> "'. Expected one of: " <> accepted <> " (or a .toml file path).")))
                 _ -> pure (Right resolved)
+
+isAcceptedThemeSpec :: Text -> Bool
+isAcceptedThemeSpec name =
+  case getThemeByName name of
+    Just _ -> True
+    Nothing -> ".toml" `T.isSuffixOf` T.toLower name

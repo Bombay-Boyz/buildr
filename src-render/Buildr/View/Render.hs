@@ -13,7 +13,13 @@
 -- Every untrusted string passes through 'Buildr.Terminal.Sanitize'.
 module Buildr.View.Render
   ( ViewFrame (..)
+  , StyledLine
+  , StyledViewFrame (..)
+  , plainStyledLine
+  , truncateStyledToCols
+  , wrapStyledLine
   , renderUnifiedFrame
+  , renderUnifiedStyledFrame
   , renderBuildSparkline
   ) where
 
@@ -46,13 +52,15 @@ import Buildr.Event
   )
 import Buildr.Model (BuildFinality (..))
 import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
+import Buildr.Theme (SemanticRole (..))
 import Buildr.View.State
   ( FocusNode (..)
   , TreeRow (..)
   , ViewState (..)
   , visibleTreeRows
   )
-import Buildr.Width (truncateToCols, visibleWidth)
+import Buildr.Width (charCellWidth, visibleWidth)
+import Data.Char (isSpace)
 import Data.Int (Int64)
 import Data.List (find)
 import Data.Map.Strict qualified as Map
@@ -62,6 +70,9 @@ import Data.Text qualified as T
 
 san :: Text -> Text
 san = unSafeText . sanitize StripAll
+
+-- | A sequence of text chunks tagged with 'SemanticRole' for themed rendering.
+type StyledLine = [(SemanticRole, Text)]
 
 -- | Structured, backend-independent frame consumed by @brick@/@vty@ or tests.
 data ViewFrame = ViewFrame
@@ -77,6 +88,96 @@ data ViewFrame = ViewFrame
   -- ^ True when @cols >= 100@
   }
   deriving stock (Eq, Show)
+
+-- | Role-tagged version of 'ViewFrame' consumed by themed renderers such as @brick@/@vty@.
+data StyledViewFrame = StyledViewFrame
+  { svfHeader :: ![StyledLine]
+  , svfTree :: ![(FocusNode, StyledLine, Bool)]
+  , svfInspector :: ![StyledLine]
+  , svfFooter :: !StyledLine
+  , svfSideBySide :: !Bool
+  }
+  deriving stock (Eq, Show)
+
+-- | Flattens a 'StyledLine' to plain text, discarding role tags.
+plainStyledLine :: StyledLine -> Text
+plainStyledLine = T.concat . map snd
+
+seg :: SemanticRole -> Text -> StyledLine
+seg r t
+  | T.null t = []
+  | otherwise = [(r, t)]
+
+-- | Cell-accurate truncation of a 'StyledLine', appending @\"…\"@ if cut.
+truncateStyledToCols :: Int -> StyledLine -> StyledLine
+truncateStyledToCols cols chunks
+  | cols <= 0 = []
+  | sum (map (visibleWidth . snd) chunks) <= cols = chunks
+  | otherwise = go (cols - 1) chunks
+ where
+  go _ [] = []
+  go remW ((r, t) : rest)
+    | remW <= 0 = []
+    | w <= remW = (r, t) : go (remW - w) rest
+    | otherwise =
+        let (taken, _) = takeByWidth remW t
+         in [(r, taken <> "…")]
+   where
+    w = visibleWidth t
+
+takeByWidth :: Int -> Text -> (Text, Text)
+takeByWidth budget = go 0 [] . T.unpack
+ where
+  go _ acc [] = (T.pack (reverse acc), "")
+  go used acc (c : cs)
+    | w == 0 = go used (c : acc) cs
+    | used + w > budget = (T.pack (reverse acc), T.pack (c : cs))
+    | otherwise = go (used + w) (c : acc) cs
+   where
+    w = charCellWidth c
+
+-- | Wraps a 'StyledLine' to at most @cols@ terminal cells on word boundaries,
+-- falling back to character breaks for long unbreakable tokens while preserving
+-- every chunk's 'SemanticRole'.
+wrapStyledLine :: Int -> StyledLine -> [StyledLine]
+wrapStyledLine rawCols chunks
+  | null chunks = [[]]
+  | cols <= 1 = [chunks]
+  | sum (map (visibleWidth . snd) chunks) <= cols = [chunks]
+  | otherwise = goWords 0 [] (splitStyledWords chunks)
+ where
+  cols = max 1 rawCols
+  splitStyledWords = concatMap (\(r, t) -> map (r,) (splitRuns t))
+  splitRuns t
+    | T.null t = []
+    | otherwise =
+        let (tok, rest) = T.span (not . isSpace) t
+            (ws, rest2) = T.span isSpace rest
+         in filter (not . T.null) [tok, ws] ++ splitRuns rest2
+
+  goWords _ acc [] = [reverse acc | not (null acc)]
+  goWords curW acc ((r, tok) : rest)
+    | tokW <= cols - curW =
+        goWords (curW + tokW) (pushChunk r tok acc) rest
+    | T.all isSpace tok =
+        -- Drop trailing spaces at line break.
+        if null acc
+          then goWords 0 [] rest
+          else reverse acc : goWords 0 [] rest
+    | not (null acc) =
+        reverse acc : goWords 0 [] ((r, tok) : rest)
+    | otherwise =
+        let (headPart, tailPart) = takeByWidth cols tok
+            safeHead = if T.null headPart then T.take 1 tok else headPart
+            safeTail = if T.null headPart then T.drop 1 tok else tailPart
+            line1 = [(r, safeHead)]
+            restWords = if T.null safeTail then rest else (r, safeTail) : rest
+         in line1 : goWords 0 [] restWords
+   where
+    tokW = visibleWidth tok
+
+  pushChunk r t ((r0, t0) : xs) | r0 == r = (r0, t0 <> t) : xs
+  pushChunk r t xs = (r, t) : xs
 
 -- | Renders a Unicode sparkline over @>= 2@ samples; returns @""@ below 2 samples.
 renderBuildSparkline :: [Int64] -> Text
@@ -102,28 +203,40 @@ renderBuildSparkline samples
 -- | Builds the complete fixed-region 'ViewFrame' from 'BuildReport' and 'ViewState'.
 renderUnifiedFrame :: BuildReport -> ViewState -> ViewFrame
 renderUnifiedFrame rep st =
-  let sideBySide = vsCols st >= 100
-      header = renderHeader rep st
-      tree = renderTree rep st
-      inspector = renderInspector rep st
-      footer = renderFooter st
+  let sf = renderUnifiedStyledFrame rep st
    in ViewFrame
-        { vfHeader = header
-        , vfTree = tree
-        , vfInspector = inspector
-        , vfFooter = footer
-        , vfSideBySide = sideBySide
+        { vfHeader = map plainStyledLine (svfHeader sf)
+        , vfTree = [(fn, plainStyledLine ln, foc) | (fn, ln, foc) <- svfTree sf]
+        , vfInspector = map plainStyledLine (svfInspector sf)
+        , vfFooter = plainStyledLine (svfFooter sf)
+        , vfSideBySide = svfSideBySide sf
         }
 
-renderHeader :: BuildReport -> ViewState -> [Text]
-renderHeader rep st =
-  let outcomeTxt = case brFinality rep of
-        FinalRunning -> "◐ BUILDING"
-        FinalSuccess -> "● SUCCESS"
-        FinalFailure -> "✖ FAILED"
-        FinalCancelled -> "⊘ CANCELLED"
-        FinalInterrupted -> "◌ INTERRUPTED"
-        FinalBuildrError -> "✖ BUILDR ERROR"
+-- | Builds the role-tagged 'StyledViewFrame' from 'BuildReport' and 'ViewState'.
+renderUnifiedStyledFrame :: BuildReport -> ViewState -> StyledViewFrame
+renderUnifiedStyledFrame rep st =
+  let sideBySide = vsCols st >= 100
+      header = renderHeaderStyled rep st
+      tree = renderTreeStyled rep st
+      inspector = renderInspectorStyled rep st
+      footer = renderFooterStyled st
+   in StyledViewFrame
+        { svfHeader = header
+        , svfTree = tree
+        , svfInspector = inspector
+        , svfFooter = footer
+        , svfSideBySide = sideBySide
+        }
+
+renderHeaderStyled :: BuildReport -> ViewState -> [StyledLine]
+renderHeaderStyled rep st =
+  let (outcomeRole, outcomeTxt) = case brFinality rep of
+        FinalRunning -> (RoleStateCompiling, "◐ BUILDING")
+        FinalSuccess -> (RoleStateDone, "● SUCCESS")
+        FinalFailure -> (RoleStateFailed, "✖ FAILED")
+        FinalCancelled -> (RoleStateBlocked, "⊘ CANCELLED")
+        FinalInterrupted -> (RoleStateOverrun, "◌ INTERRUPTED")
+        FinalBuildrError -> (RoleStateFailed, "✖ BUILDR ERROR")
       wallTxt = maybe "—" (\ms -> formatMsPrecise ms <> if brWallIsLive rep then " elapsed" else "") (brWallMs rep)
       slotTxt = case brFinality rep of
         FinalRunning ->
@@ -138,119 +251,142 @@ renderHeader rep st =
         ]
           <> slotTxt
       spark = renderBuildSparkline (brBuildHistoryMs rep)
-      trendTxt =
+      trendChunks =
         if T.null spark
-          then "trend —"
-          else "trend " <> spark <> " (" <> T.pack (show (length (filter (> 0) (brBuildHistoryMs rep)))) <> " builds)"
+          then seg RoleChromeMuted "trend —"
+          else
+            seg RoleChromeMuted "trend "
+              <> seg RoleChromeAccent spark
+              <> seg RoleChromeMuted (" (" <> T.pack (show (length (filter (> 0) (brBuildHistoryMs rep)))) <> " builds)")
       line1 =
-        "buildr  "
-          <> outcomeTxt
-          <> "   "
-          <> wallTxt
-          <> "   "
-          <> T.intercalate " · " metaParts
-          <> "   "
-          <> trendTxt
+        seg RoleChromeTextStrong "buildr  "
+          <> seg outcomeRole outcomeTxt
+          <> seg RoleChromeTextStrong ("   " <> wallTxt)
+          <> seg RoleChromeMuted ("   " <> T.intercalate " · " metaParts <> "   ")
+          <> trendChunks
       c = brCounts rep
       barW = max 12 (min 36 (vsCols st `div` 3))
       doneN = bcCompiled c + bcUpToDate c
-      bar = renderCountBar barW (bcTotal c) doneN (bcFailed c) (bcBlocked c + bcInterrupted c)
+      bar = renderCountBarStyled barW (bcTotal c) doneN (bcFailed c) (bcBlocked c + bcInterrupted c)
       line2 =
         bar
-          <> "  "
-          <> T.pack (show (bcCompiled c))
-          <> " compiled · "
-          <> T.pack (show (bcUpToDate c))
-          <> " up to date · "
-          <> T.pack (show (bcFailed c))
-          <> " failed · "
-          <> T.pack (show (bcBlocked c))
-          <> " blocked"
-          <> (if bcInterrupted c > 0 then " · " <> T.pack (show (bcInterrupted c)) <> " interrupted" else "")
-          <> (if bcNotReached c > 0 then " · " <> T.pack (show (bcNotReached c)) <> " not reached" else "")
-      critTxt = case brCriticalPath rep of
-        CprEmpty -> "Critical path —"
-        CprCyclic cyc -> "Critical path cycle (" <> T.pack (show (length cyc)) <> ")"
+          <> seg RoleChromeMuted "  "
+          <> seg (if bcCompiled c > 0 then RoleStateDone else RoleChromeMuted) (T.pack (show (bcCompiled c)) <> " compiled")
+          <> seg RoleChromeMuted (" · " <> T.pack (show (bcUpToDate c)) <> " up to date · ")
+          <> seg (if bcFailed c > 0 then RoleStateFailed else RoleChromeMuted) (T.pack (show (bcFailed c)) <> " failed")
+          <> seg RoleChromeMuted " · "
+          <> seg (if bcBlocked c > 0 then RoleStateBlocked else RoleChromeMuted) (T.pack (show (bcBlocked c)) <> " blocked")
+          <> (if bcInterrupted c > 0 then seg RoleChromeMuted " · " <> seg RoleStateOverrun (T.pack (show (bcInterrupted c)) <> " interrupted") else [])
+          <> (if bcNotReached c > 0 then seg RoleChromeMuted (" · " <> T.pack (show (bcNotReached c)) <> " not reached") else [])
+      critChunks = case brCriticalPath rep of
+        CprEmpty -> seg RoleChromeMuted "Critical path —"
+        CprCyclic cyc -> seg RoleDiagWarning ("Critical path cycle (" <> T.pack (show (length cyc)) <> ")")
         CprSingle s partial ->
-          "Critical path "
-            <> formatMsPrecise (cpsWallMs s)
-            <> "  "
-            <> san (unModuleName (cpsModule s))
-            <> (if partial then " (partial)" else "")
+          seg RoleChromeAccent "Critical path "
+            <> seg RoleChromeText (formatMsPrecise (cpsWallMs s) <> "  ")
+            <> seg RoleDiagFilename (san (unModuleName (cpsModule s)))
+            <> (if partial then seg RoleChromeMuted " (partial)" else [])
         CprChain steps totalMs partial _ ->
-          "Critical path "
-            <> formatMsPrecise totalMs
-            <> "  "
-            <> T.intercalate " → " (map (san . unModuleName . cpsModule) (take 5 steps))
-            <> (if length steps > 5 then " → …" else "")
-            <> (if partial then " (partial)" else "")
-      slowTxt = case brSlowestModule rep of
-        Nothing -> "Slowest —"
+          seg RoleChromeAccent "Critical path "
+            <> seg RoleChromeText (formatMsPrecise totalMs <> "  ")
+            <> seg RoleDiagFilename (T.intercalate " → " (map (san . unModuleName . cpsModule) (take 5 steps)) <> if length steps > 5 then " → …" else "")
+            <> (if partial then seg RoleChromeMuted " (partial)" else [])
+      slowChunks = case brSlowestModule rep of
+        Nothing -> seg RoleChromeMuted "Slowest —"
         Just sm ->
-          "Slowest "
-            <> san (unUnitId (smUnit sm))
-            <> ":"
-            <> san (unModuleName (smModule sm))
-            <> " "
-            <> formatMsPrecise (smWallMs sm)
-      line3 = critTxt <> "   " <> slowTxt
-   in map (truncateToCols (vsCols st)) [line1, line2, line3]
+          seg RoleChromeMuted "Slowest "
+            <> seg RoleChromeText (san (unUnitId (smUnit sm)) <> ":" <> san (unModuleName (smModule sm)) <> " ")
+            <> seg RoleDiagFilename (formatMsPrecise (smWallMs sm))
+      line3 = critChunks <> seg RoleChromeMuted "   " <> slowChunks
+   in map (truncateStyledToCols (vsCols st)) [line1, line2, line3]
 
-renderCountBar :: Int -> Int -> Int -> Int -> Int -> Text
-renderCountBar w total doneN failedN haltedN
-  | total <= 0 = T.replicate w "╌"
+renderCountBarStyled :: Int -> Int -> Int -> Int -> Int -> StyledLine
+renderCountBarStyled w total doneN failedN haltedN
+  | total <= 0 = seg RoleStateNotReached (T.replicate w "╌")
   | otherwise =
-      let seg n = max 0 (min w ((n * w) `div` total))
-          d = seg doneN
-          f = min (w - d) (seg failedN)
-          h = min (w - d - f) (seg haltedN)
+      let segW n = max 0 (min w ((n * w) `div` total))
+          d = segW doneN
+          f = min (w - d) (segW failedN)
+          h = min (w - d - f) (segW haltedN)
           remW = max 0 (w - d - f - h)
-       in T.replicate d "━" <> T.replicate f "✖" <> T.replicate h "░" <> T.replicate remW "╌"
+       in seg RoleStateDone (T.replicate d "━")
+            <> seg RoleStateFailed (T.replicate f "✖")
+            <> seg RoleStateBlocked (T.replicate h "░")
+            <> seg RoleStateNotReached (T.replicate remW "╌")
 
-renderTree :: BuildReport -> ViewState -> [(FocusNode, Text, Bool)]
-renderTree rep st =
+moduleStateRole :: ModuleStateView -> SemanticRole
+moduleStateRole = \case
+  MsvCompiled -> RoleStateDone
+  MsvUpToDate -> RoleStateDoneDim
+  MsvCompiling _ -> RoleStateCompiling
+  MsvPending -> RoleStateNotReached
+  MsvSkipped _ -> RoleStateSkipped
+  MsvFailed _ -> RoleStateFailed
+  MsvBlocked _ -> RoleStateBlocked
+  MsvInterrupted -> RoleStateOverrun
+  MsvNotReached -> RoleStateNotReached
+
+unitStatusStyle :: UnitReport -> (SemanticRole, Text)
+unitStatusStyle u
+  | any (\m -> case mrState m of MsvFailed _ -> True; _ -> False) (urModules u) = (RoleStateFailed, "✖")
+  | any (\m -> case mrState m of MsvCompiling _ -> True; _ -> False) (urModules u) = (RoleStateCompiling, "◐")
+  | all (\m -> case mrState m of MsvCompiled -> True; MsvUpToDate -> True; MsvSkipped _ -> True; _ -> False) (urModules u)
+      && not (null (urModules u)) =
+      (RoleStateDone, "●")
+  | any (\m -> case mrState m of MsvBlocked _ -> True; _ -> False) (urModules u) = (RoleStateBlocked, "⊘")
+  | otherwise = (RoleStateNotReached, "○")
+
+renderTreeStyled :: BuildReport -> ViewState -> [(FocusNode, StyledLine, Bool)]
+renderTreeStyled rep st =
   let unitMap = Map.fromList [(urId u, u) | u <- brUnits rep]
       rows = visibleTreeRows rep st
    in map (renderRow unitMap) rows
  where
   renderRow unitMap = \case
     TrUnit uid ->
-      let label = case Map.lookup uid unitMap of
-            Nothing -> san (unUnitId uid)
+      let chunks = case Map.lookup uid unitMap of
+            Nothing -> seg RoleChromeTextStrong (san (unUnitId uid))
             Just u ->
               let expGlyph = if Set.member uid (vsExpandedUnits st) then "▾ " else "▸ "
                   comp = maybe "" (\k -> " · " <> san k) (urComponent u)
                   w = maybe "—" formatMsPrecise (urWallMs u)
-                  stGlyph = unitStatusGlyph u
-               in expGlyph <> san (unPackageName (urPackage u)) <> comp <> "  " <> stGlyph <> " " <> w
+                  (stRole, stGlyph) = unitStatusStyle u
+               in seg RoleChromeMuted expGlyph
+                    <> seg RoleChromeTextStrong (san (unPackageName (urPackage u)))
+                    <> seg RoleChromeMuted comp
+                    <> seg RoleChromeMuted "  "
+                    <> seg stRole stGlyph
+                    <> seg RoleChromeMuted (" " <> w)
           focused = vsFocus st == FnUnit uid
-       in (FnUnit uid, label, focused)
+       in (FnUnit uid, chunks, focused)
     TrModule uid mn ->
       let mInfo = do
             u <- Map.lookup uid unitMap
             find (\m -> mrName m == mn) (urModules u)
-          label = case mInfo of
-            Nothing -> "  " <> san (unModuleName mn)
+          chunks = case mInfo of
+            Nothing -> seg RoleChromeText ("  " <> san (unModuleName mn))
             Just mr ->
-              let mark = if mrOnCriticalPath mr then "▎" else " "
+              let markChunk =
+                    if mrOnCriticalPath mr
+                      then seg RoleDiagFilename "▎"
+                      else seg RoleChromeText " "
+                  stRole = moduleStateRole (mrState mr)
                   glyph = moduleStateGlyph (mrState mr)
+                  nameRole = case mrState mr of
+                    MsvFailed _ -> RoleStateFailed
+                    _ -> RoleChromeText
                   w = maybe "—" (\ms -> formatMsPrecise ms <> if mrWallIsLive mr then "*" else "") (mrWallMs mr)
-               in "  " <> mark <> glyph <> " " <> san (unModuleName mn) <> "  " <> w
+               in seg RoleChromeText "  "
+                    <> markChunk
+                    <> seg stRole glyph
+                    <> seg RoleChromeText " "
+                    <> seg nameRole (san (unModuleName mn))
+                    <> seg RoleChromeMuted ("  " <> w)
           focused = vsFocus st == FnModule uid mn
-       in (FnModule uid mn, label, focused)
+       in (FnModule uid mn, chunks, focused)
 
-unitStatusGlyph :: UnitReport -> Text
-unitStatusGlyph u
-  | any (\m -> case mrState m of MsvFailed _ -> True; _ -> False) (urModules u) = "✖"
-  | any (\m -> case mrState m of MsvCompiling _ -> True; _ -> False) (urModules u) = "◐"
-  | all (\m -> case mrState m of MsvCompiled -> True; MsvUpToDate -> True; MsvSkipped _ -> True; _ -> False) (urModules u)
-      && not (null (urModules u)) =
-      "●"
-  | any (\m -> case mrState m of MsvBlocked _ -> True; _ -> False) (urModules u) = "⊘"
-  | otherwise = "○"
-
-renderInspector :: BuildReport -> ViewState -> [Text]
-renderInspector rep st = case vsFocus st of
+renderInspectorStyled :: BuildReport -> ViewState -> [StyledLine]
+renderInspectorStyled rep st = case vsFocus st of
   FnBuild -> renderBuildOverview rep
   FnCriticalPath -> renderCriticalPathInspector rep
   FnDiagnostics -> renderDiagnosticsList rep st
@@ -261,98 +397,112 @@ renderInspector rep st = case vsFocus st of
   FnDiagnostic dId -> renderDiagnosticInspector rep dId
   FnSource uid mn dId -> renderSourceInspector rep uid mn dId
 
-renderBuildOverview :: BuildReport -> [Text]
+kvLine :: Text -> Text -> StyledLine
+kvLine k v = seg RoleChromeMuted k <> seg RoleChromeText v
+
+renderBuildOverview :: BuildReport -> [StyledLine]
 renderBuildOverview rep =
-  [ "Build overview"
-  , "Errors " <> T.pack (show (brErrorCount rep)) <> " · Warnings " <> T.pack (show (brWarningCount rep))
-  , "Comparison " <> maybe "—" san (brComparisonLine rep)
-  , "Usual time "
-      <> maybe
-        "—"
-        (\ms -> formatMsPrecise ms <> " (" <> T.pack (show (brUsualBuildSamples rep)) <> " builds)")
-        (brUsualBuildMs rep)
-  , "Graph " <> if brGraphComplete rep then "complete (reported)" else "partial (derived preview)"
+  [ seg RoleChromeAccent "Build overview"
+  , seg RoleChromeMuted "Errors "
+      <> seg (if brErrorCount rep > 0 then RoleDiagError else RoleChromeText) (T.pack (show (brErrorCount rep)))
+      <> seg RoleChromeMuted " · Warnings "
+      <> seg (if brWarningCount rep > 0 then RoleDiagWarning else RoleChromeText) (T.pack (show (brWarningCount rep)))
+  , kvLine "Comparison " (maybe "—" san (brComparisonLine rep))
+  , kvLine
+      "Usual time "
+      ( maybe
+          "—"
+          (\ms -> formatMsPrecise ms <> " (" <> T.pack (show (brUsualBuildSamples rep)) <> " builds)")
+          (brUsualBuildMs rep)
+      )
+  , kvLine "Graph " (if brGraphComplete rep then "complete (reported)" else "partial (derived preview)")
   ]
     <> ( if null (brPhaseTotals rep)
-           then ["Phases —"]
-           else "Phases (reported sum)" : map (\p -> "  " <> san (prName p) <> "  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 6 (brPhaseTotals rep))
+           then [seg RoleChromeMuted "Phases —"]
+           else
+             seg RoleChromeAccent "Phases (reported sum)"
+               : map (\p -> seg RolePhaseTypecheck ("  " <> san (prName p)) <> seg RoleChromeMuted ("  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p))) (take 6 (brPhaseTotals rep))
        )
     <> ( if null (brLinking rep)
            then []
-           else "" : "Linking" : map (\(u, tgt) -> "  " <> san (unUnitId u) <> " → " <> san tgt) (take 6 (brLinking rep))
+           else [] : seg RoleChromeAccent "Linking" : map (\(u, tgt) -> seg RoleChromeText ("  " <> san (unUnitId u)) <> seg RoleChromeMuted " → " <> seg RoleDiagFilename (san tgt)) (take 6 (brLinking rep))
        )
     <> ( if null (brCabalLogs rep)
            then []
-           else "" : "Cabal output" : map (\l -> "  " <> san l) (take 8 (brCabalLogs rep))
+           else [] : seg RoleChromeAccent "Cabal output" : map (\l -> seg RoleChromeMuted ("  " <> san l)) (take 8 (brCabalLogs rep))
        )
 
-renderCriticalPathInspector :: BuildReport -> [Text]
+renderCriticalPathInspector :: BuildReport -> [StyledLine]
 renderCriticalPathInspector rep = case brCriticalPath rep of
-  CprEmpty -> ["Critical path", "No measured modules yet (—)."]
+  CprEmpty -> [seg RoleChromeAccent "Critical path", seg RoleChromeMuted "No measured modules yet (—)."]
   CprCyclic cyc ->
-    "Critical path — cycle detected"
-      : map (\(u, m) -> "  " <> san (unUnitId u) <> ":" <> san (unModuleName m)) (take 20 cyc)
+    seg RoleDiagWarning "Critical path — cycle detected"
+      : map (\(u, m) -> seg RoleChromeText ("  " <> san (unUnitId u) <> ":" <> san (unModuleName m))) (take 20 cyc)
   CprSingle s partial ->
-    [ "Critical path (single measured module)" <> if partial then " · partial graph" else ""
-    , "  " <> san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  " <> formatMsPrecise (cpsWallMs s)
+    [ seg RoleChromeAccent "Critical path (single measured module)" <> (if partial then seg RoleChromeMuted " · partial graph" else [])
+    , seg RoleChromeText ("  " <> san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  ") <> seg RoleDiagFilename (formatMsPrecise (cpsWallMs s))
     ]
   CprChain steps totalMs partial dropped ->
-    [ "Critical path  " <> formatMsPrecise totalMs <> (if partial then " (partial graph)" else "")
-    , if dropped > 0 then "Invalid edges ignored: " <> T.pack (show dropped) else "All chain edges measured (estimates excluded)"
+    [ seg RoleChromeAccent "Critical path  " <> seg RoleChromeTextStrong (formatMsPrecise totalMs) <> (if partial then seg RoleChromeMuted " (partial graph)" else [])
+    , seg RoleChromeMuted (if dropped > 0 then "Invalid edges ignored: " <> T.pack (show dropped) else "All chain edges measured (estimates excluded)")
     ]
-      <> map (\s -> "  → " <> san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  " <> formatMsPrecise (cpsWallMs s)) steps
+      <> map (\s -> seg RoleDiagFilename "  → " <> seg RoleChromeText (san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  ") <> seg RoleDiagFilename (formatMsPrecise (cpsWallMs s))) steps
 
-renderDiagnosticsList :: BuildReport -> ViewState -> [Text]
+renderDiagnosticsList :: BuildReport -> ViewState -> [StyledLine]
 renderDiagnosticsList rep st =
   let ds =
         if vsShowWarnings st
           then brDiagnostics rep
           else filter (\g -> diagSeverity (dgPayload g) /= SeverityWarning) (brDiagnostics rep)
    in if null ds
-        then ["Diagnostics", "None recorded."]
+        then [seg RoleChromeAccent "Diagnostics", seg RoleChromeMuted "None recorded."]
         else
-          ("Diagnostics (" <> T.pack (show (length ds)) <> ")")
+          seg RoleChromeAccent ("Diagnostics (" <> T.pack (show (length ds)) <> ")")
             : map formatDiagSummary ds
  where
   formatDiagSummary g =
     let p = dgPayload g
-        sev = case diagSeverity p of SeverityError -> "✖"; SeverityWarning -> "▲"; SeverityInfo -> "ℹ"
-        cd = maybe "" (\c -> " [" <> ghcCode c <> "]") (diagCode p)
+        (sevRole, sev) = case diagSeverity p of
+          SeverityError -> (RoleDiagError, "✖")
+          SeverityWarning -> (RoleDiagWarning, "▲")
+          SeverityInfo -> (RoleDiagAdvice, "ℹ")
+        cd = maybe [] (\c -> seg RoleDiagCode (" [" <> ghcCode c <> "]")) (diagCode p)
         firstMsg = case diagMessage p of (x : _) -> san x; [] -> ""
         repTxt = if dgRepeatCount g > 1 then " (×" <> T.pack (show (dgRepeatCount g)) <> ")" else ""
-     in "  " <> sev <> cd <> repTxt <> " " <> firstMsg
+     in seg sevRole ("  " <> sev) <> cd <> seg RoleChromeMuted repTxt <> seg RoleChromeText (" " <> firstMsg)
 
-renderHistoryInspector :: BuildReport -> [Text]
+renderHistoryInspector :: BuildReport -> [StyledLine]
 renderHistoryInspector rep =
   let pos = filter (> 0) (brBuildHistoryMs rep)
       spark = renderBuildSparkline pos
    in if length pos < 2
-        then ["Build history", "Need at least 2 comparable builds to show trend."]
+        then [seg RoleChromeAccent "Build history", seg RoleChromeMuted "Need at least 2 comparable builds to show trend."]
         else
-          [ "Build history (" <> T.pack (show (length pos)) <> " builds)"
-          , "Trend  " <> spark
+          [ seg RoleChromeAccent ("Build history (" <> T.pack (show (length pos)) <> " builds)")
+          , seg RoleChromeMuted "Trend  " <> seg RoleChromeAccent spark
           ]
-            <> map (\ms -> "  " <> formatMsPrecise ms) (reverse (take 10 (reverse pos)))
+            <> map (\ms -> seg RoleChromeText ("  " <> formatMsPrecise ms)) (reverse (take 10 (reverse pos)))
 
-renderUnitInspector :: BuildReport -> UnitId -> [Text]
+renderUnitInspector :: BuildReport -> UnitId -> [StyledLine]
 renderUnitInspector rep uid = case find (\u -> urId u == uid) (brUnits rep) of
-  Nothing -> ["Unit", "Not found."]
+  Nothing -> [seg RoleChromeAccent "Unit", seg RoleChromeMuted "Not found."]
   Just u ->
-    [ san (unPackageName (urPackage u)) <> maybe "" (\v -> "-" <> san v) (urVersion u) <> maybe "" (\k -> " · " <> san k) (urComponent u)
-    , "Unit id  " <> san (unUnitId (urId u))
-    , "Wall     " <> maybe "—" formatMsPrecise (urWallMs u)
-    , "Modules  " <> T.pack (show (length (urModules u)))
-    , "Graph    " <> if urGraphComplete u then "complete" else "partial"
-    , "Rebuild  " <> maybe "—" san (urRebuildReason u)
+    [ seg RoleChromeTextStrong (san (unPackageName (urPackage u)) <> maybe "" (\v -> "-" <> san v) (urVersion u))
+        <> maybe [] (\k -> seg RoleChromeMuted (" · " <> san k)) (urComponent u)
+    , kvLine "Unit id  " (san (unUnitId (urId u)))
+    , kvLine "Wall     " (maybe "—" formatMsPrecise (urWallMs u))
+    , kvLine "Modules  " (T.pack (show (length (urModules u))))
+    , kvLine "Graph    " (if urGraphComplete u then "complete" else "partial")
+    , kvLine "Rebuild  " (maybe "—" san (urRebuildReason u))
     ]
       <> ( if null (urDependencies u)
-             then ["Deps     none"]
-             else "Deps" : map (\d -> "  " <> san (unUnitId d)) (take 12 (urDependencies u))
+             then [kvLine "Deps     " "none"]
+             else seg RoleChromeAccent "Deps" : map (\d -> seg RoleChromeMuted ("  " <> san (unUnitId d))) (take 12 (urDependencies u))
          )
 
-renderModuleInspector :: BuildReport -> UnitId -> ModuleName -> [Text]
+renderModuleInspector :: BuildReport -> UnitId -> ModuleName -> [StyledLine]
 renderModuleInspector rep uid mn = case findMod rep uid mn of
-  Nothing -> ["Module", "Not found."]
+  Nothing -> [seg RoleChromeAccent "Module", seg RoleChromeMuted "Not found."]
   Just mr ->
     let wallTxt = maybe "—" (\ms -> formatMsPrecise ms <> if mrWallIsLive mr then " (elapsed)" else " (observed)") (mrWallMs mr)
         phaseTxt = maybe "—" (\ms -> formatMsPrecise ms <> " (reported)") (mrPhaseWorkMs mr)
@@ -360,85 +510,100 @@ renderModuleInspector rep uid mn = case findMod rep uid mn of
         histSpark = renderBuildSparkline (mrHistoryMs mr)
         histLine =
           if T.null histSpark
-            then "History  —"
-            else "History  " <> histSpark <> " (" <> T.pack (show (length (mrHistoryMs mr))) <> " runs)"
-     in [ san (unModuleName (mrName mr)) <> "   " <> moduleStateGlyph (mrState mr) <> " " <> san (moduleStateLabel (mrState mr))
-        , san (unUnitId (mrUnit mr)) <> if null (mrSourcePath mr) then "" else " · " <> san (T.pack (mrSourcePath mr))
-        , ""
-        , "Wall " <> wallTxt <> "   Phase work " <> phaseTxt <> "   Alloc " <> allocTxt
-        , "Last phase  " <> maybe "—" (\p -> "last: " <> san p) (mrLastPhase mr)
-        , "Imports " <> T.pack (show (length (mrImports mr))) <> "   Imported by " <> T.pack (show (length (mrImportedBy mr)))
-        , "Diagnostics  " <> T.pack (show (length (mrDiagnostics mr))) <> "   Blocks " <> T.pack (show (mrBlocksCount mr)) <> " module(s) (derived)"
+            then kvLine "History  " "—"
+            else seg RoleChromeMuted "History  " <> seg RoleChromeAccent histSpark <> seg RoleChromeMuted (" (" <> T.pack (show (length (mrHistoryMs mr))) <> " runs)")
+        stRole = moduleStateRole (mrState mr)
+     in [ seg RoleChromeTextStrong (san (unModuleName (mrName mr)) <> "   ")
+            <> seg stRole (moduleStateGlyph (mrState mr) <> " " <> san (moduleStateLabel (mrState mr)))
+        , seg RoleChromeMuted (san (unUnitId (mrUnit mr)))
+            <> if null (mrSourcePath mr) then [] else seg RoleChromeMuted " · " <> seg RoleDiagFilename (san (T.pack (mrSourcePath mr)))
+        , []
+        , seg RoleChromeMuted "Wall " <> seg RoleChromeText wallTxt <> seg RoleChromeMuted "   Phase work " <> seg RoleChromeText phaseTxt <> seg RoleChromeMuted "   Alloc " <> seg RoleChromeText allocTxt
+        , kvLine "Last phase  " (maybe "—" (\p -> "last: " <> san p) (mrLastPhase mr))
+        , seg RoleChromeMuted "Imports " <> seg RoleChromeText (T.pack (show (length (mrImports mr)))) <> seg RoleChromeMuted "   Imported by " <> seg RoleChromeText (T.pack (show (length (mrImportedBy mr))))
+        , seg RoleChromeMuted "Diagnostics  "
+            <> seg (if null (mrDiagnostics mr) then RoleChromeText else RoleDiagError) (T.pack (show (length (mrDiagnostics mr))))
+            <> seg RoleChromeMuted "   Blocks "
+            <> seg (if mrBlocksCount mr > 0 then RoleStateBlocked else RoleChromeText) (T.pack (show (mrBlocksCount mr)))
+            <> seg RoleChromeMuted " module(s) (derived)"
         , histLine
         ]
           <> ( if null (mrPhases mr)
-                 then ["Phases —"]
-                 else "Phases (Enter to inspect)" : map (\p -> "  " <> san (prName p) <> "  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p)) (take 8 (mrPhases mr))
+                 then [seg RoleChromeMuted "Phases —"]
+                 else
+                   seg RoleChromeAccent "Phases (Enter to inspect)"
+                     : map (\p -> seg RolePhaseTypecheck ("  " <> san (prName p)) <> seg RoleChromeMuted ("  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p))) (take 8 (mrPhases mr))
              )
           <> ( if null (mrDiagnostics mr)
                  then []
-                 else "" : "Diagnostics" : concatMap renderCompactDiag (take 3 (mrDiagnostics mr))
+                 else [] : seg RoleChromeAccent "Diagnostics" : concatMap renderCompactDiag (take 3 (mrDiagnostics mr))
              )
 
-renderCompactDiag :: DiagnosticGroup -> [Text]
+renderCompactDiag :: DiagnosticGroup -> [StyledLine]
 renderCompactDiag g =
   let p = dgPayload g
-      sev = case diagSeverity p of SeverityError -> "✖ error"; SeverityWarning -> "▲ warning"; SeverityInfo -> "ℹ info"
-      cd = maybe "" (\c -> " [" <> ghcCode c <> "]") (diagCode p)
-   in (sev <> cd) : map (\l -> "  " <> san l) (take 4 (diagMessage p))
+      (sevRole, sev) = case diagSeverity p of
+        SeverityError -> (RoleDiagError, "✖ error")
+        SeverityWarning -> (RoleDiagWarning, "▲ warning")
+        SeverityInfo -> (RoleDiagAdvice, "ℹ info")
+      cd = maybe [] (\c -> seg RoleDiagCode (" [" <> ghcCode c <> "]")) (diagCode p)
+   in (seg sevRole sev <> cd) : map (\l -> seg RoleChromeText ("  " <> san l)) (take 4 (diagMessage p))
 
-renderPhaseInspector :: BuildReport -> UnitId -> ModuleName -> Text -> [Text]
+renderPhaseInspector :: BuildReport -> UnitId -> ModuleName -> Text -> [StyledLine]
 renderPhaseInspector rep uid mn phName = case findMod rep uid mn of
-  Nothing -> ["Phase", "Module not found."]
+  Nothing -> [seg RoleChromeAccent "Phase", seg RoleChromeMuted "Module not found."]
   Just mr -> case find (\p -> prName p == phName) (mrPhases mr) of
-    Nothing -> ["Phase", "Phase not found."]
+    Nothing -> [seg RoleChromeAccent "Phase", seg RoleChromeMuted "Phase not found."]
     Just pr ->
-      [ san (unModuleName mn) <> " › " <> san (prName pr)
-      , "Reported time  " <> formatPhaseTime (prTimeMs pr) (prTimeUs pr)
-      , "Reported alloc " <> formatAllocBytes (prAllocBytes pr)
-      , "Note: GHC timing output does not expose per-function breakdown."
+      [ seg RoleChromeTextStrong (san (unModuleName mn)) <> seg RoleChromeMuted " › " <> seg RolePhaseTypecheck (san (prName pr))
+      , kvLine "Reported time  " (formatPhaseTime (prTimeMs pr) (prTimeUs pr))
+      , kvLine "Reported alloc " (formatAllocBytes (prAllocBytes pr))
+      , seg RoleChromeMuted "Note: GHC timing output does not expose per-function breakdown."
       ]
 
-renderDiagnosticInspector :: BuildReport -> Int -> [Text]
+renderDiagnosticInspector :: BuildReport -> Int -> [StyledLine]
 renderDiagnosticInspector rep dId = case find (\g -> dgId g == dId) (brDiagnostics rep) of
-  Nothing -> ["Diagnostic", "Not found."]
+  Nothing -> [seg RoleChromeAccent "Diagnostic", seg RoleChromeMuted "Not found."]
   Just g ->
     let p = dgPayload g
-        sev = case diagSeverity p of SeverityError -> "✖ error"; SeverityWarning -> "▲ warning"; SeverityInfo -> "ℹ info"
-        cd = maybe "" (\c -> " [" <> ghcCode c <> "]") (diagCode p)
-        repTxt = if dgRepeatCount g > 1 then " (×" <> T.pack (show (dgRepeatCount g)) <> ")" else ""
+        (sevRole, sev) = case diagSeverity p of
+          SeverityError -> (RoleDiagError, "✖ error")
+          SeverityWarning -> (RoleDiagWarning, "▲ warning")
+          SeverityInfo -> (RoleDiagAdvice, "ℹ info")
+        cd = maybe [] (\c -> seg RoleDiagCode (" [" <> ghcCode c <> "]")) (diagCode p)
+        repTxt = if dgRepeatCount g > 1 then seg RoleChromeMuted (" (×" <> T.pack (show (dgRepeatCount g)) <> ")") else []
         sp = diagSpan p
         loc =
           if null (spanFile sp)
             then "<no source location>"
             else san (T.pack (spanFile sp)) <> ":" <> T.pack (show (spanStartLine sp)) <> ":" <> T.pack (show (spanStartCol sp))
         excLines = maybe [] (renderExcerptLines sp) (dgExcerpt g)
-     in [sev <> cd <> repTxt, loc, ""]
+     in [seg sevRole sev <> cd <> repTxt, seg RoleDiagFilename loc, []]
           <> excLines
-          <> map san (diagMessage p)
+          <> map (seg RoleChromeText . san) (diagMessage p)
           <> ( if null (diagHints p)
                  then []
-                 else "" : "Hints" : map (\h -> "  " <> san h) (diagHints p)
+                 else [] : seg RoleDiagHelp "Hints" : map (\h -> seg RoleDiagHelp "  • " <> seg RoleChromeText (san h)) (diagHints p)
              )
 
-renderSourceInspector :: BuildReport -> UnitId -> ModuleName -> Int -> [Text]
+renderSourceInspector :: BuildReport -> UnitId -> ModuleName -> Int -> [StyledLine]
 renderSourceInspector rep _uid _mn = renderDiagnosticInspector rep
 
-renderExcerptLines :: SourceSpan -> SourceExcerpt -> [Text]
+renderExcerptLines :: SourceSpan -> SourceExcerpt -> [StyledLine]
 renderExcerptLines sp ex = case seError ex of
-  Just err -> ["Source excerpt unavailable: " <> san err, ""]
+  Just err -> [seg RoleChromeMuted ("Source excerpt unavailable: " <> san err), []]
   Nothing ->
-    "Source excerpt (added by buildr)"
+    seg RoleChromeMuted "Source excerpt (added by buildr)"
       : concatMap (fmtLine sp) (seLines ex)
-        <> [""]
+        <> [[]]
  where
   fmtLine s (lnNo, txt) =
     let num = T.justifyRight 4 ' ' (T.pack (show lnNo))
-        row = num <> " │ " <> san txt
+        row = seg RoleDiagGutter (num <> " │ ") <> seg RoleChromeText (san txt)
         col = max 1 (spanStartCol s)
         w = if spanEndLine s == lnNo && spanEndCol s > col then spanEndCol s - col else 1
      in if lnNo == spanStartLine s && spanStartCol s > 0
-          then [row, "     │ " <> T.replicate (col - 1) " " <> T.replicate w "^"]
+          then [row, seg RoleDiagGutter "     │ " <> seg RoleChromeText (T.replicate (col - 1) " ") <> seg RoleDiagError (T.replicate w "^")]
           else [row]
 
 findMod :: BuildReport -> UnitId -> ModuleName -> Maybe ModuleReport
@@ -446,14 +611,19 @@ findMod rep uid mn = do
   u <- find (\ur -> urId ur == uid) (brUnits rep)
   find (\mr -> mrName mr == mn) (urModules u)
 
-renderFooter :: ViewState -> Text
-renderFooter st
+renderFooterStyled :: ViewState -> StyledLine
+renderFooterStyled st
   | vsSearchActive st =
-      truncateToCols cols ("find: " <> san (vsSearchQuery st) <> "   Enter keep · Esc clear")
+      truncateStyledToCols
+        cols
+        ( seg RoleChromeAccent "find: "
+            <> seg RoleChromeText (san (vsSearchQuery st))
+            <> seg RoleChromeMuted "   Enter keep · Esc clear"
+        )
   | Just msg <- vsStatusNotice st =
-      fitFooter cols (san msg <> " · ") fullItems compactItems
+      fitFooterStyled cols (seg RoleChromeAccent (san msg) <> seg RoleChromeMuted " · ") fullItems compactItems
   | otherwise =
-      fitFooter cols (if vsBuildCompleted st then "[finished]  " else "") fullItems compactItems
+      fitFooterStyled cols (if vsBuildCompleted st then seg RoleChromeAccent "[finished]  " else []) fullItems compactItems
  where
   cols = max 1 (vsCols st)
   hasEdit = case vsFocus st of
@@ -461,39 +631,44 @@ renderFooter st
     FnDiagnostic _ -> True
     FnModule _ _ -> True
     _ -> False
+  keyHint k lbl = seg RoleChromeAccent k <> seg RoleChromeMuted lbl
   fullItems =
-    ["↑↓ move", "→ open", "← back"]
-      <> ["e edit" | hasEdit]
-      <> ["n next error", "c critical path", "d diags", "h history", "/ find", "f failed", "q quit"]
+    [keyHint "↑↓" " move", keyHint "→" " open", keyHint "←" " back"]
+      <> [keyHint "e" " edit" | hasEdit]
+      <> [keyHint "n" " next error", keyHint "c" " critical path", keyHint "d" " diags", keyHint "h" " history", keyHint "/" " find", keyHint "f" " failed", keyHint "q" " quit"]
   compactItems =
-    ["↑↓", "→ open", "← back"]
-      <> ["e edit" | hasEdit]
-      <> ["n err", "c path", "d diag", "h hist", "/ find", "f fail", "q quit"]
+    [seg RoleChromeAccent "↑↓", keyHint "→" " open", keyHint "←" " back"]
+      <> [keyHint "e" " edit" | hasEdit]
+      <> [keyHint "n" " err", keyHint "c" " path", keyHint "d" " diag", keyHint "h" " hist", keyHint "/" " find", keyHint "f" " fail", keyHint "q" " quit"]
 
-fitFooter :: Int -> Text -> [Text] -> [Text] -> Text
-fitFooter cols prefix fullItems compactItems
-  | visibleWidth fullLine <= cols = fullLine
-  | visibleWidth compactLine <= cols = compactLine
+fitFooterStyled :: Int -> StyledLine -> [StyledLine] -> [StyledLine] -> StyledLine
+fitFooterStyled cols prefix fullItems compactItems
+  | lineWidth fullLine <= cols = fullLine
+  | lineWidth compactLine <= cols = compactLine
   | otherwise = packFitting prefix compactItems
  where
-  joinItems = T.intercalate "  "
+  lineWidth = sum . map (visibleWidth . snd)
+  sep = seg RoleChromeMuted "  "
+  joinItems [] = []
+  joinItems [x] = x
+  joinItems (x : xs) = x <> sep <> joinItems xs
   fullLine = prefix <> joinItems fullItems
   compactLine = prefix <> joinItems compactItems
   packFitting pfx items =
     case reverse items of
-      [] -> truncateToCols cols pfx
+      [] -> truncateStyledToCols cols pfx
       (quitTok : revRest) ->
-        let budget = cols - visibleWidth pfx
+        let budget = cols - lineWidth pfx
             -- Keep earlier navigation hints greedily, always reserving space for quit.
             pick [] acc = acc
             pick (it : rest) acc =
               let cand = acc <> [it]
                   candLine = joinItems (cand <> [quitTok])
-               in if visibleWidth candLine <= budget
+               in if lineWidth candLine <= budget
                     then pick rest cand
                     else pick rest acc
             chosen = pick (reverse revRest) []
             rendered = pfx <> joinItems (chosen <> [quitTok])
-         in if visibleWidth rendered <= cols
+         in if lineWidth rendered <= cols
               then rendered
-              else truncateToCols cols (joinItems [quitTok])
+              else truncateStyledToCols cols quitTok

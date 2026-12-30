@@ -32,9 +32,13 @@ module Buildr.Theme
 
     -- * Built-in Themes
   , rasikaTheme
+  , rasikaLightTheme
   , plainTheme
   , builtinThemes
   , getThemeByName
+  , allSemanticRoles
+  , roleLabel
+  , themeColorOf
 
     -- * Verification & Preview
   , textBearingRoles
@@ -246,47 +250,143 @@ data Theme = Theme
 instance ToJSON Theme
 instance FromJSON Theme
 
--- | The canonical Bombay-Boyz Rasika theme with rich dark background and distinctive accents.
+-- | Canonical list of all 'SemanticRole' values (total).
+allSemanticRoles :: [SemanticRole]
+allSemanticRoles =
+  [ RoleStateDone
+  , RoleStateDoneDim
+  , RoleStateCompiling
+  , RoleStateOverrun
+  , RoleStateWaiting
+  , RoleStateSkipped
+  , RoleStateFailed
+  , RoleStateBlocked
+  , RoleStateNotReached
+  , RolePhaseParse
+  , RolePhaseTypecheck
+  , RolePhaseSimplify
+  , RolePhaseCodegen
+  , RolePhaseOther
+  , RoleDiagError
+  , RoleDiagWarning
+  , RoleDiagAdvice
+  , RoleDiagLabelPrimary
+  , RoleDiagLabelSecondary
+  , RoleDiagCode
+  , RoleDiagFlag
+  , RoleDiagHelp
+  , RoleDiagLink
+  , RoleDiagGutter
+  , RoleDiagFrame
+  , RoleDiagFilename
+  , RoleChromeText
+  , RoleChromeTextStrong
+  , RoleChromeMuted
+  , RoleChromeMutedStrong
+  , RoleChromeAccent
+  , RoleChromeBackground
+  ]
+
+-- | Looks up a role's color in a 'Theme', falling back to 'RoleChromeText' or
+-- white (or black on light backgrounds) if omitted.
+themeColorOf :: Theme -> SemanticRole -> RgbColor
+themeColorOf theme role =
+  Map.findWithDefault fallback role (themePalette theme)
+ where
+  fallback =
+    if rgbLuminance (themeBackground theme) > 0.5
+      then RgbColor 0x23 0x1A 0x33
+      else RgbColor 0xED 0xE7 0xF5
+
+-- | The canonical Bombay-Boyz Rasika dark theme.
+-- Swatches mirror @Bombay-Boyz/rasika-theme@ 0.6.0.0 (@Rasika.Core.Brand@ Dark)
+-- so @buildr@ stays self-contained with zero external theme dependency.
 rasikaTheme :: Theme
 rasikaTheme =
   Theme
     { themeName = "rasika"
-    , themeDescription = "Bombay-Boyz Rasika: high-contrast dark theme with natural saturation"
-    , themeBackground = RgbColor 24 26 31 -- #181A1F
+    , themeDescription = "Bombay-Boyz Rasika dark: plum-ink ground with saffron, violet, cardamom, and chili accents"
+    , themeBackground = RgbColor 0x17 0x11 0x1F -- Ink #17111F
     , themePalette =
         Map.fromList
-          [ (RoleStateDone, RgbColor 152 195 121) -- #98C379 soft green
-          , (RoleStateDoneDim, RgbColor 92 118 73) -- dim green
-          , (RoleStateCompiling, RgbColor 97 175 239) -- #61AFEF cyan blue
-          , (RoleStateOverrun, RgbColor 229 192 123) -- #E5C07B amber gold
-          , (RoleStateWaiting, RgbColor 171 178 191) -- #ABB2BF light grey
-          , (RoleStateSkipped, RgbColor 198 120 221) -- #C678DD purple
-          , (RoleStateFailed, RgbColor 224 108 117) -- #E06C75 crimson red
-          , (RoleStateBlocked, RgbColor 209 154 102) -- #D19A66 orange
-          , (RoleStateNotReached, RgbColor 92 99 112) -- #5C6370 slate grey
-          , (RolePhaseParse, RgbColor 86 182 194) -- teal
-          , (RolePhaseTypecheck, RgbColor 97 175 239) -- sky blue
-          , (RolePhaseSimplify, RgbColor 198 120 221) -- violet
-          , (RolePhaseCodegen, RgbColor 229 192 123) -- amber
-          , (RolePhaseOther, RgbColor 171 178 191) -- grey
-          , (RoleDiagError, RgbColor 224 108 117)
-          , (RoleDiagWarning, RgbColor 229 192 123)
-          , (RoleDiagAdvice, RgbColor 86 182 194)
-          , (RoleDiagLabelPrimary, RgbColor 255 255 255)
-          , (RoleDiagLabelSecondary, RgbColor 171 178 191)
-          , (RoleDiagCode, RgbColor 224 108 117)
-          , (RoleDiagFlag, RgbColor 92 99 112)
-          , (RoleDiagHelp, RgbColor 152 195 121)
-          , (RoleDiagLink, RgbColor 97 175 239)
-          , (RoleDiagGutter, RgbColor 75 82 99)
-          , (RoleDiagFrame, RgbColor 62 68 82)
-          , (RoleDiagFilename, RgbColor 229 192 123)
-          , (RoleChromeText, RgbColor 220 223 228) -- near white
-          , (RoleChromeTextStrong, RgbColor 255 255 255)
-          , (RoleChromeMuted, RgbColor 150 155 165)
-          , (RoleChromeMutedStrong, RgbColor 142 148 158) -- #8E949E (~5.7:1 on #181A1F, audit F-15)
-          , (RoleChromeAccent, RgbColor 97 175 239)
-          , (RoleChromeBackground, RgbColor 24 26 31)
+          [ (RoleStateDone, RgbColor 0x7C 0xC4 0x9A) -- Cardamom #7CC49A
+          , (RoleStateDoneDim, RgbColor 0x93 0x88 0xA7) -- SynComment #9388A7
+          , (RoleStateCompiling, RgbColor 0x6F 0xB1 0xE8) -- Indigo #6FB1E8
+          , (RoleStateOverrun, RgbColor 0xF4 0xB0 0x3E) -- Saffron #F4B03E
+          , (RoleStateWaiting, RgbColor 0x9C 0x90 0xB3) -- Muted #9C90B3
+          , (RoleStateSkipped, RgbColor 0x9B 0x7B 0xE0) -- Violet #9B7BE0
+          , (RoleStateFailed, RgbColor 0xF0 0x64 0x6E) -- Chili #F0646E
+          , (RoleStateBlocked, RgbColor 0xF4 0xB0 0x3E) -- Saffron #F4B03E
+          , (RoleStateNotReached, RgbColor 0x78 0x6E 0x87) -- LineStrong #786E87
+          , (RolePhaseParse, RgbColor 0x6F 0xB1 0xE8) -- Indigo #6FB1E8
+          , (RolePhaseTypecheck, RgbColor 0x9B 0x7B 0xE0) -- Violet #9B7BE0
+          , (RolePhaseSimplify, RgbColor 0xEE 0x8F 0xB5) -- Lotus #EE8FB5
+          , (RolePhaseCodegen, RgbColor 0x7C 0xC4 0x9A) -- Cardamom #7CC49A
+          , (RolePhaseOther, RgbColor 0xBD 0xB1 0xD6) -- SynOperator #BDB1D6
+          , (RoleDiagError, RgbColor 0xF0 0x64 0x6E) -- Chili #F0646E
+          , (RoleDiagWarning, RgbColor 0xF4 0xB0 0x3E) -- Saffron #F4B03E
+          , (RoleDiagAdvice, RgbColor 0x6F 0xB1 0xE8) -- Indigo #6FB1E8
+          , (RoleDiagLabelPrimary, RgbColor 0xED 0xE7 0xF5) -- Text #EDE7F5
+          , (RoleDiagLabelSecondary, RgbColor 0xBD 0xB1 0xD6) -- SynOperator #BDB1D6
+          , (RoleDiagCode, RgbColor 0xF0 0x64 0x6E) -- Chili #F0646E
+          , (RoleDiagFlag, RgbColor 0x93 0x88 0xA7) -- SynComment #9388A7
+          , (RoleDiagHelp, RgbColor 0x7C 0xC4 0x9A) -- Cardamom #7CC49A
+          , (RoleDiagLink, RgbColor 0x6F 0xB1 0xE8) -- Indigo #6FB1E8
+          , (RoleDiagGutter, RgbColor 0x78 0x6E 0x87) -- LineStrong #786E87
+          , (RoleDiagFrame, RgbColor 0x3A 0x2F 0x4D) -- Line #3A2F4D
+          , (RoleDiagFilename, RgbColor 0xF4 0xB0 0x3E) -- Saffron #F4B03E
+          , (RoleChromeText, RgbColor 0xED 0xE7 0xF5) -- Text #EDE7F5
+          , (RoleChromeTextStrong, RgbColor 0xED 0xE7 0xF5) -- Text #EDE7F5 (bold)
+          , (RoleChromeMuted, RgbColor 0x9C 0x90 0xB3) -- Muted #9C90B3
+          , (RoleChromeMutedStrong, RgbColor 0xBD 0xB1 0xD6) -- SynOperator #BDB1D6
+          , (RoleChromeAccent, RgbColor 0x9B 0x7B 0xE0) -- Violet #9B7BE0
+          , (RoleChromeBackground, RgbColor 0x17 0x11 0x1F) -- Ink #17111F
+          ]
+    }
+
+-- | The canonical Bombay-Boyz Rasika light theme.
+-- Swatches mirror @Bombay-Boyz/rasika-theme@ 0.6.0.0 (@Rasika.Core.Brand@ Light),
+-- using AA-tuned @SaffronInk@ and @CardamomInk@ for all text-bearing roles.
+rasikaLightTheme :: Theme
+rasikaLightTheme =
+  Theme
+    { themeName = "rasika-light"
+    , themeDescription = "Bombay-Boyz Rasika light: soft lavender ground with AA-tuned violet, saffron, cardamom, and chili inks"
+    , themeBackground = RgbColor 0xF8 0xF5 0xFC -- Ink #F8F5FC
+    , themePalette =
+        Map.fromList
+          [ (RoleStateDone, RgbColor 0x28 0x76 0x4D) -- CardamomInk #28764D
+          , (RoleStateDoneDim, RgbColor 0x6E 0x64 0x83) -- SynComment #6E6483
+          , (RoleStateCompiling, RgbColor 0x25 0x63 0xB0) -- Indigo #2563B0
+          , (RoleStateOverrun, RgbColor 0x9C 0x58 0x00) -- SaffronInk #9C5800
+          , (RoleStateWaiting, RgbColor 0x6B 0x5F 0x82) -- Muted #6B5F82
+          , (RoleStateSkipped, RgbColor 0x6A 0x44 0xB8) -- Violet #6A44B8
+          , (RoleStateFailed, RgbColor 0xBE 0x37 0x41) -- Chili #BE3741
+          , (RoleStateBlocked, RgbColor 0x9C 0x58 0x00) -- SaffronInk #9C5800
+          , (RoleStateNotReached, RgbColor 0x88 0x7E 0x97) -- LineStrong #887E97
+          , (RolePhaseParse, RgbColor 0x25 0x63 0xB0) -- Indigo #2563B0
+          , (RolePhaseTypecheck, RgbColor 0x6A 0x44 0xB8) -- Violet #6A44B8
+          , (RolePhaseSimplify, RgbColor 0xB9 0x3D 0x74) -- Lotus #B93D74
+          , (RolePhaseCodegen, RgbColor 0x28 0x76 0x4D) -- CardamomInk #28764D
+          , (RolePhaseOther, RgbColor 0x5A 0x4C 0x73) -- SynOperator #5A4C73
+          , (RoleDiagError, RgbColor 0xBE 0x37 0x41) -- Chili #BE3741
+          , (RoleDiagWarning, RgbColor 0x9C 0x58 0x00) -- SaffronInk #9C5800
+          , (RoleDiagAdvice, RgbColor 0x25 0x63 0xB0) -- Indigo #2563B0
+          , (RoleDiagLabelPrimary, RgbColor 0x23 0x1A 0x33) -- Text #231A33
+          , (RoleDiagLabelSecondary, RgbColor 0x5A 0x4C 0x73) -- SynOperator #5A4C73
+          , (RoleDiagCode, RgbColor 0xBE 0x37 0x41) -- Chili #BE3741
+          , (RoleDiagFlag, RgbColor 0x6E 0x64 0x83) -- SynComment #6E6483
+          , (RoleDiagHelp, RgbColor 0x28 0x76 0x4D) -- CardamomInk #28764D
+          , (RoleDiagLink, RgbColor 0x25 0x63 0xB0) -- Indigo #2563B0
+          , (RoleDiagGutter, RgbColor 0x88 0x7E 0x97) -- LineStrong #887E97
+          , (RoleDiagFrame, RgbColor 0xDD 0xD3 0xEC) -- Line #DDD3EC
+          , (RoleDiagFilename, RgbColor 0x9C 0x58 0x00) -- SaffronInk #9C5800
+          , (RoleChromeText, RgbColor 0x23 0x1A 0x33) -- Text #231A33
+          , (RoleChromeTextStrong, RgbColor 0x23 0x1A 0x33) -- Text #231A33 (bold)
+          , (RoleChromeMuted, RgbColor 0x6B 0x5F 0x82) -- Muted #6B5F82
+          , (RoleChromeMutedStrong, RgbColor 0x5A 0x4C 0x73) -- SynOperator #5A4C73
+          , (RoleChromeAccent, RgbColor 0x6A 0x44 0xB8) -- Violet #6A44B8
+          , (RoleChromeBackground, RgbColor 0xF8 0xF5 0xFC) -- Ink #F8F5FC
           ]
     }
 
@@ -336,7 +436,7 @@ plainTheme =
 
 -- | List of all registered built-in themes.
 builtinThemes :: [Theme]
-builtinThemes = [rasikaTheme, plainTheme]
+builtinThemes = [rasikaTheme, rasikaLightTheme, plainTheme]
 
 -- | Finds a theme by canonical name.
 getThemeByName :: Text -> Maybe Theme
@@ -621,7 +721,7 @@ parseThemeToml input =
         Right (_, mName, mDesc, mBg, roles) ->
           let name = fromMaybe "custom" mName
               desc = fromMaybe "Custom imported theme" mDesc
-              bg = fromMaybe (RgbColor 24 26 31) mBg
+              bg = fromMaybe (themeBackground rasikaTheme) mBg
               baseRoles = themePalette rasikaTheme
               mergedRoles = Map.union roles baseRoles
            in Right

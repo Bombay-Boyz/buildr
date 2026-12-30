@@ -25,7 +25,7 @@ import Buildr.Analytics
   , formatMsPrecise
   , ghcCode
   )
-import Buildr.Caps (defaultCaps)
+import Buildr.Caps (TerminalCaps (tcColorDepth), defaultCaps)
 import Buildr.Event
   ( BuildOutcome (..)
   , DiagnosticPayload (..)
@@ -50,8 +50,17 @@ import Buildr.Model
   , mkModuleInfo
   , mkUnitInfo
   )
-import Buildr.Text (renderBuildReportText)
-import Buildr.View.Render (ViewFrame (..), renderBuildSparkline, renderUnifiedFrame)
+import Buildr.Text (renderBuildReportText, renderBuildReportTextWithTheme)
+import Buildr.Theme (ColorDepth (..), SemanticRole (RoleChromeText, RoleDiagError), Theme (..), checkThemeContrast, plainTheme, rasikaLightTheme, rasikaTheme)
+import Buildr.View.Render
+  ( StyledViewFrame (..)
+  , ViewFrame (..)
+  , plainStyledLine
+  , renderBuildSparkline
+  , renderUnifiedFrame
+  , renderUnifiedStyledFrame
+  , wrapStyledLine
+  )
 import Buildr.View.State
   ( DrillLevel (..)
   , FocusNode (..)
@@ -254,6 +263,10 @@ runTier1Tests = do
         , ("finished header shows jobs instead of modules compiling", not (any ("modules compiling" `T.isInfixOf`) (vfHeader frameWide)) && any ("4 jobs" `T.isInfixOf`) (vfHeader frameWide))
         , ("narrow footer stays within cols without clipping quit", visibleWidth (vfFooter frameNarrow) <= 99 && "q quit" `T.isInfixOf` vfFooter frameNarrow)
         , ("very narrow footer keeps quit intact", let f = vfFooter (renderUnifiedFrame rep (initialViewState 45 20)) in visibleWidth f <= 45 && "q quit" `T.isInfixOf` f)
+        , ("rasika dark & light themes pass WCAG AA contrast", all (\(_, _, ok) -> ok) (checkThemeContrast rasikaTheme) && all (\(_, _, ok) -> ok) (checkThemeContrast rasikaLightTheme) && themeName rasikaLightTheme == "rasika-light")
+        , ("styled frame flattens identically to plain frame", let sf = renderUnifiedStyledFrame rep st0 in map plainStyledLine (svfHeader sf) == vfHeader frameWide && plainStyledLine (svfFooter sf) == vfFooter frameWide)
+        , ("wrapStyledLine preserves content and respects width", let s = [(RoleDiagError, "alpha beta"), (RoleChromeText, " gamma delta epsilon")]; ws = wrapStyledLine 12 s in length ws >= 2 && all (\l -> visibleWidth (plainStyledLine l) <= 12) ws && T.unwords (map (T.strip . plainStyledLine) ws) == "alpha beta gamma delta epsilon")
+        , ("themed text emits ANSI only when color enabled", let colored = renderBuildReportTextWithTheme defaultCaps rasikaTheme rep; coloredLight = renderBuildReportTextWithTheme defaultCaps rasikaLightTheme rep; mono = renderBuildReportTextWithTheme defaultCaps{tcColorDepth = DepthMonochrome} rasikaTheme rep; plain = renderBuildReportTextWithTheme defaultCaps plainTheme rep in "\ESC[" `T.isInfixOf` colored && "\ESC[" `T.isInfixOf` coloredLight && not ("\ESC[" `T.isInfixOf` mono) && not ("\ESC[" `T.isInfixOf` plain))
         ]
       failed = [nm | (nm, ok) <- checks, not ok]
   if null failed

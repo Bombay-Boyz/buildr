@@ -1291,15 +1291,6 @@ prop_semanticRoleToAnsi16NonEmpty :: Property
 prop_semanticRoleToAnsi16NonEmpty = forAll (elements allSemanticRoles) $ \role ->
   let code = semanticRoleToAnsi16 role
   in T.isPrefixOf "\ESC[" code && T.isSuffixOf "m" code
-  where
-    allSemanticRoles =
-      [ RoleStateDone, RoleStateDoneDim, RoleStateCompiling, RoleStateOverrun
-      , RoleStateWaiting, RoleStateSkipped, RoleStateFailed, RoleStateBlocked, RoleStateNotReached
-      , RolePhaseParse, RolePhaseTypecheck, RolePhaseSimplify, RolePhaseCodegen, RolePhaseOther
-      , RoleDiagError, RoleDiagWarning, RoleDiagAdvice, RoleDiagLabelPrimary, RoleDiagLabelSecondary
-      , RoleDiagCode, RoleDiagFlag, RoleDiagHelp, RoleDiagLink, RoleDiagGutter, RoleDiagFrame, RoleDiagFilename
-      , RoleChromeText, RoleChromeTextStrong, RoleChromeMuted, RoleChromeMutedStrong, RoleChromeAccent, RoleChromeBackground
-      ]
 
 -- | Property 56: Contrast Preservation in 256-Color Downgrade.
 prop_colorDowngradeContrastPreserved :: Property

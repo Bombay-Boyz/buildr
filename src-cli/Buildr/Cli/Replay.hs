@@ -34,7 +34,7 @@ import Buildr.Replay
   )
 import Buildr.Signal (withTerminalRestored)
 import Buildr.Terminal (getTerminalDimensions, paintFrame)
-import Buildr.Text (renderBuildReportText)
+import Buildr.Text (renderBuildReportTextWithTheme)
 import Buildr.Theme (Theme)
 import Control.Concurrent (threadDelay)
 import Data.Int (Int64)
@@ -50,10 +50,9 @@ runTimedReplay caps theme _viewMode speed startPaused events =
     t0 <- getMonotonicTimeNSec
     loop (newReplay speed startPaused events) startPaused 0 t0
  where
-  _ = theme
   loop st everPaused prevLines lastNs = do
     dims <- getTerminalDimensions
-    let body = renderBuildReportText caps (buildReport defaultAnalyticsOptions (rsModel st))
+    let body = renderBuildReportTextWithTheme caps theme (buildReport defaultAnalyticsOptions (rsModel st))
         frame = asciiFor (tcGlyphSet caps) (body <> replayStatusLine st)
         (bytes, n) = paintFrame prevLines (tdRows dims) (tdCols dims) frame
     TIO.putStr bytes >> hFlush stdout

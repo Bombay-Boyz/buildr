@@ -98,7 +98,7 @@ import Buildr.Cli.Args
   , safeFirstLine
   , validateTraceTargets
   )
-import Buildr.Cli.Build (runBuild, runBuildResultToExitCode, runWatch)
+import Buildr.Cli.Build (loadThemeSpec, runBuild, runBuildResultToExitCode, runWatch)
 import Buildr.Cli.Replay (runTimedReplay)
 import Buildr.Cli.Toolchain
   ( CompilerSupport (..)
@@ -164,7 +164,7 @@ import Buildr.Terminal
   , detectTerminalCaps
   , getTerminalDimensions
   )
-import Buildr.Text (renderBuildReportText)
+import Buildr.Text (renderBuildReportTextWithTheme)
 import Buildr.Theme
   ( ColorDepth (..)
   , Theme (..)
@@ -540,8 +540,11 @@ runTimelineWith con (TimelineOpts filePath mWidth cliTheme) = do
     else do
       dims <- getTerminalDimensions
       caps <- detectTerminalCaps
-      let theme = maybe rasikaTheme (fromMaybe rasikaTheme . getThemeByName . T.pack) cliTheme
-          cols = max 30 (fromMaybe (tdCols dims) mWidth)
+      let cols = max 30 (fromMaybe (tdCols dims) mWidth)
+      eTheme <- maybe (pure (Right rasikaTheme)) loadThemeSpec cliTheme
+      theme <- case eTheme of
+        Right t -> pure t
+        Left err -> conErrLn con ("buildr timeline: " <> err) >> exitWith (ExitFailure 2)
       conOut con (renderTimeline caps theme cols events)
 
 -- | Replays a recorded Event Protocol v1 JSON log file using resolved theme and terminal capabilities.
@@ -588,7 +591,11 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
           resConfig <- resolveEffectiveConfig partialConfig
           theme <- case resConfig of
             Right resolved -> case resThemeName resolved of
-              Just t -> pure (fromMaybe rasikaTheme (getThemeByName (T.pack t)))
+              Just t -> do
+                eT <- loadThemeSpec t
+                case eT of
+                  Right th -> pure th
+                  Left err -> conErrLn con ("buildr replay: " <> err) >> exitWith (ExitFailure 2)
               Nothing -> pure rasikaTheme
             Left err -> do
               conErrLn con (describeConfigError err)
@@ -600,7 +607,7 @@ runReplayWith con (ReplayOpts filePath viewMode isLanes cliTheme speed startPaus
           let finalModel = foldEvents initialModel events
           if finalOnly || not outTty || not inTty
             then do
-              let out = renderBuildReportText caps (buildReport defaultAnalyticsOptions finalModel)
+              let out = renderBuildReportTextWithTheme caps theme (buildReport defaultAnalyticsOptions finalModel)
               conOut con (if "\n" `T.isSuffixOf` out then out else out <> "\n")
             else runTimedReplay caps theme viewMode speed startPaused events
           mapM_

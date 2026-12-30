@@ -12,6 +12,7 @@
 -- Every untrusted field is sanitized via 'Buildr.Terminal.Sanitize'.
 module Buildr.Text
   ( renderBuildReportText
+  , renderBuildReportTextWithTheme
   , isNoOpBuild
   , renderNoOpLine
   , renderSummaryBlock
@@ -38,7 +39,7 @@ import Buildr.Analytics
   , moduleStateGlyph
   , moduleStateLabel
   )
-import Buildr.Caps (TerminalCaps (tcGlyphSet), defaultCaps)
+import Buildr.Caps (TerminalCaps (tcColorDepth, tcGlyphSet), defaultCaps)
 import Buildr.Event
   ( BuildOutcome (BuildSuccess)
   , DiagnosticPayload (..)
@@ -60,7 +61,14 @@ import Buildr.Model
   , bmOutcome
   )
 import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
-import Buildr.Theme (Theme, rasikaTheme)
+import Buildr.Theme
+  ( ColorDepth (DepthMonochrome)
+  , SemanticRole (..)
+  , Theme (themeName)
+  , rasikaTheme
+  , renderColorByDepth
+  , themeColorOf
+  )
 import Data.Int (Int64)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -69,9 +77,16 @@ import Data.Text qualified as T
 san :: Text -> Text
 san = unSafeText . sanitize StripAll
 
--- | Renders a complete, honest, sanitized plain-text report from 'BuildReport'.
+-- | Renders a complete, honest, sanitized plain-text report from 'BuildReport'
+-- (zero ANSI escapes; suitable for pipes, logs, and deterministic snapshots).
 renderBuildReportText :: TerminalCaps -> BuildReport -> Text
-renderBuildReportText caps rep =
+renderBuildReportText caps = renderBuildReportTextWithTheme caps rasikaTheme{themeName = "plain"}
+
+-- | Renders a complete, honest, sanitized report from 'BuildReport', applying
+-- ANSI colours from 'Theme' according to @tcColorDepth caps@ (monochrome or
+-- @plain@ theme emits zero ANSI escapes).
+renderBuildReportTextWithTheme :: TerminalCaps -> Theme -> BuildReport -> Text
+renderBuildReportTextWithTheme caps theme rep =
   asciiChromeFor (tcGlyphSet caps)
     $ T.unlines
     $ headerLines
@@ -83,13 +98,19 @@ renderBuildReportText caps rep =
       <> cabalLogLines
       <> anomalyLines
  where
-  outcomeWord = case brFinality rep of
-    FinalRunning -> "◐ BUILDING"
-    FinalSuccess -> "● SUCCESS"
-    FinalFailure -> "✖ FAILED"
-    FinalCancelled -> "⊘ CANCELLED"
-    FinalInterrupted -> "◌ INTERRUPTED"
-    FinalBuildrError -> "✖ BUILDR ERROR"
+  useColor = themeName theme /= "plain" && tcColorDepth caps /= DepthMonochrome
+  paint role txt
+    | not useColor || T.null txt = txt
+    | otherwise =
+        let code = renderColorByDepth (tcColorDepth caps) (themeColorOf theme role) role
+         in if T.null code then txt else code <> txt <> "\ESC[0m"
+  (outcomeRole, outcomeWord) = case brFinality rep of
+    FinalRunning -> (RoleStateCompiling, "◐ BUILDING")
+    FinalSuccess -> (RoleStateDone, "● SUCCESS")
+    FinalFailure -> (RoleStateFailed, "✖ FAILED")
+    FinalCancelled -> (RoleStateBlocked, "⊘ CANCELLED")
+    FinalInterrupted -> (RoleStateOverrun, "◌ INTERRUPTED")
+    FinalBuildrError -> (RoleStateFailed, "✖ BUILDR ERROR")
   wallTxt = maybe "—" (\ms -> formatMsPrecise ms <> if brWallIsLive rep then " elapsed" else "") (brWallMs rep)
   metaParts =
     [ maybe "" (\v -> "GHC " <> san v) (brGhcVersion rep)
@@ -98,9 +119,12 @@ renderBuildReportText caps rep =
     ]
   metaLine = T.intercalate " · " (filter (not . T.null) metaParts)
   headerLines =
-    [ "buildr  " <> outcomeWord <> "   " <> wallTxt <> if T.null metaLine then "" else "   " <> metaLine
+    [ paint RoleChromeTextStrong "buildr  "
+        <> paint outcomeRole outcomeWord
+        <> paint RoleChromeTextStrong ("   " <> wallTxt)
+        <> if T.null metaLine then "" else paint RoleChromeMuted ("   " <> metaLine)
     ]
-      <> maybe [] (\cmp -> ["  " <> san cmp]) (brComparisonLine rep)
+      <> maybe [] (\cmp -> [paint RoleChromeMuted ("  " <> san cmp)]) (brComparisonLine rep)
 
   c = brCounts rep
   countsLines =
@@ -184,31 +208,34 @@ renderBuildReportText caps rep =
 
   renderDiag g =
     let p = dgPayload g
-        sev = case diagSeverity p of
-          SeverityError -> "✖ error"
-          SeverityWarning -> "▲ warning"
-          SeverityInfo -> "ℹ info"
-        codeTxt = maybe "" (\cd -> " [" <> ghcCode cd <> "]") (diagCode p)
-        repTxt = if dgRepeatCount g > 1 then " (×" <> T.pack (show (dgRepeatCount g)) <> ")" else ""
-        unitTxt = maybe "" (\u -> "   " <> san (unUnitId u)) (dgUnit g)
+        (sevRole, sev) = case diagSeverity p of
+          SeverityError -> (RoleDiagError, "✖ error")
+          SeverityWarning -> (RoleDiagWarning, "▲ warning")
+          SeverityInfo -> (RoleDiagAdvice, "ℹ info")
+        codeTxt = maybe "" (\cd -> paint RoleDiagCode (" [" <> ghcCode cd <> "]")) (diagCode p)
+        repTxt = if dgRepeatCount g > 1 then paint RoleChromeMuted (" (×" <> T.pack (show (dgRepeatCount g)) <> ")") else ""
+        unitTxt = maybe "" (\u -> paint RoleChromeMuted ("   " <> san (unUnitId u))) (dgUnit g)
         sp = diagSpan p
         loc =
           if null (spanFile sp)
-            then "  <no source location>"
+            then paint RoleChromeMuted "  <no source location>"
             else
-              "  "
-                <> san (T.pack (spanFile sp))
-                <> ":"
-                <> T.pack (show (spanStartLine sp))
-                <> ":"
-                <> T.pack (show (spanStartCol sp))
+              paint
+                RoleDiagFilename
+                ( "  "
+                    <> san (T.pack (spanFile sp))
+                    <> ":"
+                    <> T.pack (show (spanStartLine sp))
+                    <> ":"
+                    <> T.pack (show (spanStartCol sp))
+                )
         excLines = maybe [] (renderExcerpt sp) (dgExcerpt g)
         msgLines = map (\l -> "  " <> san l) (diagMessage p)
         hintLines =
           if null (diagHints p)
             then []
-            else "  Hints:" : map (\l -> "    " <> san l) (diagHints p)
-     in (sev <> codeTxt <> repTxt <> unitTxt) : loc : excLines <> msgLines <> hintLines
+            else paint RoleDiagHelp "  Hints:" : map (\l -> "    " <> san l) (diagHints p)
+     in (paint sevRole sev <> codeTxt <> repTxt <> unitTxt) : loc : excLines <> msgLines <> hintLines
 
   renderExcerpt sp ex = case seError ex of
     Just err -> ["  (source excerpt unavailable: " <> san err <> ")"]
