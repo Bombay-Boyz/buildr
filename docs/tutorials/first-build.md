@@ -4,7 +4,7 @@ This walkthrough takes you from installation to your first live `buildr` build, 
 
 ## Prerequisites
 
-- **GHC 9.10+** (tested on `9.10.1`, `9.10.3`, `9.12.2`; see [GHC & Cabal Support Policy](../ghc-support-policy.md))
+- **GHC 9.10+** (tested on `9.10.1`, `9.10.3`, `9.12.2`, `9.14.1`, `9.14.2`; see [GHC & Cabal Support Policy](../ghc-support-policy.md))
 - **cabal-install 3.12–3.16**
 
 ## 1. Install the three binaries
@@ -29,6 +29,8 @@ From any Haskell Cabal project:
 ```bash
 buildr build
 ```
+
+The unified interactive `brick`/`vty` drill-down view stays open after completion so you can inspect errors and timings (press `q` to quit, or pass `--no-wait` to exit immediately printing `Buildr.Text`).
 
 Or through Cabal external command discovery:
 

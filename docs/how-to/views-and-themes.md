@@ -1,11 +1,13 @@
 # How-To: Choose Views, Themes, and Colour Fallbacks
 
-## Select a view mode
+## Unified interactive view & legacy `--view` modes
 
-Pass `--view` on the CLI or set `view` in `buildr.toml`:
+By default, `buildr build` launches the unified `brick`/`vty` drill-down view (Levels 0–4: `Build → Unit → Module → Phase/Diagnostic → Source`), staying open after completion until `q`. Pass `--no-wait` to exit immediately printing `Buildr.Text`.
+
+Legacy `--view` modes remain accepted with a deprecation warning during `0.2.x`:
 
 ```bash
-buildr build --view dashboard   # default: Package -> Component -> Module hierarchy + analytics
+buildr build --view dashboard   # Package -> Component -> Module hierarchy + analytics
 buildr build --view graph       # active frontier modules with progress bars and bottleneck line
 buildr build --view zen         # single-line summary (alias: compact)
 buildr build --view mosaic      # dense multi-column module grid

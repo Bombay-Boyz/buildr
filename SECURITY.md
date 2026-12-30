@@ -28,4 +28,4 @@ Instead, report it privately via GitHub Security Advisories for `Bombay-Boyz/bui
 
 ## Supported Versions
 
-`buildr` is currently pre-`1.0` (`0.1.0.0`). Fixes are shipped on `main`.
+`buildr` is currently pre-`1.0` (`0.2.0.0`). Fixes are shipped on `main`.

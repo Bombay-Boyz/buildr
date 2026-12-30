@@ -1,4 +1,4 @@
-.TH BUILDR 1 "2026-12-27" "buildr 0.1.0.0" "User Commands"
+.TH BUILDR 1 "2026-12-30" "buildr 0.2.0.0" "User Commands"
 .SH NAME
 buildr \- compilation renderer and build front-end for Haskell
 .SH SYNOPSIS
@@ -22,7 +22,13 @@ CI-ready exporters.
 .SH COMMANDS
 .TP
 .B build \fR[\fITARGETS\fR] [\fIOPTIONS\fR]
-Compile Haskell targets with live rendering. Passing
+Compile Haskell targets with the unified interactive
+.BR brick / vty
+drill-down view (stays open after build completion until
+.BR q ;
+pass
+.B \-\-no\-wait
+to exit immediately printing plain text). Passing
 .B \-\-
 forwards all trailing arguments verbatim to
 .BR cabal\ build .
@@ -66,9 +72,13 @@ version gate.
 Print a standalone shell completion script to standard output.
 .SH OPTIONS
 .TP
+.B \-\-no\-wait
+Exit immediately after build completion, printing plain summary output instead
+of keeping the interactive drill-down view open.
+.TP
 .BR \-\-view " " \fIVIEW\fR
-Select view mode:
-.BR dashboard " (default), " graph ", " zen " (alias: " compact "), " mosaic ", " plain ", " linear .
+(Deprecated during 0.2.x; emits a deprecation warning.) Select a legacy view mode:
+.BR dashboard ", " graph ", " zen " (alias: " compact "), " mosaic ", " plain ", " linear .
 .B replay
 also accepts
 .BR lanes .

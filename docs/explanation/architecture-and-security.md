@@ -2,7 +2,7 @@
 
 ## 1. Internal Library Topology
 
-`buildr.cabal` splits the codebase into five private internal libraries plus one narrow public facade (`lib:buildr` exposing `Buildr.Core` and its 9 pure re-exported modules):
+`buildr.cabal` splits the codebase into five private internal libraries plus one narrow public facade (`lib:buildr` exposing `Buildr.Core` and its 11 pure re-exported modules):
 
 ```mermaid
 flowchart BT
@@ -37,7 +37,8 @@ See also [`SECURITY.md`](../../SECURITY.md). Key defenses:
 
 - **Terminal escape-sequence sanitization (`Buildr.Terminal.Sanitize`):** Untrusted text from GHC, Cabal, diagnostics, filenames, and store-log tails is converted to opaque `SafeText`. Only printable text, `\t`, `\n`, and `SGR` (`ESC[..m`) survive in `SgrOnly` mode; `StripAll` strips even `SGR` when non-TTY or `NO_COLOR` is set.
 - **POSIX private session directories:** `lstat` verifies the parent is not a symlink and is owned by the real UID; each session dir is created exclusively (`mkdir(0700)`) with a 128-bit `/dev/urandom` nonce and checked against the 100-byte Unix `sun_path` limit (short `/tmp/b-<uid>` fallback).
-- **Windows Named Pipes:** Created with `PIPE_REJECT_REMOTE_CLIENTS`, `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`, a PID + monotonic clock + 128-bit random nonce, and an owner-only SDDL DACL (`D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)`). Pipe creation fails closed if constructing `SECURITY_ATTRIBUTES` fails. *(Verified in Windows CI; manual second-user ACL verification remains pending.)*
+- **Windows Named Pipes:** Created with `PIPE_REJECT_REMOTE_CLIENTS`, `SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS`, a PID + monotonic clock + 128-bit random nonce, and an owner-only SDDL DACL (`D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)`). Pipe creation fails closed if constructing `SECURITY_ATTRIBUTES` fails; Win32 calls are paired atomically with `GetLastError()` in `cbits/win32_ipc.c`. *(178/178 tests verified green in Windows CI run [`52695491978`](https://github.com/Bombay-Boyz/buildr/actions/runs/52695491978); manual second-user ACL verification remains pending.)*
+- **IPC worker shutdown safety:** `Buildr.Ipc` bounds concurrency via `WorkerSem` (uninterruptible fast path while slots are available) and registers/cleans up workers under `uninterruptibleMask_` so `cancel (ishAccept h)` cannot silently drop an already-accepted connection during shutdown.
 - **Bounded framing:** `feedIpcBuffer` caps frames at 1 MiB, discards oversized frames without buffering, and tracks malformed / out-of-order counts.
 - **OS advisory locking (`Buildr.Lock`):** `filelock` (`flock` / `LockFileEx`) replaces directory-based locks so the kernel releases locks automatically on `SIGKILL`.
 - **Durable atomic writes (`Buildr.Utf8`):** `writeFileAtomic` preserves file mode, flushes, closes, `fsync`s the temp file and parent directory (POSIX), and renames atomically. Rewrite paths (`Hinsight`, `theme use`) decode strictly (`readUtf8Strict`) so invalid bytes are never rewritten as `U+FFFD`.

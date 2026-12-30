@@ -1,6 +1,6 @@
 # Terminal backend decision (updated for unified drill-down view)
 
-**Date:** 2026-12-29 · **Decision:** adopt **`brick` / `vty`** (`brick >=3.1 && <3.2`, `vty >=6.1 && <6.7`, `vty-crossplatform >=0.4 && <0.6`) for the interactive unified drill-down view (`Buildr.Term`), while keeping `Buildr.Text` for non-interactive output and `--no-wait`.
+**Date:** 2026-12-29 · **Decision:** adopt **`brick` / `vty`** (`brick >=3.1 && <3.2`, `vty >=6.2 && <6.8`, `vty-crossplatform >=0.4 && <0.6`) for the interactive unified drill-down view (`Buildr.Term`), while keeping `Buildr.Text` for non-interactive output and `--no-wait`.
 
 *This supersedes the earlier 2026-11-30 decision to keep the hand-written inline painter.*
 

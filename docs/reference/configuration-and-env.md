@@ -16,7 +16,8 @@
 
 ### `buildr build` options
 
-- `--view dashboard|graph|zen|compact|mosaic|plain|linear`
+- `--no-wait` (exit immediately after build completion, printing `Buildr.Text` instead of staying open in the drill-down view)
+- `--view dashboard|graph|zen|compact|mosaic|plain|linear` *(deprecated during `0.2.x`; emits a deprecation warning)*
 - `--errors friendly|classic`
 - `--keep-going` / `-k` / `--no-keep-going`
 - `--explain-holes` / `--no-explain-holes`
@@ -51,6 +52,7 @@ Unknown keys in top-level or active sections fail closed.
 | `BUILDR_SOCKET` | IPC endpoint passed from `buildr` to `buildr-ghc` (when unset, `buildr-ghc` runs `ghc` unmodified). |
 | `BUILDR_ERROR_STYLE` | `friendly` or `classic` diagnostic layout inside `buildr-ghc`. |
 | `BUILDR_WHY` | `1` enables `-ddump-hi-diffs` inside `buildr-ghc`. |
+| `BUILDR_IPC_DEBUG` | When set on Windows, emits Named Pipe accept/drain/cancel counters to `stderr` on server close. |
 | `BUILDR_GHC_PASSTHROUGH` | `1` forces `buildr-ghc` to run `ghc` unmodified (set automatically for older/unrecognized compilers). |
 | `BUILDR_GHC_REASON` | Human-readable reason accompanying `BUILDR_GHC_PASSTHROUGH=1`. |
 | `BUILDR_TEST_ROOT` | Override root directory for fixture resolution in `test-suite`. |
