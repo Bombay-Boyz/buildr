@@ -338,7 +338,13 @@ testConcurrent32Workers = do
       let endpoint = sessionEndpoint sessDir
           nClients = 32 :: Int
           nEvents = 50 :: Int
-      eSrv <- startIpcServer endpoint (\_ -> pure ())
+      seenRef <- newIORef (Map.empty :: Map.Map T.Text Int)
+      let onEv ev = case eventPayload ev of
+            PayloadModuleStarted _ (ModuleName m) _ _ _ _ _ ->
+              let cidTxt = T.takeWhile (/= '.') m
+               in atomicModifyIORef' seenRef (\mp -> (Map.insertWith (+) cidTxt 1 mp, ()))
+            _ -> pure ()
+      eSrv <- startIpcServer endpoint onEv
       case eSrv of
         Left _ -> pure False
         Right srv -> do
@@ -362,7 +368,9 @@ testConcurrent32Workers = do
             pure v
           oks <- mapM takeMVar dones
           rep <- stopIpcServerWithTimeout 5_000_000 srv
+          seen <- readIORef seenRef
           let st = isrStats rep
+              missing = ["W" <> T.pack (show cid) | cid <- [1 .. nClients], Map.findWithDefault 0 ("W" <> T.pack (show cid)) seen /= nEvents]
               ok =
                 and oks
                   && isAccepted st == nClients * nEvents
@@ -378,6 +386,10 @@ testConcurrent32Workers = do
                   <> show nClients
                   <> " stats="
                   <> show st
+                  <> " cbTotal="
+                  <> show (sum (Map.elems seen))
+                  <> " missing="
+                  <> show (map (\k -> (k, Map.findWithDefault 0 k seen)) missing)
                   <> " workerFailures="
                   <> show (isrWorkerFailures rep)
                   <> " forcedCancels="

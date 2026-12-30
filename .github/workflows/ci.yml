@@ -91,17 +91,77 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
-        ghc: ["9.10.1", "9.12.2"]
         include:
+          - os: ubuntu-latest
+            ghc: "9.10.1"
+          - os: ubuntu-latest
+            ghc: "9.12.2"
           - os: windows-latest
             ghc: "9.10.1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        id: setup
         with:
           ghc-version: ${{ matrix.ghc }}
           cabal-version: "3.12.1.0"
+      - name: Configure & solve plan
+        run: |
+          cabal configure --enable-tests
+          cabal build all --enable-tests --dry-run
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-sdist-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project', 'dist-newstyle/cache/plan.json') }}
+          restore-keys: |
+            ${{ runner.os }}-sdist-ghc-${{ matrix.ghc }}-
+            ${{ runner.os }}-ghc-${{ matrix.ghc }}-
+      - name: cabal check
+        run: cabal check
+      - name: Unpack sdist and run test suite (no -Werror)
+        shell: bash
+        env:
+          BUILDR_IPC_DEBUG: ${{ runner.os == 'Windows' && '1' || '' }}
+        run: |
+          cabal sdist
+          d=$(mktemp -d)
+          tar -xzf dist-newstyle/sdist/buildr-*.tar.gz -C "$d"
+          cd "$d"/buildr-*
+          cabal build all --enable-tests -v2 | tee build-v2.log
+          ! grep -q -- "-Werror" build-v2.log
+          cabal test --enable-tests --test-show-details=direct
+
+  # Run macOS sdist checks after `test` and one GHC version at a time so each
+  # push requests at most 2 concurrent macOS runners (avoiding 15m queue timeouts).
+  sdist-check-macos:
+    name: cabal check & sdist test (macos-latest / GHC ${{ matrix.ghc }})
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        ghc: ["9.10.1", "9.12.2"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: haskell-actions/setup@9f3ac506801e8cf9661c4418b85eac599d33e426 # v2
+        id: setup
+        with:
+          ghc-version: ${{ matrix.ghc }}
+          cabal-version: "3.12.1.0"
+      - name: Configure & solve plan
+        run: |
+          cabal configure --enable-tests
+          cabal build all --enable-tests --dry-run
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.setup.outputs.cabal-store }}
+          key: ${{ runner.os }}-sdist-ghc-${{ matrix.ghc }}-${{ hashFiles('buildr.cabal', 'cabal.project', 'dist-newstyle/cache/plan.json') }}
+          restore-keys: |
+            ${{ runner.os }}-sdist-ghc-${{ matrix.ghc }}-
+            ${{ runner.os }}-ghc-${{ matrix.ghc }}-
       - name: cabal check
         run: cabal check
       - name: Unpack sdist and run test suite (no -Werror)

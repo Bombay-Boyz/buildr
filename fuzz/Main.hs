@@ -43,8 +43,8 @@ main = do
           (BS.unpack (BS.take 65536 raw))
   _ <- evaluate (length (show evsWhole) + irMalformed stWhole + irOversized stWhole + irOutOfOrder stWhole)
   _ <- evaluate (length (show evsByte) + irMalformed stByte + irOversized stByte + irOutOfOrder stByte)
-  unless (BS.length (irPending stWhole) <= maxIpcFrameBytes) exitFailure
-  unless (BS.length (irPending stByte) <= maxIpcFrameBytes) exitFailure
+  unless (irPendingLen stWhole <= maxIpcFrameBytes) exitFailure
+  unless (irPendingLen stByte <= maxIpcFrameBytes) exitFailure
 
   -- 3. GHC stdout/stderr line classifier (lenient UTF-8 for adversarial bytes).
   let txt = TE.decodeUtf8With TEE.lenientDecode raw
