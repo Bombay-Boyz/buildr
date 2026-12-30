@@ -511,9 +511,9 @@ renderBuildOverview rep =
 renderGraphInspector :: BuildReport -> [StyledLine]
 renderGraphInspector rep =
   let units = brUnits rep
-      unitMap = Map.fromList [(urId u, u) | u <- units]
-      localUnits = [u | u <- units, not (null (urModules u)) || any (`Map.member` unitMap) (urDependencies u)]
+      localUnits = [u | u <- units, not (null (urModules u))]
       shownUnits = if null localUnits then units else localUnits
+      unitMap = Map.fromList [(urId u, u) | u <- shownUnits]
       depSet = Set.fromList [d | u <- shownUnits, d <- urDependencies u, Map.member d unitMap]
       roots = [u | u <- shownUnits, Set.notMember (urId u) depSet]
       startNodes = if null roots then shownUnits else roots
@@ -665,10 +665,12 @@ renderModuleInspector rep uid mn = case findMod rep uid mn of
                  then [seg RoleChromeMuted "Phases —"]
                  else
                    let shown = take 8 (mrPhases mr)
-                       nameW = min 14 (foldl' max 1 (map (T.length . prName) shown))
+                       nameW = min 22 (foldl' max 1 (map (T.length . san . prName) shown))
                        maxUs = foldl' max 1 (map phaseDurationUs shown)
                        fmtPhase p =
-                         let nm = T.justifyLeft nameW ' ' (san (prName p))
+                         let rawNm = san (prName p)
+                             clipped = if T.length rawNm > nameW then T.take (nameW - 1) rawNm <> "…" else rawNm
+                             nm = T.justifyLeft nameW ' ' clipped
                              bar = renderPhaseBar 10 (phaseDurationUs p) maxUs
                           in seg RolePhaseTypecheck ("  " <> nm <> "  ")
                                <> bar
