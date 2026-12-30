@@ -119,6 +119,11 @@ Always print the full summary block even for no-op builds.
 Disables ANSI colour output (takes precedence over
 .BR FORCE_COLOR " and " CLICOLOR_FORCE ).
 .TP
+.B TERM=dumb
+Automatically disables ANSI colour output unless
+.BR FORCE_COLOR " or " CLICOLOR_FORCE
+is set.
+.TP
 .B FORCE_COLOR ", " CLICOLOR_FORCE
 Forces colour output even when stdout is not a TTY.
 .TP

@@ -58,6 +58,7 @@ Unknown keys in top-level or active sections fail closed.
 | `BUILDR_GHC_REASON` | Human-readable reason accompanying `BUILDR_GHC_PASSTHROUGH=1`. |
 | `BUILDR_TEST_ROOT` | Override root directory for fixture resolution in `test-suite`. |
 | `NO_COLOR` | Disables ANSI colour (takes precedence over `FORCE_COLOR` / `CLICOLOR_FORCE`). |
+| `TERM=dumb` | Automatically disables ANSI colour unless `FORCE_COLOR` / `CLICOLOR_FORCE` is set. |
 | `FORCE_COLOR` / `CLICOLOR_FORCE` | Enables colour output even when `stdout` is not a TTY (unless `NO_COLOR` is set). |
 | `LC_ALL`, `LC_CTYPE`, `LANG` | Locale precedence (`LC_ALL > LC_CTYPE > LANG`) for UTF-8 vs pure 7-bit ASCII glyph tier. |
 | `GITHUB_STEP_SUMMARY` | When set, `buildr build` appends a Markdown summary table to that path. |

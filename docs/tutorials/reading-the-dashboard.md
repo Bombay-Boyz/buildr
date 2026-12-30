@@ -1,6 +1,6 @@
 # Tutorial 2: Reading the Default Dashboard
 
-`buildr build` opens the unified **`brick`/`vty` drill-down view** by default (Levels 0–4: `Build → Unit → Module → Phase/Diagnostic → Source`, side-by-side when `W >= 100`, stacked when `W < 100`, staying open until `q`; pass `--no-wait` for immediate `Buildr.Text` output). Legacy `--view dashboard` remains available with a deprecation warning during `0.2.x`. Every displayed number traces directly to GHC, Cabal, the monotonic clock, or your timing history cache — missing data is omitted rather than guessed.
+`buildr build` opens the unified **`brick`/`vty` drill-down view** by default (Levels 0–4: `Build → Unit → Module → Phase/Diagnostic → Source`, side-by-side when `W >= 100`, stacked when `W < 100`, staying open until `q`; pressing `q`/`Ctrl-C` mid-build cancels promptly; pass `--no-wait` for immediate `Buildr.Text` output or `--no-color` for black and white). The custom dark theme renders `Ink`/`Surface`/`Raised` panes with syntax-highlighted source excerpts and backticked diagnostic identifiers on 24-bit/256-colour terminals. Legacy `--view dashboard` remains available with a deprecation warning during `0.2.x`. Every displayed number traces directly to GHC, Cabal, the monotonic clock, or your timing history cache — missing data is omitted rather than guessed.
 
 ![buildr Dashboard rendered from multi-clean.jsonl](../assets/dashboard-demo.svg)
 

@@ -34,7 +34,7 @@ Unknown keys in top-level or active sections fail closed with an explicit error.
 
 ## Themes, black-and-white mode & contrast verification
 
-`buildr` ships a self-contained custom theme, with the **dark theme** enabled by default (a light variant `rasika-light` and custom `.toml` theme files are also supported).
+`buildr` ships a self-contained custom theme, with the **dark theme** enabled by default (a light variant `rasika-light` and custom `.toml` theme files are also supported). On 24-bit and 256-colour terminals, the unified TUI renders three distinct surfaces (`Ink` outer frame/tree, `Surface` inspector pane, and `Raised` focused row with an accent bar that preserves status colours), syntax-highlights Haskell source excerpts using `syn.*` roles, and highlights backticked identifiers/types inside GHC diagnostics.
 
 Switch to black and white at any time using `--no-color` (or `--theme plain`):
 
@@ -43,6 +43,8 @@ buildr build --no-color
 buildr replay trace.jsonl --no-color
 buildr timeline trace.jsonl --no-color
 ```
+
+`TERM=dumb` automatically disables colour unless `FORCE_COLOR` or `CLICOLOR_FORCE` is explicitly set (`NO_COLOR` always takes precedence over both).
 
 List, preview, and WCAG/CVD-check themes:
 
