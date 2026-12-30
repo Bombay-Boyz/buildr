@@ -60,7 +60,7 @@ import Buildr.View.State
   , visibleTreeRows
   )
 import Buildr.Width (charCellWidth, visibleWidth)
-import Data.Char (isSpace)
+import Data.Char (isAlphaNum, isDigit, isSpace, isUpper)
 import Data.Int (Int64)
 import Data.List (find)
 import Data.Map.Strict qualified as Map
@@ -352,11 +352,11 @@ renderTreeStyled rep st =
                   w = maybe "—" formatMsPrecise (urWallMs u)
                   (stRole, stGlyph) = unitStatusStyle u
                in seg RoleChromeMuted expGlyph
-                    <> seg RoleChromeTextStrong (san (unPackageName (urPackage u)))
+                    <> seg RoleSynFunction (san (unPackageName (urPackage u)))
                     <> seg RoleChromeMuted comp
                     <> seg RoleChromeMuted "  "
                     <> seg stRole stGlyph
-                    <> seg RoleChromeMuted (" " <> w)
+                    <> seg RoleSynComment (" " <> w)
           focused = vsFocus st == FnUnit uid
        in (FnUnit uid, chunks, focused)
     TrModule uid mn ->
@@ -368,20 +368,22 @@ renderTreeStyled rep st =
             Just mr ->
               let markChunk =
                     if mrOnCriticalPath mr
-                      then seg RoleDiagFilename "▎"
+                      then seg RoleChromeMark "▎"
                       else seg RoleChromeText " "
                   stRole = moduleStateRole (mrState mr)
                   glyph = moduleStateGlyph (mrState mr)
                   nameRole = case mrState mr of
                     MsvFailed _ -> RoleStateFailed
-                    _ -> RoleChromeText
+                    MsvCompiling _ -> RoleStateCompiling
+                    MsvUpToDate -> RoleStateDoneDim
+                    _ -> RoleSynType
                   w = maybe "—" (\ms -> formatMsPrecise ms <> if mrWallIsLive mr then "*" else "") (mrWallMs mr)
                in seg RoleChromeText "  "
                     <> markChunk
                     <> seg stRole glyph
                     <> seg RoleChromeText " "
                     <> seg nameRole (san (unModuleName mn))
-                    <> seg RoleChromeMuted ("  " <> w)
+                    <> seg RoleSynComment ("  " <> w)
           focused = vsFocus st == FnModule uid mn
        in (FnModule uid mn, chunks, focused)
 
@@ -547,7 +549,7 @@ renderCompactDiag g =
         SeverityWarning -> (RoleDiagWarning, "▲ warning")
         SeverityInfo -> (RoleDiagAdvice, "ℹ info")
       cd = maybe [] (\c -> seg RoleDiagCode (" [" <> ghcCode c <> "]")) (diagCode p)
-   in (seg sevRole sev <> cd) : map (\l -> seg RoleChromeText ("  " <> san l)) (take 4 (diagMessage p))
+   in (seg sevRole sev <> cd) : map (\l -> seg RoleChromeText "  " <> highlightDiagLine (san l)) (take 4 (diagMessage p))
 
 renderPhaseInspector :: BuildReport -> UnitId -> ModuleName -> Text -> [StyledLine]
 renderPhaseInspector rep uid mn phName = case findMod rep uid mn of
@@ -580,11 +582,90 @@ renderDiagnosticInspector rep dId = case find (\g -> dgId g == dId) (brDiagnosti
         excLines = maybe [] (renderExcerptLines sp) (dgExcerpt g)
      in [seg sevRole sev <> cd <> repTxt, seg RoleDiagFilename loc, []]
           <> excLines
-          <> map (seg RoleChromeText . san) (diagMessage p)
+          <> map (highlightDiagLine . san) (diagMessage p)
           <> ( if null (diagHints p)
                  then []
-                 else [] : seg RoleDiagHelp "Hints" : map (\h -> seg RoleDiagHelp "  • " <> seg RoleChromeText (san h)) (diagHints p)
+                 else [] : seg RoleDiagHelp "Hints" : map (\h -> seg RoleDiagHelp "  • " <> highlightDiagLine (san h)) (diagHints p)
              )
+
+-- | Lightweight pure Haskell tokenizer for source-excerpt lines using the theme's
+-- @syn.*@ roles. Preserves every character verbatim.
+highlightHaskellLine :: Text -> StyledLine
+highlightHaskellLine = go . T.unpack
+ where
+  keywords =
+    [ "module"
+    , "import"
+    , "qualified"
+    , "where"
+    , "let"
+    , "in"
+    , "case"
+    , "of"
+    , "if"
+    , "then"
+    , "else"
+    , "do"
+    , "data"
+    , "type"
+    , "newtype"
+    , "class"
+    , "instance"
+    , "deriving"
+    , "forall"
+    ]
+  isOpChar c = c `elem` (":->=<|+*&!.$^~#\\/?@," :: String)
+  go [] = []
+  go cs@('-' : '-' : _) = [(RoleSynComment, T.pack cs)]
+  go ('"' : rest) =
+    let (body, after) = scanLit '"' rest
+     in (RoleSynString, T.pack ('"' : body)) : go after
+  go (c : rest)
+    | isSpace c =
+        let (ws, after) = span isSpace (c : rest)
+         in (RoleChromeText, T.pack ws) : go after
+    | isDigit c =
+        let (num, after) = span (\x -> isDigit x || x == '.' || x == '_') (c : rest)
+         in (RoleSynNumber, T.pack num) : go after
+    | isUpper c =
+        let (ident, after) = span (\x -> isAlphaNum x || x == '_' || x == '\'' || x == '.') (c : rest)
+         in (RoleSynType, T.pack ident) : go after
+    | isAlphaNum c || c == '_' =
+        let (ident, after) = span (\x -> isAlphaNum x || x == '_' || x == '\'') (c : rest)
+            r = if ident `elem` keywords then RoleChromeAccent else RoleSynFunction
+         in (r, T.pack ident) : go after
+    | isOpChar c =
+        let (op, after) = span isOpChar (c : rest)
+         in (RoleSynOperator, T.pack op) : go after
+    | otherwise = (RoleChromeText, T.singleton c) : go rest
+
+  scanLit _ [] = ([], [])
+  scanLit q ('\\' : x : xs) =
+    let (b, a) = scanLit q xs
+     in ('\\' : x : b, a)
+  scanLit q (x : xs)
+    | x == q = ([q], xs)
+    | otherwise =
+        let (b, a) = scanLit q xs
+         in (x : b, a)
+
+-- | Highlights GHC backticked identifiers/types (@\`Text'@, @\`formatCents'@) in diagnostic prose.
+highlightDiagLine :: Text -> StyledLine
+highlightDiagLine = go . T.unpack
+ where
+  go [] = []
+  go ('`' : rest) =
+    let (inner, after) = break (\x -> x == '\'' || x == '`') rest
+     in case after of
+          (q : xs) ->
+            let role = case inner of
+                  (h : _) | isUpper h -> RoleSynType
+                  _ -> RoleSynFunction
+             in (RoleSynOperator, "`") : (role, T.pack inner) : (RoleSynOperator, T.singleton q) : go xs
+          [] -> [(RoleChromeText, T.pack ('`' : rest))]
+  go cs =
+    let (plain, rest) = break (== '`') cs
+     in (RoleChromeText, T.pack plain) : go rest
 
 renderSourceInspector :: BuildReport -> UnitId -> ModuleName -> Int -> [StyledLine]
 renderSourceInspector rep _uid _mn = renderDiagnosticInspector rep
@@ -599,7 +680,7 @@ renderExcerptLines sp ex = case seError ex of
  where
   fmtLine s (lnNo, txt) =
     let num = T.justifyRight 4 ' ' (T.pack (show lnNo))
-        row = seg RoleDiagGutter (num <> " │ ") <> seg RoleChromeText (san txt)
+        row = seg RoleDiagGutter (num <> " │ ") <> highlightHaskellLine (san txt)
         col = max 1 (spanStartCol s)
         w = if spanEndLine s == lnNo && spanEndCol s > col then spanEndCol s - col else 1
      in if lnNo == spanStartLine s && spanStartCol s > 0

@@ -255,7 +255,9 @@ errorStyleReader = eitherReader $ \case
 
 buildOptsParser :: Parser CliBuildOpts
 buildOptsParser =
-  CliBuildOpts
+  ( \vm es kg eh js rf sf ct th noCol tg ca su nw ->
+      CliBuildOpts vm es kg eh js rf sf ct (if noCol then Just "plain" else th) tg ca su nw
+  )
     <$> optional (option viewModeReader (long "view" <> metavar "VIEW" <> help ("Deprecated (unified view is now default): " <> viewList)))
     <*> optional (option errorStyleReader (long "errors" <> metavar "STYLE" <> help "Select diagnostic layout: classic, friendly"))
     <*> optional
@@ -270,7 +272,8 @@ buildOptsParser =
     <*> optional (strOption (long "record" <> metavar "FILE.jsonl" <> help "Record deterministic event trace for later replay"))
     <*> optional (strOption (long "sarif" <> metavar "FILE.sarif" <> help "Write SARIF 2.1.0 diagnostics report"))
     <*> optional (strOption (long "chrome-trace" <> metavar "FILE.json" <> help "Write Chrome Trace / Perfetto timeline JSON"))
-    <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette (e.g. rasika)"))
+    <*> optional (strOption (long "theme" <> metavar "NAME|FILE" <> help "Select colour theme (default dark: rasika; also rasika-light, plain, or a .toml file)"))
+    <*> switch (long "no-color" <> help "Render in black and white (monochrome)")
     <*> many (strArgument (metavar "TARGETS..."))
     <*> many (strOption (long "cabal-arg" <> metavar "ARG" <> help "Forward an explicit argument to Cabal"))
     <*> switch (long "summary" <> help "Always print the full summary (a no-op build prints one line)")
@@ -286,10 +289,11 @@ replayViewReader = eitherReader $ \raw ->
 
 replayOptsParser :: Parser ReplayOpts
 replayOptsParser =
-  (\f (vm, lanes) th sp pa fi sr ct -> ReplayOpts f vm lanes th sp pa fi sr ct)
+  (\f (vm, lanes) th noCol sp pa fi sr ct -> ReplayOpts f vm lanes (if noCol then Just "plain" else th) sp pa fi sr ct)
     <$> strArgument (metavar "FILE.jsonl")
     <*> option replayViewReader (long "view" <> metavar "VIEW" <> value (ViewDashboard, False) <> help "Select view (default: dashboard; also supports: lanes)")
-    <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette"))
+    <*> optional (strOption (long "theme" <> metavar "NAME|FILE" <> help "Select colour theme (default dark: rasika; also rasika-light, plain, or a .toml file)"))
+    <*> switch (long "no-color" <> help "Render in black and white (monochrome)")
     <*> option auto (long "speed" <> metavar "N" <> value 1.0 <> help "Trace seconds per wall second (default: 1)")
     <*> switch (long "paused" <> help "Start paused for stepping")
     <*> switch (long "final" <> help "Print only the final state")
@@ -298,10 +302,11 @@ replayOptsParser =
 
 timelineOptsParser :: Parser TimelineOpts
 timelineOptsParser =
-  TimelineOpts
+  (\f w th noCol -> TimelineOpts f w (if noCol then Just "plain" else th))
     <$> strArgument (metavar "FILE.jsonl")
     <*> optional (option auto (long "width" <> metavar "COLS" <> help "Timeline width in columns (default: terminal width)"))
-    <*> optional (strOption (long "theme" <> metavar "NAME" <> help "Set terminal visual palette"))
+    <*> optional (strOption (long "theme" <> metavar "NAME|FILE" <> help "Select colour theme (default dark: rasika; also rasika-light, plain, or a .toml file)"))
+    <*> switch (long "no-color" <> help "Render in black and white (monochrome)")
 
 whyOptsParser :: Parser WhyOpts
 whyOptsParser =
@@ -392,7 +397,7 @@ splitBuildAndCabal raw =
  where
   buildrValueFlags = ["--view", "--errors", "--json", "--record", "--sarif", "--chrome-trace", "--theme", "--cabal-arg"]
   buildrEqPrefixes = ["--view=", "--errors=", "--json=", "--record=", "--sarif=", "--chrome-trace=", "--theme=", "--cabal-arg="]
-  buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary", "--no-wait"]
+  buildrSwitchFlags = ["--keep-going", "--no-keep-going", "--explain-holes", "--no-explain-holes", "-k", "--summary", "--no-wait", "--no-color"]
   go [] bAcc cAcc = (bAcc, cAcc)
   go (t : ts) bAcc cAcc
     | t `elem` buildrValueFlags = case ts of

@@ -7,8 +7,8 @@
 | `buildr build [TARGETS] [OPTIONS]` | Compile with live rendering (`cabal buildr` invokes the same command). |
 | `buildr watch [TARGETS]` | Continuous rebuilds on source change (`fsnotify` + polling fallback). |
 | `buildr why MODULE [--unit UNIT]` | Inspect `-ddump-hi-diffs` rebuild cause (3-state honest reporting). |
-| `buildr replay FILE.jsonl [OPTIONS]` | Replay a recorded Event Protocol v1 trace (`--view` incl. `lanes`, `--theme`, `--speed`, `--paused`, `--final`, `--sarif`, `--chrome-trace`). |
-| `buildr timeline FILE.jsonl [--width COLS] [--theme NAME]` | Render a slot-by-time lane timeline from a recorded trace. |
+| `buildr replay FILE.jsonl [OPTIONS]` | Replay a recorded Event Protocol v1 trace (`--view` incl. `lanes`, `--theme`, `--no-color`, `--speed`, `--paused`, `--final`, `--sarif`, `--chrome-trace`). |
+| `buildr timeline FILE.jsonl [--width COLS] [--theme NAME\|FILE] [--no-color]` | Render a slot-by-time lane timeline from a recorded trace. |
 | `buildr stats [DIR]` | Rolling-origin MAE/MAPE estimate quality, slowest and heaviest modules. |
 | `buildr theme <list\|preview\|check\|use> ...` | Inspect, verify WCAG/CVD contrast, and select themes. |
 | `buildr doctor` | Probe `ghc --info` capabilities, `cabal`, `buildr-ghc`, terminal VT support, and `hinsight` gate. |
@@ -25,7 +25,8 @@
 - `--record FILE.jsonl` (per-run `WriteMode`, cannot duplicate `--json`)
 - `--sarif FILE.sarif` (SARIF 2.1.0 diagnostics report)
 - `--chrome-trace FILE.json` (Chrome Trace / Perfetto timeline)
-- `--theme NAME` (e.g., `rasika`, `plain`)
+- `--theme NAME|FILE` (custom theme; dark `"rasika"` is default; also `"rasika-light"`, `"plain"`, or a `.toml` theme file path)
+- `--no-color` (switch to black and white / monochrome output; overrides `--theme`)
 - `--summary` (always print the full summary block, even for no-op builds)
 - `-- <CABAL_ARGS...>` (pass arguments verbatim to `cabal build`)
 
@@ -41,7 +42,7 @@ Resolved with precedence: `CLI flags > project buildr.toml > ~/.config/buildr/co
 | `errors` | `[build]` or top-level | `friendly`, `classic` | `"friendly"` |
 | `keep-going` | `[build]` or top-level | `true`, `false` | `true` |
 | `explain-holes` | `[build]` or top-level | `true`, `false` | `true` |
-| `theme` | `[build]` or top-level | `"rasika"`, `"plain"`, or installed theme name | `"rasika"` |
+| `theme` | `[build]` or top-level | `"rasika"` (dark default), `"rasika-light"`, `"plain"`, or a `.toml` theme file path | `"rasika"` |
 
 Unknown keys in top-level or active sections fail closed.
 

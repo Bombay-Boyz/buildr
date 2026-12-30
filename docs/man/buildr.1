@@ -48,7 +48,7 @@ Replay a recorded Event Protocol v1 JSONL trace. Supports
 .BR \-\-view\ lanes
 for slot-by-time timeline rendering.
 .TP
-.B timeline \fIFILE.jsonl\fR \fR[\fB\-\-width\fR \fICOLS\fR] [\fB\-\-theme\fR \fINAME\fR]
+.B timeline \fIFILE.jsonl\fR \fR[\fB\-\-width\fR \fICOLS\fR] [\fB\-\-theme\fR \fINAME\fR|\fIFILE\fR] [\fB\-\-no\-color\fR]
 Render a slot-by-time lane timeline highlighting the weighted dependency
 critical path (falling back to the single longest span when no edges exist).
 .TP
@@ -103,9 +103,13 @@ Write a SARIF 2.1.0 diagnostics report.
 .BR \-\-chrome\-trace " " \fIFILE.json\fR
 Write a Chrome Trace / Perfetto timeline JSON file.
 .TP
-.BR \-\-theme " " \fINAME\fR
-Select colour palette (e.g.,
-.BR rasika ", " plain ).
+.BR \-\-theme " " \fINAME\fR|\fIFILE\fR
+Select a custom colour theme (default dark:
+.BR rasika "; also " rasika-light ", " plain ", or a " .toml " file)."
+.TP
+.B \-\-no\-color
+Render in black and white (monochrome), overriding
+.BR \-\-theme .
 .TP
 .B \-\-summary
 Always print the full summary block even for no-op builds.

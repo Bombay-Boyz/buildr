@@ -162,6 +162,15 @@ semanticRoleToAnsi16 = \case
   RoleChromeMutedStrong -> "\ESC[37m" -- White
   RoleChromeAccent -> "\ESC[94m" -- Bright Blue
   RoleChromeBackground -> "\ESC[90m" -- Dark Gray
+  RoleChromeSurface -> "\ESC[90m"
+  RoleChromeRaised -> "\ESC[90m"
+  RoleChromeMark -> "\ESC[93m"
+  RoleSynType -> "\ESC[95m"
+  RoleSynFunction -> "\ESC[94m"
+  RoleSynString -> "\ESC[92m"
+  RoleSynNumber -> "\ESC[95m"
+  RoleSynOperator -> "\ESC[37m"
+  RoleSynComment -> "\ESC[90m"
 
 -- | Emits the appropriate ANSI escape sequence for a color under a specific depth constraint.
 renderColorByDepth :: ColorDepth -> RgbColor -> SemanticRole -> Text
@@ -231,6 +240,16 @@ data SemanticRole
   | RoleChromeMutedStrong
   | RoleChromeAccent
   | RoleChromeBackground
+  | RoleChromeSurface
+  | RoleChromeRaised
+  | RoleChromeMark
+  | -- Haskell Syntax
+    RoleSynType
+  | RoleSynFunction
+  | RoleSynString
+  | RoleSynNumber
+  | RoleSynOperator
+  | RoleSynComment
   deriving stock (Eq, Ord, Show, Generic)
 
 instance ToJSON SemanticRole
@@ -285,6 +304,15 @@ allSemanticRoles =
   , RoleChromeMutedStrong
   , RoleChromeAccent
   , RoleChromeBackground
+  , RoleChromeSurface
+  , RoleChromeRaised
+  , RoleChromeMark
+  , RoleSynType
+  , RoleSynFunction
+  , RoleSynString
+  , RoleSynNumber
+  , RoleSynOperator
+  , RoleSynComment
   ]
 
 -- | Looks up a role's color in a 'Theme', falling back to 'RoleChromeText' or
@@ -298,14 +326,12 @@ themeColorOf theme role =
       then RgbColor 0x23 0x1A 0x33
       else RgbColor 0xED 0xE7 0xF5
 
--- | The canonical Bombay-Boyz Rasika dark theme.
--- Swatches mirror @Bombay-Boyz/rasika-theme@ 0.6.0.0 (@Rasika.Core.Brand@ Dark)
--- so @buildr@ stays self-contained with zero external theme dependency.
+-- | Built-in custom dark theme (default).
 rasikaTheme :: Theme
 rasikaTheme =
   Theme
     { themeName = "rasika"
-    , themeDescription = "Bombay-Boyz Rasika dark: plum-ink ground with saffron, violet, cardamom, and chili accents"
+    , themeDescription = "Custom dark theme: plum-ink ground with saffron, violet, cardamom, and chili accents"
     , themeBackground = RgbColor 0x17 0x11 0x1F -- Ink #17111F
     , themePalette =
         Map.fromList
@@ -341,17 +367,24 @@ rasikaTheme =
           , (RoleChromeMutedStrong, RgbColor 0xBD 0xB1 0xD6) -- SynOperator #BDB1D6
           , (RoleChromeAccent, RgbColor 0x9B 0x7B 0xE0) -- Violet #9B7BE0
           , (RoleChromeBackground, RgbColor 0x17 0x11 0x1F) -- Ink #17111F
+          , (RoleChromeSurface, RgbColor 0x1F 0x18 0x29) -- Surface #1F1829
+          , (RoleChromeRaised, RgbColor 0x2A 0x21 0x38) -- Raised #2A2138
+          , (RoleChromeMark, RgbColor 0xF4 0xB0 0x3E) -- SaffronMark #F4B03E
+          , (RoleSynType, RgbColor 0xB3 0x9B 0xEF) -- SynType #B39BEF
+          , (RoleSynFunction, RgbColor 0x7D 0xB7 0xEE) -- SynFunction #7DB7EE
+          , (RoleSynString, RgbColor 0x86 0xCB 0xA2) -- SynString #86CBA2
+          , (RoleSynNumber, RgbColor 0xEE 0x8F 0xB5) -- SynNumber #EE8FB5
+          , (RoleSynOperator, RgbColor 0xBD 0xB1 0xD6) -- SynOperator #BDB1D6
+          , (RoleSynComment, RgbColor 0x93 0x88 0xA7) -- SynComment #9388A7
           ]
     }
 
--- | The canonical Bombay-Boyz Rasika light theme.
--- Swatches mirror @Bombay-Boyz/rasika-theme@ 0.6.0.0 (@Rasika.Core.Brand@ Light),
--- using AA-tuned @SaffronInk@ and @CardamomInk@ for all text-bearing roles.
+-- | Built-in custom light theme using AA-tuned inks for all text-bearing roles.
 rasikaLightTheme :: Theme
 rasikaLightTheme =
   Theme
     { themeName = "rasika-light"
-    , themeDescription = "Bombay-Boyz Rasika light: soft lavender ground with AA-tuned violet, saffron, cardamom, and chili inks"
+    , themeDescription = "Custom light theme: soft lavender ground with AA-tuned violet, saffron, cardamom, and chili inks"
     , themeBackground = RgbColor 0xF8 0xF5 0xFC -- Ink #F8F5FC
     , themePalette =
         Map.fromList
@@ -387,6 +420,15 @@ rasikaLightTheme =
           , (RoleChromeMutedStrong, RgbColor 0x5A 0x4C 0x73) -- SynOperator #5A4C73
           , (RoleChromeAccent, RgbColor 0x6A 0x44 0xB8) -- Violet #6A44B8
           , (RoleChromeBackground, RgbColor 0xF8 0xF5 0xFC) -- Ink #F8F5FC
+          , (RoleChromeSurface, RgbColor 0xFF 0xFF 0xFF) -- Surface #FFFFFF
+          , (RoleChromeRaised, RgbColor 0xEF 0xE9 0xF7) -- Raised #EFE9F7
+          , (RoleChromeMark, RgbColor 0xB7 0x77 0x0A) -- SaffronMark #B7770A
+          , (RoleSynType, RgbColor 0x6A 0x44 0xB8) -- SynType #6A44B8
+          , (RoleSynFunction, RgbColor 0x1F 0x5F 0xAE) -- SynFunction #1F5FAE
+          , (RoleSynString, RgbColor 0x28 0x76 0x4D) -- SynString #28764D
+          , (RoleSynNumber, RgbColor 0xB3 0x30 0x6B) -- SynNumber #B3306B
+          , (RoleSynOperator, RgbColor 0x5A 0x4C 0x73) -- SynOperator #5A4C73
+          , (RoleSynComment, RgbColor 0x6E 0x64 0x83) -- SynComment #6E6483
           ]
     }
 
@@ -431,6 +473,15 @@ plainTheme =
           , (RoleChromeMutedStrong, RgbColor 140 140 140)
           , (RoleChromeAccent, RgbColor 255 255 255)
           , (RoleChromeBackground, RgbColor 0 0 0)
+          , (RoleChromeSurface, RgbColor 0 0 0)
+          , (RoleChromeRaised, RgbColor 40 40 40)
+          , (RoleChromeMark, RgbColor 255 255 255)
+          , (RoleSynType, RgbColor 255 255 255)
+          , (RoleSynFunction, RgbColor 255 255 255)
+          , (RoleSynString, RgbColor 220 220 220)
+          , (RoleSynNumber, RgbColor 220 220 220)
+          , (RoleSynOperator, RgbColor 200 200 200)
+          , (RoleSynComment, RgbColor 150 150 150)
           ]
     }
 
@@ -479,6 +530,15 @@ roleLabel = \case
   RoleChromeMutedStrong -> "chrome.muted-strong"
   RoleChromeAccent -> "chrome.accent"
   RoleChromeBackground -> "chrome.background"
+  RoleChromeSurface -> "chrome.surface"
+  RoleChromeRaised -> "chrome.raised"
+  RoleChromeMark -> "chrome.mark"
+  RoleSynType -> "syn.type"
+  RoleSynFunction -> "syn.function"
+  RoleSynString -> "syn.string"
+  RoleSynNumber -> "syn.number"
+  RoleSynOperator -> "syn.operator"
+  RoleSynComment -> "syn.comment"
 
 -- | Centralized inventory of all text-bearing semantic roles checked against
 -- WCAG 2.1 AA (minimum 4.5:1 contrast).
@@ -605,6 +665,8 @@ renderThemeToml theme =
           ++ renderRoleGroup "diag"
           ++ [""]
           ++ renderRoleGroup "chrome"
+          ++ [""]
+          ++ renderRoleGroup "syn"
 
 -- | Parses a semantic role from section and key names.
 parseSemanticRole :: Text -> Text -> Maybe SemanticRole
@@ -648,6 +710,15 @@ parseSemanticRole sec key =
         "chrome.muted-strong" -> Just RoleChromeMutedStrong
         "chrome.accent" -> Just RoleChromeAccent
         "chrome.background" -> Just RoleChromeBackground
+        "chrome.surface" -> Just RoleChromeSurface
+        "chrome.raised" -> Just RoleChromeRaised
+        "chrome.mark" -> Just RoleChromeMark
+        "syn.type" -> Just RoleSynType
+        "syn.function" -> Just RoleSynFunction
+        "syn.string" -> Just RoleSynString
+        "syn.number" -> Just RoleSynNumber
+        "syn.operator" -> Just RoleSynOperator
+        "syn.comment" -> Just RoleSynComment
         _ -> Nothing
 
 -- | Purely parses a Theme from TOML content.
@@ -655,7 +726,7 @@ parseSemanticRole sec key =
 parseThemeToml :: Text -> Either Text Theme
 parseThemeToml input =
   let rawLines = map cleanLine (T.lines input)
-      recognizedSections = ["", "theme", "state", "states", "phase", "phases", "diag", "diagnostics", "chrome"]
+      recognizedSections = ["", "theme", "state", "states", "phase", "phases", "diag", "diagnostics", "chrome", "syn"]
       cleanLine l =
         let stripped = T.strip l
             copyDouble [] = []

@@ -12,7 +12,11 @@ module Audit.Tier5
   ) where
 
 import Buildr.Cli.Args
-  ( CliInvocation (..)
+  ( CliBuildOpts (cboThemeName)
+  , CliInvocation (..)
+  , Command (CmdBuild, CmdReplay, CmdTimeline)
+  , ReplayOpts (roTheme)
+  , TimelineOpts (toTheme)
   , formatCliHelp
   , partitionCliArgs
   , validateTraceTargets
@@ -68,6 +72,21 @@ runTier5Tests = do
           _ -> True
         && "timeline" `isInfixOf` formatCliHelp False Nothing
         && "completions" `isInfixOf` formatCliHelp False Nothing
+        && "--no-color" `isInfixOf` formatCliHelp False (Just "build")
+
+    noColorFlagOk =
+      ( case partitionCliArgs False ["build", "--theme", "rasika", "--no-color"] of
+          InvokeCommand (CmdBuild opts) -> cboThemeName opts == Just "plain"
+          _ -> False
+      )
+        && ( case partitionCliArgs False ["replay", "a.jsonl", "--no-color"] of
+               InvokeCommand (CmdReplay opts) -> roTheme opts == Just "plain"
+               _ -> False
+           )
+        && ( case partitionCliArgs False ["timeline", "a.jsonl", "--no-color"] of
+               InvokeCommand (CmdTimeline opts) -> toTheme opts == Just "plain"
+               _ -> False
+           )
 
     -- R-M04: validateTraceTargets catches ./foo vs foo
     rm04Ok =
@@ -137,6 +156,7 @@ runTier5Tests = do
         , ("R-M22 char literal/import safe/empty hi-diffs", rm22PureOk)
         , ("R-M22 loadPlanJson returns Left on missing file", planErrOk)
         , ("R-H08 Graph.discoverSourceFilesReport skips symlink cycles", symlinkOk)
+        , ("--no-color forces plain monochrome theme across build/replay/timeline", noColorFlagOk)
         ]
       failed = [nm | (nm, ok) <- checks, not ok]
   if null failed

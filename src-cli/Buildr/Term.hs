@@ -118,11 +118,23 @@ data TermState = TermState
 roleAttr :: SemanticRole -> AttrName
 roleAttr = attrName . T.unpack . roleLabel
 
+inspRoleAttr :: SemanticRole -> AttrName
+inspRoleAttr r = attrName ("insp." <> T.unpack (roleLabel r))
+
+focusRoleAttr :: SemanticRole -> AttrName
+focusRoleAttr r = attrName ("focus." <> T.unpack (roleLabel r))
+
+inspBgAttrName :: AttrName
+inspBgAttrName = attrName "insp.bg"
+
+focusBgAttrName :: AttrName
+focusBgAttrName = attrName "focus.bg"
+
 focusedAttrName :: AttrName
 focusedAttrName = attrName "focused"
 
 -- | Maps a 'SemanticRole' colour onto a @vty@ 'Color' for the negotiated 'ColorDepth'.
--- Matches the @Cube n -> Color240 (n - 16)@ offset used by @rasika-theme-vty@.
+-- Uses xterm's @Color240 (n - 16)@ offset for palette indices @>= 16@.
 toVtyColor :: ColorDepth -> SemanticRole -> RgbColor -> Maybe Color
 toVtyColor depth role rgb@(RgbColor r g b) = case depth of
   DepthMonochrome -> Nothing
@@ -172,6 +184,15 @@ roleAnsi16Index = \case
   RoleChromeMutedStrong -> 7
   RoleChromeAccent -> 12
   RoleChromeBackground -> 8
+  RoleChromeSurface -> 8
+  RoleChromeRaised -> 8
+  RoleChromeMark -> 11
+  RoleSynType -> 13
+  RoleSynFunction -> 12
+  RoleSynString -> 10
+  RoleSynNumber -> 13
+  RoleSynOperator -> 7
+  RoleSynComment -> 8
 
 -- | Builds the @brick@ 'AttrMap' from a 'Theme' and negotiated 'ColorDepth'.
 -- Monochrome mode and the @plain@ theme preserve bold/standout hierarchy with
@@ -182,29 +203,46 @@ buildThemeAttrMap theme depth
       attrMap
         defAttr
         [ (roleAttr RoleChromeTextStrong, withStyle defAttr bold)
+        , (inspRoleAttr RoleChromeTextStrong, withStyle defAttr bold)
         , (focusedAttrName, withStyle defAttr standout)
+        , (focusBgAttrName, withStyle defAttr standout)
         ]
   | otherwise =
-      let bgCol = case depth of
-            DepthTrueColor24 -> toVtyColor depth RoleChromeBackground (themeBackground theme)
-            DepthPalette256 -> toVtyColor depth RoleChromeBackground (themeBackground theme)
-            _ -> Nothing
+      let hasBg = depth == DepthTrueColor24 || depth == DepthPalette256
+          bgCol = if hasBg then toVtyColor depth RoleChromeBackground (themeBackground theme) else Nothing
+          surfCol = if hasBg then toVtyColor depth RoleChromeSurface (themeColorOf theme RoleChromeSurface) else Nothing
+          raisedCol = if hasBg then toVtyColor depth RoleChromeRaised (themeColorOf theme RoleChromeRaised) else Nothing
           fgBase = toVtyColor depth RoleChromeText (themeColorOf theme RoleChromeText)
-          baseAttr =
-            applyBg bgCol (applyFg fgBase defAttr)
-          roleEntry role =
+          baseAttr = applyBg bgCol (applyFg fgBase defAttr)
+          inspBaseAttr = applyBg surfCol (applyFg fgBase defAttr)
+          focusBaseAttr =
+            if hasBg
+              then applyBg raisedCol (applyFg fgBase defAttr)
+              else withStyle baseAttr standout
+          roleEntry attrFn bAttr role =
             let fg = toVtyColor depth role (themeColorOf theme role)
-                a0 = applyFg fg baseAttr
-                a1 = if role == RoleChromeTextStrong then withStyle a0 bold else a0
-             in (roleAttr role, a1)
+                a0 = applyFg fg bAttr
+                a1 = if role == RoleChromeTextStrong || role == RoleSynFunction then withStyle a0 bold else a0
+             in (attrFn role, a1)
+          focusEntry role =
+            if hasBg
+              then
+                let fg = toVtyColor depth role (themeColorOf theme role)
+                    a0 = applyFg fg focusBaseAttr
+                    a1 = if role == RoleChromeTextStrong || role == RoleSynFunction then withStyle a0 bold else a0
+                 in (focusRoleAttr role, a1)
+              else (focusRoleAttr role, focusBaseAttr)
           borderCol = toVtyColor depth RoleDiagFrame (themeColorOf theme RoleDiagFrame)
           borderA = applyFg borderCol baseAttr
-          focusA = withStyle baseAttr standout
        in attrMap
             baseAttr
-            ( (focusedAttrName, focusA)
+            ( (focusedAttrName, focusBaseAttr)
+                : (focusBgAttrName, focusBaseAttr)
+                : (inspBgAttrName, inspBaseAttr)
                 : (borderAttr, borderA)
-                : map roleEntry allSemanticRoles
+                : map (roleEntry roleAttr baseAttr) allSemanticRoles
+                ++ map (roleEntry inspRoleAttr inspBaseAttr) allSemanticRoles
+                ++ map focusEntry allSemanticRoles
             )
  where
   applyFg Nothing a = a
@@ -248,7 +286,9 @@ drawApp st =
           then withAttr (roleAttr RoleChromeMuted) (txt "No modules discovered yet.")
           else viewport RnTree Vertical (vBox treeRows)
       inspLines = concatMap (wrapStyledLine inspCols) (svfInspector frame)
-      inspW = viewport RnInspector Vertical (vBox (map drawStyledLine inspLines))
+      inspW =
+        withAttr inspBgAttrName $
+          viewport RnInspector Vertical (vBox (map drawInspectorStyledLine inspLines))
       bodyW
         | svfSideBySide frame =
             hBox [hLimitPercent leftPct treeW, vBorder, inspW]
@@ -259,18 +299,26 @@ drawApp st =
       footerW = padRight Max (drawStyledLine (svfFooter frame))
    in [vBox [headerW, hBorder, bodyW, hBorder, footerW]]
 
+drawStyledLineWith :: (SemanticRole -> AttrName) -> StyledLine -> Widget TermName
+drawStyledLineWith _ [] = txt " "
+drawStyledLineWith attrFn chunks = hBox [withAttr (attrFn r) (txt t) | (r, t) <- chunks]
+
 drawStyledLine :: StyledLine -> Widget TermName
-drawStyledLine [] = txt " "
-drawStyledLine chunks = hBox [withAttr (roleAttr r) (txt t) | (r, t) <- chunks]
+drawStyledLine = drawStyledLineWith roleAttr
+
+drawInspectorStyledLine :: StyledLine -> Widget TermName
+drawInspectorStyledLine chunks =
+  withAttr inspBgAttrName (padRight Max (drawStyledLineWith inspRoleAttr chunks))
 
 drawTreeRow :: (FocusNode, StyledLine, Bool) -> Widget TermName
-drawTreeRow (_node, chunks, isFocused) =
-  let inner =
-        if isFocused
-          then txt (T.concat (map snd chunks))
-          else drawStyledLine chunks
-      w = padRight Max inner
-   in if isFocused then visible (withAttr focusedAttrName w) else w
+drawTreeRow (_node, chunks, isFocused)
+  | isFocused =
+      visible
+        $ withAttr focusBgAttrName
+        $ padRight Max
+        $ hBox [withAttr (focusRoleAttr RoleChromeMark) (txt "▎"), drawStyledLineWith focusRoleAttr chunks]
+  | otherwise =
+      padRight Max (hBox [txt " ", drawStyledLine chunks])
 
 handleAppEvent :: BrickEvent TermName TermEvent -> EventM TermName TermState ()
 handleAppEvent = \case

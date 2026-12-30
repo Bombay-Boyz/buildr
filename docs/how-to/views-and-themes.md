@@ -27,12 +27,22 @@ view = "dashboard"
 errors = "friendly"     # friendly | classic
 keep-going = true
 explain-holes = true
-theme = "rasika"        # rasika | plain
+theme = "rasika"        # custom theme: default dark ("rasika") | "rasika-light" | "plain" | path to .toml
 ```
 
 Unknown keys in top-level or active sections fail closed with an explicit error.
 
-## Themes & contrast verification
+## Themes, black-and-white mode & contrast verification
+
+`buildr` ships a self-contained custom theme, with the **dark theme** enabled by default (a light variant `rasika-light` and custom `.toml` theme files are also supported).
+
+Switch to black and white at any time using `--no-color` (or `--theme plain`):
+
+```bash
+buildr build --no-color
+buildr replay trace.jsonl --no-color
+buildr timeline trace.jsonl --no-color
+```
 
 List, preview, and WCAG/CVD-check themes:
 
