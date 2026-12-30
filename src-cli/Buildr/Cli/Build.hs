@@ -24,7 +24,6 @@ module Buildr.Cli.Build
   , planIsFresh
   , resolvePlanPath
   , loadThemeSpec
-  , readCabalStdout
   , lookupModule
   , onIpcEvent
   , onIpcEventWithConsole
@@ -71,7 +70,6 @@ import Buildr.Cli.Build.Stream
   , makeOutputPlan
   , onIpcEvent
   , onIpcEventWithConsole
-  , readCabalStdout
   , readCabalStdoutWithMeta
   , withOptionalTraceSink
   )

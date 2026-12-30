@@ -17,7 +17,6 @@ module Buildr.Term
   , TermState (..)
   , buildThemeAttrMap
   , runUnifiedBrickUi
-  , captureDiagnosticExcerpts
   , captureDiagnosticExcerptsWithDirs
   ) where
 
@@ -402,14 +401,11 @@ translateKey searching key mods
       KChar 't' -> Just VaToggleWarnings
       _ -> Nothing
 
--- | Captures bounded source excerpts from disk for diagnostics whose files exist.
--- Any read error is captured in 'seError' instead of being silently ignored.
-captureDiagnosticExcerpts :: [DiagnosticRecord] -> IO (Map DiagnosticKey SourceExcerpt)
-captureDiagnosticExcerpts = captureDiagnosticExcerptsWithDirs Map.empty
-
--- | Variant of 'captureDiagnosticExcerpts' that resolves relative paths against
--- the owning unit's package directory from @plan.json@ (or a unique match across
--- known local package directories when the unit is unknown).
+-- | Captures bounded source excerpts from disk for diagnostics whose files exist,
+-- resolving relative paths against the owning unit's package directory from
+-- @plan.json@ (or a unique match across known local package directories when the
+-- unit is unknown). Any read error is captured in 'seError' instead of being
+-- silently ignored.
 captureDiagnosticExcerptsWithDirs :: Map UnitId FilePath -> [DiagnosticRecord] -> IO (Map DiagnosticKey SourceExcerpt)
 captureDiagnosticExcerptsWithDirs pkgDirs recs = do
   pairs <- mapM readOne recs

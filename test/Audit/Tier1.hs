@@ -59,6 +59,7 @@ import Buildr.View.Render
   , renderBuildSparkline
   , renderUnifiedFrame
   , renderUnifiedStyledFrame
+  , truncateStyledToCols
   , wrapStyledLine
   )
 import Buildr.View.State
@@ -267,7 +268,110 @@ runTier1Tests = do
         , ("styled frame flattens identically to plain frame", let sf = renderUnifiedStyledFrame rep st0 in map plainStyledLine (svfHeader sf) == vfHeader frameWide && plainStyledLine (svfFooter sf) == vfFooter frameWide)
         , ("wrapStyledLine preserves content and respects width", let s = [(RoleDiagError, "alpha beta"), (RoleChromeText, " gamma delta epsilon")]; ws = wrapStyledLine 12 s in length ws >= 2 && all (\l -> visibleWidth (plainStyledLine l) <= 12) ws && T.unwords (map (T.strip . plainStyledLine) ws) == "alpha beta gamma delta epsilon")
         , ("themed text emits ANSI only when color enabled", let colored = renderBuildReportTextWithTheme defaultCaps rasikaTheme rep; coloredLight = renderBuildReportTextWithTheme defaultCaps rasikaLightTheme rep; mono = renderBuildReportTextWithTheme defaultCaps{tcColorDepth = DepthMonochrome} rasikaTheme rep; plain = renderBuildReportTextWithTheme defaultCaps plainTheme rep in "\ESC[" `T.isInfixOf` colored && "\ESC[" `T.isInfixOf` coloredLight && not ("\ESC[" `T.isInfixOf` mono) && not ("\ESC[" `T.isInfixOf` plain))
+        , ("all inspector focus views and syntax/diag highlighters execute cleanly", coverageBoostOk)
+        , ("view state navigation, filters, search, and resize actions", viewStateCovOk)
         ]
+      richExc =
+        SourceExcerpt
+          "src/Alpha/Core.hs"
+          1
+          [ (1, "-- a Haskell comment")
+          , (2, "module Alpha.Core where")
+          , (3, "foo :: Int -> String")
+          , (4, "foo x = let y = \"hi \\\"there\\\"\" in if x == 42 then y else \"\"")
+          ]
+          Nothing
+      richDiag =
+        (mkSampleDiag "u1" 6617 "src/Alpha/Core.hs" 3 8 ["Couldn't match `Text' with `formatCents'", "Unclosed `backtick"])
+          { diagHints = ["Try converting `Int' with `show'"]
+          }
+      richRec = DiagnosticRecord (Just u1) richDiag 1
+      richModel =
+        sampleModel
+          { bmDiagnosticRecords = [richRec, DiagnosticRecord (Just u1) richDiag 2]
+          }
+      richRep =
+        buildReport
+          opts
+            { aoSourceExcerpts = Map.singleton (diagnosticIdentity richRec) richExc
+            , aoBuildHistoryMs = [100, 200, 150, 300]
+            }
+          richModel
+      repCancel = buildReport defaultAnalyticsOptions sampleModel{bmLifecycle = BuildFinished BuildCancelled}
+      repErr = buildReport defaultAnalyticsOptions sampleModel{bmLifecycle = BuildRunning}
+      focusNodes =
+        [ FnBuild
+        , FnCriticalPath
+        , FnDiagnostics
+        , FnHistory
+        , FnUnit u1
+        , FnUnit (UnitId "missing-unit")
+        , FnModule u1 "Alpha.Core"
+        , FnModule u1 "Alpha.Types"
+        , FnModule u1 "Missing.Mod"
+        , FnPhase u1 "Alpha.Core" "Renamer/typechecker"
+        , FnPhase u1 "Alpha.Core" "MissingPhase"
+        , FnDiagnostic 0
+        , FnDiagnostic 1
+        , FnDiagnostic 999
+        , FnSource u1 "Alpha.Core" 1
+        ]
+      inspOutputs =
+        [ vfInspector (renderUnifiedFrame richRep st0{vsFocus = fn, vsShowWarnings = True})
+        | fn <- focusNodes
+        ]
+          <> [ vfInspector (renderUnifiedFrame emptyRep st0{vsFocus = fn})
+             | fn <- [FnBuild, FnCriticalPath, FnDiagnostics, FnHistory]
+             ]
+          <> [ vfInspector (renderUnifiedFrame rep2 st0{vsFocus = FnCriticalPath})
+             , vfInspector (renderUnifiedFrame repCancel st0{vsFocus = FnBuild})
+             , vfInspector (renderUnifiedFrame repErr st0{vsFocus = FnBuild})
+             ]
+      styledOutputs =
+        [ svfInspector (renderUnifiedStyledFrame richRep st0{vsFocus = fn, vsShowWarnings = True})
+        | fn <- focusNodes
+        ]
+          <> [ svfInspector (renderUnifiedStyledFrame emptyRep st0{vsFocus = fn})
+             | fn <- [FnBuild, FnCriticalPath, FnDiagnostics, FnHistory]
+             ]
+          <> [ svfInspector (renderUnifiedStyledFrame rep2 st0{vsFocus = FnCriticalPath})
+             , svfInspector (renderUnifiedStyledFrame repCancel st0{vsFocus = FnBuild})
+             , svfInspector (renderUnifiedStyledFrame repErr st0{vsFocus = FnBuild})
+             , svfHeader (renderUnifiedStyledFrame repCancel st0)
+             , svfHeader (renderUnifiedStyledFrame repErr st0)
+             , [svfFooter (renderUnifiedStyledFrame richRep st0{vsSearchActive = True, vsSearchQuery = "Alpha"})]
+             , [svfFooter (renderUnifiedStyledFrame richRep st0{vsStatusNotice = Just "filtered"})]
+             , [svfFooter (renderUnifiedStyledFrame richRep st0{vsBuildCompleted = True, vsFocus = FnModule u1 "Alpha.Core"})]
+             ]
+      forceStyled = sum . map (sum . map (T.length . snd))
+      truncCheck =
+        null (truncateStyledToCols 0 [(RoleChromeText, "hello")])
+          && T.isSuffixOf "…" (plainStyledLine (truncateStyledToCols 5 [(RoleChromeText, "abcdefghij")]))
+          && plainStyledLine (truncateStyledToCols 20 [(RoleChromeText, "hi")]) == "hi"
+      wrapEdgeCheck =
+        wrapStyledLine 10 [] == [[]]
+          && length (wrapStyledLine 5 [(RoleChromeText, "superlongtoken")]) >= 2
+          && length (wrapStyledLine 8 [(RoleChromeText, "aa   "), (RoleDiagError, "bbbbbbbb")]) >= 2
+      coverageBoostOk =
+        all (\ls -> not (null ls) && forceStyled ls >= 0) styledOutputs
+          && all (\ls -> not (null ls) && sum (map T.length ls) >= 0) inspOutputs
+          && truncCheck
+          && wrapEdgeCheck
+      viewStateCovOk =
+        let s1 = applyViewAction richRep VaDown st0
+            s2 = applyViewAction richRep VaUp s1
+            s3 = applyViewAction richRep VaDiagnostics s2
+            s4 = applyViewAction richRep VaHistory s3
+            s5 = applyViewAction richRep VaToggleFailedOnly s4
+            s6 = applyViewAction richRep VaToggleWarnings s5
+            s7 = applyViewAction richRep (VaResize 80 24) s6
+            s8 = applyViewAction richRep VaSearchStart s7
+            s9 = applyViewAction richRep (VaSearchChar 'A') s8
+            s10 = applyViewAction richRep VaSearchBackspace s9
+            s11 = applyViewAction richRep VaSearchAccept s10
+            s12 = applyViewAction richRep VaOpenEditor s11
+            s13 = applyViewAction richRep VaBack s12
+         in vsCols s7 == 80 && vsFocus s3 == FnDiagnostics && vsFocus s4 == FnHistory && not (vsBuildCompleted s13)
       failed = [nm | (nm, ok) <- checks, not ok]
   if null failed
     then pure True

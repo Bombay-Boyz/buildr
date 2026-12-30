@@ -10,7 +10,6 @@ module Buildr.Cli.Build.Stream
   , makeOutputPlan
   , withOptionalTraceSink
   , forwardStderr
-  , readCabalStdout
   , readCabalStdoutWithMeta
   , lookupModule
   , onIpcEvent
@@ -160,14 +159,11 @@ disambiguateLifecyclePayload meta rawLine payload =
             other -> other
 
 -- | Concurrently reads Cabal stdout, streaming to console in plain view and updating lifecycle state.
+-- Consults optional plan metadata to disambiguate multi-component Cabal lifecycle lines
+-- (e.g. @single-demo-0.1.0.0@).
 -- When @nonTtyNoteRef@ is @Just ref@, Cabal's bare @"Up to date"@ line is held back
 -- (so Vision B3 no-op builds stay a single line) and the non-TTY fallback note is
 -- emitted once to @stderr@ on the first substantive output line.
-readCabalStdout :: SanitizePolicy -> Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
-readCabalStdout = readCabalStdoutWithMeta Nothing
-
--- | Variant of 'readCabalStdout' that consults plan metadata to disambiguate
--- multi-component Cabal lifecycle lines (e.g. @single-demo-0.1.0.0@).
 readCabalStdoutWithMeta :: Maybe (IORef (Map UnitId PlanUnit)) -> SanitizePolicy -> Handle -> (Event -> IO ()) -> Handle -> ViewMode -> Maybe (IORef Bool) -> IO ()
 readCabalStdoutWithMeta mMetaRef sanPol humanH handler hOut viewMode nonTtyNoteRef = do
   eof <- hIsEOF hOut
