@@ -78,8 +78,7 @@ import Control.Concurrent.Async
   , poll
   , waitCatch
   )
-import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newMVar, readMVar, withMVar)
-import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
+import Control.Concurrent.MVar (MVar, modifyMVar, modifyMVar_, newEmptyMVar, newMVar, putMVar, readMVar, takeMVar, tryTakeMVar, withMVar)
 import Control.Exception
   ( bracket
   , catch
@@ -87,6 +86,7 @@ import Control.Exception
   , fromException
   , mask_
   , onException
+  , uninterruptibleMask_
   )
 import Control.Monad (filterM, forM_, void, when)
 import Data.Aeson qualified as Aeson
@@ -251,6 +251,53 @@ feedIpcBuffer st0 chunk = go st0 chunk []
                                     | otherwise -> go st'{irLastSeq = Just (eventSeq ev)} rest (ev : acc)
                                   _ -> go st'{irMalformed = irMalformed st' + 1} rest acc
 
+-- | Bounded worker-slot semaphore whose uncontended fast path is
+-- uninterruptible so @cancel (ishAccept h)@ cannot silently drop an already
+-- accepted connection right after @acceptOne@ returns 'Just' (observed on
+-- Windows as 630/640 and 1550/1600 with @acceptTrue + drainTrue == nClients@
+-- and @emptyFirst == 0@). When all slots are full, waiting stays interruptible.
+newtype WorkerSem = WorkerSem (MVar (Int, [MVar ()]))
+
+newWorkerSem :: Int -> IO WorkerSem
+newWorkerSem n = WorkerSem <$> newMVar (n, [])
+
+acquireWorkerSlot :: WorkerSem -> IO ()
+acquireWorkerSlot (WorkerSem m) = do
+  mWait <- uninterruptibleMask_ $ do
+    (avail, waiters) <- takeMVar m
+    if avail > 0
+      then putMVar m (avail - 1, waiters) >> pure Nothing
+      else do
+        w <- newEmptyMVar
+        putMVar m (0, waiters <> [w])
+        pure (Just w)
+  case mWait of
+    Nothing -> pure ()
+    Just w ->
+      takeMVar w
+        `onException` uninterruptibleMask_
+          ( do
+              (avail, waiters) <- takeMVar m
+              -- If releaseWorkerSlot already moved past w and signalled it, return the slot.
+              mTok <- tryTakeMVar w
+              case mTok of
+                Just () ->
+                  case waiters of
+                    (w' : ws') -> putMVar m (avail, ws') >> putMVar w' ()
+                    [] -> putMVar m (avail + 1, [])
+                Nothing -> putMVar m (avail, filter (/= w) waiters)
+          )
+
+releaseWorkerSlot :: WorkerSem -> IO ()
+releaseWorkerSlot (WorkerSem m) = uninterruptibleMask_ (releaseWorkerSlotLocked m)
+
+releaseWorkerSlotLocked :: MVar (Int, [MVar ()]) -> IO ()
+releaseWorkerSlotLocked m = do
+  (avail, waiters) <- takeMVar m
+  case waiters of
+    (w : ws) -> putMVar m (avail, ws) >> putMVar w ()
+    [] -> putMVar m (avail + 1, [])
+
 -- | Starts the IPC server for this session's endpoint, dispatching decoded
 -- events to a callback. Cleans up the listener on setup failure (R-M15).
 startIpcServer :: FilePath -> (Event -> IO ()) -> IO (Either IpcError IpcServerHandle)
@@ -260,7 +307,7 @@ startIpcServer path onEvent = do
     ( do
         stats <- newIORef (IpcStats 0 0 0 0)
         workers <- newMVar Map.empty
-        sem <- newQSem maxIpcWorkers
+        sem <- newWorkerSem maxIpcWorkers
         nextId <- newIORef 0
         failures <- newIORef []
         stopRep <- newMVar Nothing
@@ -282,7 +329,7 @@ startIpcServer path onEvent = do
 -- @workers@ and record synchronous failures into @failures@ so shutdown can
 -- drain active connections cleanly and observe all exceptions.
 spawnWorker ::
-  QSem ->
+  WorkerSem ->
   MVar (Map Word64 (Async WorkerExit)) ->
   IORef Word64 ->
   IORef [WorkerExit] ->
@@ -292,24 +339,28 @@ spawnWorker ::
   IO ()
 spawnWorker sem workers nextId failures stats onEvent c = do
   wid <- atomicModifyIORef' nextId (\i -> (i + 1, i))
-  waitQSem sem `onException` ignoreSync (pcClose c)
+  acquireWorkerSlot sem `onException` ignoreSync (pcClose c)
   -- Hold @workers@ across fork and insert so a fast worker's @cleanupWorker@
   -- (@Map.delete wid@) cannot run before registration and leak the 'Async'.
+  -- Run under 'uninterruptibleMask_' so @cancel (ishAccept h)@ cannot drop an
+  -- already accepted connection while contending on @workers@.
   -- Use '$!' on both insert and delete because 'modifyMVar_' is lazy: without
   -- it the map builds a chain of unevaluated thunks retaining every finished
   -- 'Async' / 'ThreadId' / TSO stack (3.2 GB over 100k connections in B2).
-  modifyMVar_
-    workers
-    ( \m -> do
-        w <-
-          asyncWithUnmask
-            ( \unmask ->
-                unmask (runWorker c) `finally` cleanupWorker wid c
-            )
-            `onException` ignoreSync (pcClose c)
-        pure $! Map.insert wid w m
+  uninterruptibleMask_
+    ( modifyMVar_
+        workers
+        ( \m -> do
+            w <-
+              asyncWithUnmask
+                ( \unmask ->
+                    unmask (runWorker c) `finally` cleanupWorker wid c
+                )
+                `onException` ignoreSync (pcClose c)
+            pure $! Map.insert wid w m
+        )
+        `onException` releaseWorkerSlot sem
     )
-    `onException` signalQSem sem
  where
   runWorker conn =
     ( do
@@ -321,10 +372,10 @@ spawnWorker sem workers nextId failures stats onEvent c = do
         pure outcome
     )
       `catch` (\(_ :: AsyncCancelled) -> pure WorkerCancelled)
-  cleanupWorker wid conn = do
+  cleanupWorker wid conn = uninterruptibleMask_ $ do
     ignoreSync (pcClose conn)
     modifyMVar_ workers (\m -> pure $! Map.delete wid m)
-    signalQSem sem
+    releaseWorkerSlot sem
 
 acceptLoop :: IO () -> IO (Maybe PlatformConn) -> (PlatformConn -> IO ()) -> IO ()
 acceptLoop waitReady acceptOne spawn = loop
