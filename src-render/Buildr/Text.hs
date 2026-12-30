@@ -128,53 +128,44 @@ renderBuildReportTextWithTheme caps theme rep =
 
   c = brCounts rep
   countsLines =
-    [ "Counts: "
-        <> T.pack (show (bcTotal c))
-        <> " total = "
-        <> T.pack (show (bcCompiled c))
-        <> " compiled · "
-        <> T.pack (show (bcUpToDate c))
-        <> " up to date · "
-        <> T.pack (show (bcFailed c))
-        <> " failed · "
-        <> T.pack (show (bcBlocked c))
-        <> " blocked · "
-        <> T.pack (show (bcInterrupted c))
-        <> " interrupted · "
-        <> T.pack (show (bcNotReached c))
-        <> " not reached"
-        <> (if bcCompiling c > 0 then " · " <> T.pack (show (bcCompiling c)) <> " compiling" else "")
-        <> (if bcPending c > 0 then " · " <> T.pack (show (bcPending c)) <> " waiting" else "")
+    [ paint RoleChromeMuted "Counts: "
+        <> paint RoleChromeText (T.pack (show (bcTotal c)) <> " total = ")
+        <> paint (if bcCompiled c > 0 then RoleStateDone else RoleChromeMuted) (T.pack (show (bcCompiled c)) <> " compiled")
+        <> paint RoleChromeMuted (" · " <> T.pack (show (bcUpToDate c)) <> " up to date · ")
+        <> paint (if bcFailed c > 0 then RoleStateFailed else RoleChromeMuted) (T.pack (show (bcFailed c)) <> " failed")
+        <> paint RoleChromeMuted " · "
+        <> paint (if bcBlocked c > 0 then RoleStateBlocked else RoleChromeMuted) (T.pack (show (bcBlocked c)) <> " blocked")
+        <> paint (if bcInterrupted c > 0 then RoleStateOverrun else RoleChromeMuted) (" · " <> T.pack (show (bcInterrupted c)) <> " interrupted")
+        <> paint RoleChromeMuted (" · " <> T.pack (show (bcNotReached c)) <> " not reached")
+        <> (if bcCompiling c > 0 then paint RoleStateCompiling (" · " <> T.pack (show (bcCompiling c)) <> " compiling") else "")
+        <> (if bcPending c > 0 then paint RoleChromeMuted (" · " <> T.pack (show (bcPending c)) <> " waiting") else "")
     ]
 
   critLine = case brCriticalPath rep of
-    CprEmpty -> "Critical path: —"
+    CprEmpty -> paint RoleChromeMuted "Critical path: —"
     CprCyclic cyc ->
-      "Critical path: cycle detected (" <> T.pack (show (length cyc)) <> " modules)"
+      paint RoleDiagWarning ("Critical path: cycle detected (" <> T.pack (show (length cyc)) <> " modules)")
     CprSingle step partial ->
-      "Critical path: "
-        <> formatMsPrecise (cpsWallMs step)
+      paint RoleChromeAccent "Critical path: "
+        <> paint RoleChromeTextStrong (formatMsPrecise (cpsWallMs step))
         <> "   "
-        <> san (unModuleName (cpsModule step))
-        <> if partial then " (partial graph)" else ""
+        <> paint RoleDiagFilename (san (unModuleName (cpsModule step)))
+        <> if partial then paint RoleChromeMuted " (partial graph)" else ""
     CprChain steps totalMs partial dropped ->
-      "Critical path: "
-        <> formatMsPrecise totalMs
+      paint RoleChromeAccent "Critical path: "
+        <> paint RoleChromeTextStrong (formatMsPrecise totalMs)
         <> "   "
-        <> T.intercalate " → " (map (san . unModuleName . cpsModule) steps)
-        <> (if partial then " (partial graph)" else "")
-        <> (if dropped > 0 then " (" <> T.pack (show dropped) <> " invalid edge(s) ignored)" else "")
+        <> paint RoleDiagFilename (T.intercalate " → " (map (san . unModuleName . cpsModule) steps))
+        <> (if partial then paint RoleChromeMuted " (partial graph)" else "")
+        <> (if dropped > 0 then paint RoleChromeMuted (" (" <> T.pack (show dropped) <> " invalid edge(s) ignored)") else "")
 
   slowLine = case brSlowestModule rep of
-    Nothing -> "Slowest: —"
+    Nothing -> paint RoleChromeMuted "Slowest: —"
     Just sm ->
-      "Slowest: "
-        <> san (unUnitId (smUnit sm))
-        <> ":"
-        <> san (unModuleName (smModule sm))
-        <> " "
-        <> formatMsPrecise (smWallMs sm)
-        <> maybe "" (\p -> " (phase work " <> formatMsPrecise p <> ")") (smPhaseWorkMs sm)
+      paint RoleChromeMuted "Slowest: "
+        <> paint RoleChromeText (san (unUnitId (smUnit sm)) <> ":" <> san (unModuleName (smModule sm)) <> " ")
+        <> paint RoleDiagFilename (formatMsPrecise (smWallMs sm))
+        <> maybe "" (\p -> paint RoleChromeMuted (" (phase work " <> formatMsPrecise p <> ")")) (smPhaseWorkMs sm)
 
   analyticsLines = [critLine, slowLine]
 
@@ -258,12 +249,12 @@ renderBuildReportTextWithTheme caps theme rep =
   linkLines =
     if null (brLinking rep)
       then []
-      else "" : "Linking:" : map (\(u, tgt) -> "  " <> san (unUnitId u) <> " → " <> san tgt) (brLinking rep)
+      else "" : paint RoleChromeAccent "Linking:" : map (\(u, tgt) -> paint RoleChromeText ("  " <> san (unUnitId u)) <> paint RoleChromeMuted " → " <> paint RoleDiagFilename (san tgt)) (brLinking rep)
 
   cabalLogLines =
     if null (brCabalLogs rep)
       then []
-      else "" : "Cabal output:" : map (\l -> "  " <> san l) (brCabalLogs rep)
+      else "" : paint RoleChromeAccent "Cabal output:" : map (\l -> paint RoleChromeMuted ("  " <> san l)) (brCabalLogs rep)
 
   anomalyLines =
     let items =
@@ -273,7 +264,7 @@ renderBuildReportTextWithTheme caps theme rep =
                ]
      in if null items
           then []
-          else "" : "Notes / anomalies:" : map (\a -> "  • " <> san a) items
+          else "" : paint RoleDiagWarning "Notes / anomalies:" : map (\a -> paint RoleDiagWarning "  • " <> paint RoleChromeText (san a)) items
 
 -- | True when a build succeeded with zero diagnostics and no modules had to compile.
 isNoOpBuild :: BuildModel -> Bool
@@ -302,22 +293,32 @@ renderSummaryBlock = renderSummaryBlockWithCaps defaultCaps rasikaTheme
 -- | Renders a summary block derived directly from 'BuildReport' so counts,
 -- timings, slowest module, critical path, and diagnostics agree with the live UI.
 renderSummaryBlockWithCaps :: TerminalCaps -> Theme -> BuildModel -> Int64 -> Text
-renderSummaryBlockWithCaps caps _theme model wallNs =
-  let rep = buildReport defaultAnalyticsOptions{aoWallNs = if wallNs > 0 then Just wallNs else Nothing} model
+renderSummaryBlockWithCaps caps theme model wallNs =
+  let useColor = themeName theme /= "plain" && tcColorDepth caps /= DepthMonochrome
+      paint role txt
+        | not useColor || T.null txt = txt
+        | otherwise =
+            let code = renderColorByDepth (tcColorDepth caps) (themeColorOf theme role) role
+             in if T.null code then txt else code <> txt <> "\ESC[0m"
+      rep = buildReport defaultAnalyticsOptions{aoWallNs = if wallNs > 0 then Just wallNs else Nothing} model
       c = brCounts rep
-      bar = renderSegmentedBarWithSet (tcGlyphSet caps) 20 (bcCompiled c + bcUpToDate c) (bcBlocked c) (bcTotal c)
-      body = renderBuildReportText caps rep
+      barRole
+        | bcFailed c > 0 = RoleStateFailed
+        | bcBlocked c > 0 = RoleStateBlocked
+        | otherwise = RoleStateDone
+      bar = paint barRole (renderSegmentedBarWithSet (tcGlyphSet caps) 20 (bcCompiled c + bcUpToDate c) (bcBlocked c) (bcTotal c))
+      body = renderBuildReportTextWithTheme caps theme rep
       cancelNote =
         case brFinality rep of
-          FinalCancelled -> ["Build was cancelled."]
-          FinalInterrupted -> ["Build was interrupted."]
+          FinalCancelled -> [paint RoleStateBlocked "Build was cancelled."]
+          FinalInterrupted -> [paint RoleStateOverrun "Build was interrupted."]
           _ -> []
       firstErrLine =
         case [p | g <- brDiagnostics rep, let p = dgPayload g, diagSeverity p == SeverityError] of
           (d : _) ->
             let loc = spanLocation (diagSpan d)
                 codeTxt = maybe "" (\cd -> " [" <> ghcCode cd <> "]") (diagCode d)
-             in ["First error: " <> san loc <> codeTxt]
+             in [paint RoleDiagError "First error: " <> paint RoleDiagFilename (san loc) <> paint RoleDiagCode codeTxt]
           [] -> []
       failedPkgs =
         [ san (unPackageName (uiPackage u))
@@ -326,7 +327,7 @@ renderSummaryBlockWithCaps caps _theme model wallNs =
         ]
       nextStepLine =
         case failedPkgs of
-          (pkg : _) -> ["Next steps: Run 'buildr build " <> pkg <> " --keep-going'"]
+          (pkg : _) -> [paint RoleDiagHelp ("Next steps: Run 'buildr build " <> pkg <> " --keep-going'")]
           [] -> []
       storeLogLines =
         concatMap

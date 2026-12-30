@@ -15,6 +15,7 @@ module Buildr.Cli.Args
   , CliBuildOpts (..)
   , defaultCliBuildOpts
   , WatchOpts (..)
+  , TestOpts (..)
   , WhyOpts (..)
   , ReplayOpts (..)
   , TimelineOpts (..)
@@ -181,12 +182,19 @@ data TimelineOpts = TimelineOpts
   }
   deriving stock (Eq, Show)
 
+data TestOpts = TestOpts
+  { testTheme :: !(Maybe String)
+  , testCabalArgs :: ![String]
+  }
+  deriving stock (Eq, Show)
+
 newtype StatsOpts = StatsOpts (Maybe FilePath) deriving stock (Eq, Show)
 newtype ThemeOpts = ThemeOpts [String] deriving stock (Eq, Show)
 
 -- | Top-level CLI command representation.
 data Command
   = CmdBuild !CliBuildOpts
+  | CmdTest !TestOpts
   | CmdWatch !WatchOpts
   | CmdWhy !WhyOpts
   | CmdReplay !ReplayOpts
@@ -325,6 +333,7 @@ commandParser = hsubparser subcmds
   subcmds =
     mconcat
       [ command "build" (info ((CmdBuild <$> buildOptsParser) <**> helper) (progDesc "Compile Haskell targets with live rendering"))
+      , command "test" (info ((CmdTest . parseTestOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Run cabal test suites with buildr theme styling"))
       , command "watch" (info ((CmdWatch . WatchOpts <$> many (strArgument (metavar "ARGS..."))) <**> helper) (progDesc "Continuous rebuild on file modification (zen view by default)"))
       , command "why" (info ((CmdWhy <$> whyOptsParser) <**> helper) (progDesc "Explain rebuild reasons and inspect interface diffs"))
       , command "replay" (info ((CmdReplay <$> replayOptsParser) <**> helper) (progDesc "Replay a recorded Event Protocol v1 JSON log trace"))
@@ -457,6 +466,9 @@ partitionCliArgs isPlugin args = case args of
     "build"
       | "--help" `elem` rest || "-h" `elem` rest -> InvokeHelp (Just "build")
       | otherwise -> parseAsBuild rest
+    "test"
+      | "--help" `elem` rest || "-h" `elem` rest -> InvokeHelp (Just "test")
+      | otherwise -> InvokeCommand (CmdTest (parseTestOpts rest))
     "watch"
       | "--help" `elem` rest || "-h" `elem` rest -> InvokeHelp (Just "watch")
       | otherwise -> InvokeCommand (CmdWatch (WatchOpts rest))
@@ -503,6 +515,18 @@ partitionCliArgs isPlugin args = case args of
             let (msg, _) = renderFailure failure (if isPlugin then "cabal buildr" else "buildr build")
              in InvokeFailure (T.pack msg)
           CompletionInvoked _ -> InvokeHelp (Just "build")
+
+parseTestOpts :: [String] -> TestOpts
+parseTestOpts = go Nothing []
+ where
+  go mTh acc [] = TestOpts mTh (reverse acc)
+  go _ acc ("--no-color" : xs) = go (Just "plain") acc xs
+  go _ acc ("--theme" : t : xs) = go (Just t) acc xs
+  go mTh acc (x : xs)
+    | Just t <- stripPrefixEq "--theme=" x = go (Just t) acc xs
+    | otherwise = go mTh (x : acc) xs
+  stripPrefixEq p s =
+    if p `isPrefixOf` s then Just (drop (length p) s) else Nothing
 
 -- | Rejects identical @--record@ and @--json@ sink paths (stripping leading @./@).
 validateTraceTargets :: Maybe FilePath -> Maybe FilePath -> Either ConfigError ()

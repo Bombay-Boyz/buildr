@@ -54,9 +54,11 @@ import Buildr.Model (BuildFinality (..))
 import Buildr.Terminal.Sanitize (SanitizePolicy (StripAll), sanitize, unSafeText)
 import Buildr.Theme (SemanticRole (..))
 import Buildr.View.State
-  ( FocusNode (..)
+  ( ActivePane (..)
+  , FocusNode (..)
   , TreeRow (..)
   , ViewState (..)
+  , isLeafFocus
   , visibleTreeRows
   )
 import Buildr.Width (charCellWidth, visibleWidth)
@@ -94,6 +96,8 @@ data StyledViewFrame = StyledViewFrame
   { svfHeader :: ![StyledLine]
   , svfTree :: ![(FocusNode, StyledLine, Bool)]
   , svfInspector :: ![StyledLine]
+  , svfInspectorRows :: ![(StyledLine, Bool, Bool)]
+  -- ^ Inspector lines tagged with @(line, isHighlighted, isLeaf)@.
   , svfFooter :: !StyledLine
   , svfSideBySide :: !Bool
   }
@@ -218,12 +222,14 @@ renderUnifiedStyledFrame rep st =
   let sideBySide = vsCols st >= 100
       header = renderHeaderStyled rep st
       tree = renderTreeStyled rep st
-      inspector = renderInspectorStyled rep st
-      footer = renderFooterStyled st
+      inspRows = renderInspectorStyledRows rep st
+      inspector = map (\(l, _, _) -> l) inspRows
+      footer = renderFooterStyled rep st
    in StyledViewFrame
         { svfHeader = header
         , svfTree = tree
         , svfInspector = inspector
+        , svfInspectorRows = inspRows
         , svfFooter = footer
         , svfSideBySide = sideBySide
         }
@@ -460,18 +466,47 @@ renderTreeStyled rep st =
           focused = vsFocus st == FnModule uid mn
        in (FnModule uid mn, chunks, focused)
 
-renderInspectorStyled :: BuildReport -> ViewState -> [StyledLine]
-renderInspectorStyled rep st = case vsFocus st of
-  FnBuild -> renderBuildOverview rep
-  FnGraph -> renderGraphInspector rep
-  FnCriticalPath -> renderCriticalPathInspector rep
-  FnDiagnostics -> renderDiagnosticsList rep st
-  FnHistory -> renderHistoryInspector rep
-  FnUnit uid -> renderUnitInspector rep uid
-  FnModule uid mn -> renderModuleInspector rep uid mn
-  FnPhase uid mn ph -> renderPhaseInspector rep uid mn ph
-  FnDiagnostic dId -> renderDiagnosticInspector rep dId
-  FnSource uid mn dId -> renderSourceInspector rep uid mn dId
+renderInspectorStyledRows :: BuildReport -> ViewState -> [(StyledLine, Bool, Bool)]
+renderInspectorStyledRows rep st =
+  let active = vsActivePane st == PaneInspector
+      selIdx = vsInspectorIdx st
+      plain ln = (ln, False, False)
+      sel i ln = (ln, active && i == selIdx, False)
+      leafLn ln = (ln, active, True)
+   in case vsFocus st of
+        FnBuild -> renderBuildOverviewRows rep active selIdx
+        FnGraph -> renderGraphInspectorRows rep active selIdx
+        FnCriticalPath -> renderCriticalPathInspectorRows rep active selIdx
+        FnDiagnostics -> renderDiagnosticsListRows rep st active selIdx
+        FnHistory -> case renderHistoryInspector rep of
+          (h : rest) -> leafLn h : map plain rest
+          [] -> []
+        FnUnit uid -> renderUnitInspectorRows rep uid active selIdx
+        FnModule uid mn -> renderModuleInspectorRows rep uid mn active selIdx
+        FnPhase uid mn ph -> case renderPhaseInspector rep uid mn ph of
+          (h : rest) -> leafLn h : map plain rest <> [plain [], plain (seg RoleChromeMuted "End of drill-down (Esc/← to go back)")]
+          [] -> []
+        FnDiagnostic dId ->
+          let base = renderDiagnosticInspector rep dId
+           in if isLeafFocus rep st
+                then case base of
+                  (h : rest) -> leafLn h : map plain rest <> [plain [], plain (seg RoleChromeMuted "End of drill-down (Esc/← to go back)")]
+                  [] -> []
+                else map plain base <> [plain [], sel 0 (seg RoleChromeAccent "→ Open source excerpt")]
+        FnSource uid mn dId -> case renderSourceInspector rep uid mn dId of
+          (h : rest) -> leafLn h : map plain rest <> [plain [], plain (seg RoleChromeMuted "End of drill-down (Esc/← to go back)")]
+          [] -> []
+
+renderBuildOverviewRows :: BuildReport -> Bool -> Int -> [(StyledLine, Bool, Bool)]
+renderBuildOverviewRows rep active selIdx =
+  let navItems =
+        [ seg RoleChromeAccent "→ " <> seg RoleChromeText "Package graph"
+        , seg RoleChromeAccent "→ " <> seg RoleChromeText "Diagnostics (" <> seg RoleChromeText (T.pack (show (length (brDiagnostics rep)))) <> seg RoleChromeText ")"
+        , seg RoleChromeAccent "→ " <> seg RoleChromeText "Build history"
+        ]
+          <> [seg RoleChromeAccent "→ " <> seg RoleChromeText "Critical path" | case brCriticalPath rep of CprEmpty -> False; _ -> True]
+      navRows = [(ln, active && i == selIdx, False) | (i, ln) <- zip [0 :: Int ..] navItems]
+   in map (\l -> (l, False, False)) (renderBuildOverview rep) <> (([], False, False) : navRows)
 
 kvLine :: Text -> Text -> StyledLine
 kvLine k v = seg RoleChromeMuted k <> seg RoleChromeText v
@@ -508,8 +543,8 @@ renderBuildOverview rep =
            else [] : seg RoleChromeAccent "Cabal output" : map (\l -> seg RoleChromeMuted ("  " <> san l)) (take 8 (brCabalLogs rep))
        )
 
-renderGraphInspector :: BuildReport -> [StyledLine]
-renderGraphInspector rep =
+renderGraphInspectorRows :: BuildReport -> Bool -> Int -> [(StyledLine, Bool, Bool)]
+renderGraphInspectorRows rep active selIdx =
   let units = brUnits rep
       localUnits = [u | u <- units, not (null (urModules u))]
       shownUnits = if null localUnits then units else localUnits
@@ -517,6 +552,9 @@ renderGraphInspector rep =
       depSet = Set.fromList [d | u <- shownUnits, d <- urDependencies u, Map.member d unitMap]
       roots = [u | u <- shownUnits, Set.notMember (urId u) depSet]
       startNodes = if null roots then shownUnits else roots
+      selUnit = case drop (max 0 selIdx) shownUnits of
+        (u : _) | active -> Just (urId u)
+        _ -> Nothing
       graphTag = if brGraphComplete rep then "complete" else "partial (source/ghc scan; intra-unit)"
       header =
         seg RoleChromeAccent ("Package graph (" <> T.pack (show (length shownUnits)) <> " units · " <> graphTag <> ")")
@@ -537,10 +575,10 @@ renderGraphInspector rep =
         let branch = if isLast then "└── " else "├── "
             nextPrefix = prefix <> if isLast then "    " else "│   "
          in case Map.lookup uid unitMap of
-              Nothing -> [seg RoleChromeMuted (prefix <> branch <> san (unUnitId uid))]
+              Nothing -> [(seg RoleChromeMuted (prefix <> branch <> san (unUnitId uid)), Nothing)]
               Just u
                 | Set.member uid visited ->
-                    [seg RoleChromeMuted (prefix <> branch) <> seg RoleSynFunction (san (unPackageName (urPackage u))) <> seg RoleDiagWarning " (cycle)"]
+                    [(seg RoleChromeMuted (prefix <> branch) <> seg RoleSynFunction (san (unPackageName (urPackage u))) <> seg RoleDiagWarning " (cycle)", Just uid)]
                 | otherwise ->
                     let visited' = Set.insert uid visited
                         localDeps = [d | d <- urDependencies u, Map.member d unitMap]
@@ -548,7 +586,7 @@ renderGraphInspector rep =
                         extNote = [seg RoleChromeMuted ("  (+" <> T.pack (show extCount) <> " ext)") | extCount > 0]
                         nodeLine = seg RoleChromeMuted (prefix <> branch) <> renderUnitLabel u <> concat extNote
                         childLines = concat [goTree visited' nextPrefix (i == length localDeps - 1) d | (i, d) <- zip [0 :: Int ..] localDeps]
-                     in nodeLine : childLines
+                     in (nodeLine, Just uid) : childLines
       body =
         concatMap
           ( \u ->
@@ -558,40 +596,51 @@ renderGraphInspector rep =
                   rootLine = renderUnitLabel u <> extNote
                   visited0 = Set.singleton (urId u)
                   children = concat [goTree visited0 "" (i == length localDeps - 1) d | (i, d) <- zip [0 :: Int ..] localDeps]
-               in rootLine : children
+               in (rootLine, Just (urId u)) : children
           )
           (take 20 startNodes)
+      markFirst _ [] = []
+      markFirst marked ((ln, mUid) : rest) =
+        let hit = not marked && isJustEq mUid selUnit
+         in (ln, hit, False) : markFirst (marked || hit) rest
+      isJustEq (Just a) (Just b) = a == b
+      isJustEq _ _ = False
    in if null shownUnits
-        then [header, seg RoleChromeMuted "No units discovered yet (—)."]
-        else header : take 120 body
+        then [(header, False, False), (seg RoleChromeMuted "No units discovered yet (—).", False, False)]
+        else (header, False, False) : markFirst False (take 120 body)
 
-renderCriticalPathInspector :: BuildReport -> [StyledLine]
-renderCriticalPathInspector rep = case brCriticalPath rep of
-  CprEmpty -> [seg RoleChromeAccent "Critical path", seg RoleChromeMuted "No measured modules yet (—)."]
+renderCriticalPathInspectorRows :: BuildReport -> Bool -> Int -> [(StyledLine, Bool, Bool)]
+renderCriticalPathInspectorRows rep active selIdx = case brCriticalPath rep of
+  CprEmpty -> [(seg RoleChromeAccent "Critical path", active, True), (seg RoleChromeMuted "No measured modules yet (—).", False, False)]
   CprCyclic cyc ->
-    seg RoleDiagWarning "Critical path — cycle detected"
-      : map (\(u, m) -> seg RoleChromeText ("  " <> san (unUnitId u) <> ":" <> san (unModuleName m))) (take 20 cyc)
+    (seg RoleDiagWarning "Critical path — cycle detected", active, True)
+      : [(seg RoleChromeText ("  " <> san (unUnitId u) <> ":" <> san (unModuleName m)), False, False) | (u, m) <- take 20 cyc]
   CprSingle s partial ->
-    [ seg RoleChromeAccent "Critical path (single measured module)" <> (if partial then seg RoleChromeMuted " · partial graph" else [])
-    , seg RoleChromeText ("  " <> san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  ") <> seg RoleDiagFilename (formatMsPrecise (cpsWallMs s))
+    [ (seg RoleChromeAccent "Critical path (single measured module)" <> (if partial then seg RoleChromeMuted " · partial graph" else []), False, False)
+    , (seg RoleChromeText ("  " <> san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  ") <> seg RoleDiagFilename (formatMsPrecise (cpsWallMs s)), active && selIdx == 0, False)
     ]
   CprChain steps totalMs partial dropped ->
-    [ seg RoleChromeAccent "Critical path  " <> seg RoleChromeTextStrong (formatMsPrecise totalMs) <> (if partial then seg RoleChromeMuted " (partial graph)" else [])
-    , seg RoleChromeMuted (if dropped > 0 then "Invalid edges ignored: " <> T.pack (show dropped) else "All chain edges measured (estimates excluded)")
+    [ (seg RoleChromeAccent "Critical path  " <> seg RoleChromeTextStrong (formatMsPrecise totalMs) <> (if partial then seg RoleChromeMuted " (partial graph)" else []), False, False)
+    , (seg RoleChromeMuted (if dropped > 0 then "Invalid edges ignored: " <> T.pack (show dropped) else "All chain edges measured (estimates excluded)"), False, False)
     ]
-      <> map (\s -> seg RoleDiagFilename "  → " <> seg RoleChromeText (san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  ") <> seg RoleDiagFilename (formatMsPrecise (cpsWallMs s))) steps
+      <> [ ( seg RoleDiagFilename "  → " <> seg RoleChromeText (san (unUnitId (cpsUnit s)) <> ":" <> san (unModuleName (cpsModule s)) <> "  ") <> seg RoleDiagFilename (formatMsPrecise (cpsWallMs s))
+           , active && i == selIdx
+           , False
+           )
+         | (i, s) <- zip [0 :: Int ..] steps
+         ]
 
-renderDiagnosticsList :: BuildReport -> ViewState -> [StyledLine]
-renderDiagnosticsList rep st =
+renderDiagnosticsListRows :: BuildReport -> ViewState -> Bool -> Int -> [(StyledLine, Bool, Bool)]
+renderDiagnosticsListRows rep st active selIdx =
   let ds =
         if vsShowWarnings st
           then brDiagnostics rep
           else filter (\g -> diagSeverity (dgPayload g) /= SeverityWarning) (brDiagnostics rep)
    in if null ds
-        then [seg RoleChromeAccent "Diagnostics", seg RoleChromeMuted "None recorded."]
+        then [(seg RoleChromeAccent "Diagnostics", active, True), (seg RoleChromeMuted "None recorded.", False, False)]
         else
-          seg RoleChromeAccent ("Diagnostics (" <> T.pack (show (length ds)) <> ")")
-            : map formatDiagSummary ds
+          (seg RoleChromeAccent ("Diagnostics (" <> T.pack (show (length ds)) <> ")"), False, False)
+            : [(formatDiagSummary g, active && i == selIdx, False) | (i, g) <- zip [0 :: Int ..] ds]
  where
   formatDiagSummary g =
     let p = dgPayload g
@@ -616,28 +665,48 @@ renderHistoryInspector rep =
           ]
             <> map (\ms -> seg RoleChromeText ("  " <> formatMsPrecise ms)) (reverse (take 10 (reverse pos)))
 
-renderUnitInspector :: BuildReport -> UnitId -> [StyledLine]
-renderUnitInspector rep uid = case find (\u -> urId u == uid) (brUnits rep) of
-  Nothing -> [seg RoleChromeAccent "Unit", seg RoleChromeMuted "Not found."]
+renderUnitInspectorRows :: BuildReport -> UnitId -> Bool -> Int -> [(StyledLine, Bool, Bool)]
+renderUnitInspectorRows rep uid active selIdx = case find (\u -> urId u == uid) (brUnits rep) of
+  Nothing -> [(seg RoleChromeAccent "Unit", active, True), (seg RoleChromeMuted "Not found.", False, False)]
   Just u ->
-    [ seg RoleChromeTextStrong (san (unPackageName (urPackage u)) <> maybe "" (\v -> "-" <> san v) (urVersion u))
-        <> maybe [] (\k -> seg RoleChromeMuted (" · " <> san k)) (urComponent u)
-    , kvLine "Unit id  " (san (unUnitId (urId u)))
-    , kvLine "Wall     " (maybe "—" formatMsPrecise (urWallMs u))
-    , kvLine "Modules  " (T.pack (show (length (urModules u))))
-    , kvLine "Graph    " (if urGraphComplete u then "complete" else "partial")
-    , kvLine "Rebuild  " (maybe "—" san (urRebuildReason u))
-    ]
-      <> ( if null (urDependencies u)
-             then [kvLine "Deps     " "none"]
-             else seg RoleChromeAccent "Deps" : map (\d -> seg RoleChromeMuted ("  " <> san (unUnitId d))) (take 12 (urDependencies u))
-         )
+    let plain ln = (ln, False, False)
+        mods = urModules u
+        maxModMs = foldl' max 1 [ms | m <- mods, MsvCompiled <- [mrState m], Just ms <- [mrWallMs m], ms > 0]
+        hdr =
+          [ seg RoleChromeTextStrong (san (unPackageName (urPackage u)) <> maybe "" (\v -> "-" <> san v) (urVersion u))
+              <> maybe [] (\k -> seg RoleChromeMuted (" · " <> san k)) (urComponent u)
+          , kvLine "Unit id  " (san (unUnitId (urId u)))
+          , kvLine "Wall     " (maybe "—" formatMsPrecise (urWallMs u))
+          , kvLine "Modules  " (T.pack (show (length mods)))
+          , kvLine "Graph    " (if urGraphComplete u then "complete" else "partial")
+          , kvLine "Rebuild  " (maybe "—" san (urRebuildReason u))
+          ]
+        modRows =
+          if null mods
+            then [plain (seg RoleChromeMuted "Modules —")]
+            else
+              plain (seg RoleChromeAccent "Modules (Enter to inspect)")
+                : [ ( seg (moduleStateRole (mrState m)) (moduleStateGlyph (mrState m))
+                        <> seg RoleChromeText (" " <> san (unModuleName (mrName m)) <> "  ")
+                        <> renderModuleMiniBar 6 maxModMs m
+                        <> seg RoleSynComment (" " <> maybe "—" formatMsPrecise (mrWallMs m))
+                    , active && i == selIdx
+                    , False
+                    )
+                  | (i, m) <- zip [0 :: Int ..] mods
+                  ]
+        depRows =
+          if null (urDependencies u)
+            then [plain (kvLine "Deps     " "none")]
+            else plain (seg RoleChromeAccent "Deps") : map (\d -> plain (seg RoleChromeMuted ("  " <> san (unUnitId d)))) (take 12 (urDependencies u))
+     in map plain hdr <> [plain []] <> modRows <> [plain []] <> depRows
 
-renderModuleInspector :: BuildReport -> UnitId -> ModuleName -> [StyledLine]
-renderModuleInspector rep uid mn = case findMod rep uid mn of
-  Nothing -> [seg RoleChromeAccent "Module", seg RoleChromeMuted "Not found."]
+renderModuleInspectorRows :: BuildReport -> UnitId -> ModuleName -> Bool -> Int -> [(StyledLine, Bool, Bool)]
+renderModuleInspectorRows rep uid mn active selIdx = case findMod rep uid mn of
+  Nothing -> [(seg RoleChromeAccent "Module", active, True), (seg RoleChromeMuted "Not found.", False, False)]
   Just mr ->
-    let wallTxt = maybe "—" (\ms -> formatMsPrecise ms <> if mrWallIsLive mr then " (elapsed)" else " (observed)") (mrWallMs mr)
+    let plain ln = (ln, False, False)
+        wallTxt = maybe "—" (\ms -> formatMsPrecise ms <> if mrWallIsLive mr then " (elapsed)" else " (observed)") (mrWallMs mr)
         phaseTxt = maybe "—" (\ms -> formatMsPrecise ms <> " (reported)") (mrPhaseWorkMs mr)
         allocTxt = maybe "—" formatAllocBytes (mrAllocBytes mr)
         histSpark = renderBuildSparkline (mrHistoryMs mr)
@@ -646,41 +715,54 @@ renderModuleInspector rep uid mn = case findMod rep uid mn of
             then kvLine "History  " "—"
             else seg RoleChromeMuted "History  " <> seg RoleChromeAccent histSpark <> seg RoleChromeMuted (" (" <> T.pack (show (length (mrHistoryMs mr))) <> " runs)")
         stRole = moduleStateRole (mrState mr)
-     in [ seg RoleChromeTextStrong (san (unModuleName (mrName mr)) <> "   ")
-            <> seg stRole (moduleStateGlyph (mrState mr) <> " " <> san (moduleStateLabel (mrState mr)))
-        , seg RoleChromeMuted (san (unUnitId (mrUnit mr)))
-            <> if null (mrSourcePath mr) then [] else seg RoleChromeMuted " · " <> seg RoleDiagFilename (san (T.pack (mrSourcePath mr)))
-        , []
-        , seg RoleChromeMuted "Wall " <> seg RoleChromeText wallTxt <> seg RoleChromeMuted "   Phase work " <> seg RoleChromeText phaseTxt <> seg RoleChromeMuted "   Alloc " <> seg RoleChromeText allocTxt
-        , kvLine "Last phase  " (maybe "—" (\p -> "last: " <> san p) (mrLastPhase mr))
-        , seg RoleChromeMuted "Imports " <> seg RoleChromeText (T.pack (show (length (mrImports mr)))) <> seg RoleChromeMuted "   Imported by " <> seg RoleChromeText (T.pack (show (length (mrImportedBy mr))))
-        , seg RoleChromeMuted "Diagnostics  "
-            <> seg (if null (mrDiagnostics mr) then RoleChromeText else RoleDiagError) (T.pack (show (length (mrDiagnostics mr))))
-            <> seg RoleChromeMuted "   Blocks "
-            <> seg (if mrBlocksCount mr > 0 then RoleStateBlocked else RoleChromeText) (T.pack (show (mrBlocksCount mr)))
-            <> seg RoleChromeMuted " module(s) (derived)"
-        , histLine
-        ]
-          <> ( if null (mrPhases mr)
-                 then [seg RoleChromeMuted "Phases —"]
-                 else
-                   let shown = take 8 (mrPhases mr)
-                       nameW = min 22 (foldl' max 1 (map (T.length . san . prName) shown))
-                       maxUs = foldl' max 1 (map phaseDurationUs shown)
-                       fmtPhase p =
-                         let rawNm = san (prName p)
-                             clipped = if T.length rawNm > nameW then T.take (nameW - 1) rawNm <> "…" else rawNm
-                             nm = T.justifyLeft nameW ' ' clipped
-                             bar = renderPhaseBar 10 (phaseDurationUs p) maxUs
-                          in seg RolePhaseTypecheck ("  " <> nm <> "  ")
-                               <> bar
-                               <> seg RoleChromeMuted ("  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p))
-                    in seg RoleChromeAccent "Phases (Enter to inspect)" : map fmtPhase shown
-             )
-          <> ( if null (mrDiagnostics mr)
-                 then []
-                 else [] : seg RoleChromeAccent "Diagnostics" : concatMap renderCompactDiag (take 3 (mrDiagnostics mr))
-             )
+        diags = mrDiagnostics mr
+        nDiags = length diags
+        phases = mrPhases mr
+        hdr =
+          [ seg RoleChromeTextStrong (san (unModuleName (mrName mr)) <> "   ")
+              <> seg stRole (moduleStateGlyph (mrState mr) <> " " <> san (moduleStateLabel (mrState mr)))
+          , seg RoleChromeMuted (san (unUnitId (mrUnit mr)))
+              <> if null (mrSourcePath mr) then [] else seg RoleChromeMuted " · " <> seg RoleDiagFilename (san (T.pack (mrSourcePath mr)))
+          , []
+          , seg RoleChromeMuted "Wall " <> seg RoleChromeText wallTxt <> seg RoleChromeMuted "   Phase work " <> seg RoleChromeText phaseTxt <> seg RoleChromeMuted "   Alloc " <> seg RoleChromeText allocTxt
+          , kvLine "Last phase  " (maybe "—" (\p -> "last: " <> san p) (mrLastPhase mr))
+          , seg RoleChromeMuted "Imports " <> seg RoleChromeText (T.pack (show (length (mrImports mr)))) <> seg RoleChromeMuted "   Imported by " <> seg RoleChromeText (T.pack (show (length (mrImportedBy mr))))
+          , seg RoleChromeMuted "Diagnostics  "
+              <> seg (if null diags then RoleChromeText else RoleDiagError) (T.pack (show nDiags))
+              <> seg RoleChromeMuted "   Blocks "
+              <> seg (if mrBlocksCount mr > 0 then RoleStateBlocked else RoleChromeText) (T.pack (show (mrBlocksCount mr)))
+              <> seg RoleChromeMuted " module(s) (derived)"
+          , histLine
+          ]
+        diagRows =
+          if null diags
+            then []
+            else
+              plain []
+                : plain (seg RoleChromeAccent "Diagnostics (Enter for source)")
+                : concat
+                  [ case renderCompactDiag g of
+                      (dHdr : dRest) -> (dHdr, active && i == selIdx, False) : map plain dRest
+                      [] -> []
+                  | (i, g) <- zip [0 :: Int ..] diags
+                  ]
+        phaseRows =
+          if null phases
+            then [plain (seg RoleChromeMuted "Phases —")]
+            else
+              let nameW = min 22 (foldl' max 1 (map (T.length . san . prName) phases))
+                  maxUs = foldl' max 1 (map phaseDurationUs phases)
+                  fmtPhase p =
+                    let rawNm = san (prName p)
+                        clipped = if T.length rawNm > nameW then T.take (nameW - 1) rawNm <> "…" else rawNm
+                        nm = T.justifyLeft nameW ' ' clipped
+                        bar = renderPhaseBar 10 (phaseDurationUs p) maxUs
+                     in seg RolePhaseTypecheck ("  " <> nm <> "  ")
+                          <> bar
+                          <> seg RoleChromeMuted ("  " <> formatPhaseTime (prTimeMs p) (prTimeUs p) <> "  " <> formatAllocBytes (prAllocBytes p))
+               in plain (seg RoleChromeAccent "Phases (Enter to inspect)")
+                    : [(fmtPhase p, active && (nDiags + i) == selIdx, False) | (i, p) <- zip [0 :: Int ..] phases]
+     in map plain hdr <> diagRows <> [plain []] <> phaseRows
 
 renderCompactDiag :: DiagnosticGroup -> [StyledLine]
 renderCompactDiag g =
@@ -833,8 +915,8 @@ findMod rep uid mn = do
   u <- find (\ur -> urId ur == uid) (brUnits rep)
   find (\mr -> mrName mr == mn) (urModules u)
 
-renderFooterStyled :: ViewState -> StyledLine
-renderFooterStyled st
+renderFooterStyled :: BuildReport -> ViewState -> StyledLine
+renderFooterStyled rep st
   | vsSearchActive st =
       truncateStyledToCols
         cols
@@ -845,9 +927,14 @@ renderFooterStyled st
   | Just msg <- vsStatusNotice st =
       fitFooterStyled cols (seg RoleChromeAccent (san msg) <> seg RoleChromeMuted " · ") fullItems compactItems
   | otherwise =
-      fitFooterStyled cols (if vsBuildCompleted st then seg RoleChromeAccent "[finished]  " else []) fullItems compactItems
+      fitFooterStyled cols prefix fullItems compactItems
  where
   cols = max 1 (vsCols st)
+  isLeaf = vsActivePane st == PaneInspector && isLeafFocus rep st
+  prefix
+    | isLeaf = seg RoleDiagAdvice "[end]  "
+    | vsBuildCompleted st = seg RoleChromeAccent "[finished]  "
+    | otherwise = []
   hasEdit = case vsFocus st of
     FnSource{} -> True
     FnDiagnostic _ -> True
@@ -855,11 +942,12 @@ renderFooterStyled st
     _ -> False
   keyHint k lbl = seg RoleChromeAccent k <> seg RoleChromeMuted lbl
   fullItems =
-    [keyHint "↑↓" " move", keyHint "→" " open", keyHint "←" " back"]
+    [keyHint "↑↓" " move", keyHint "Tab" " pane", keyHint "Enter" " drill", keyHint "Esc" " back"]
+      <> [keyHint "Space" " fold" | vsActivePane st == PaneTree, FnUnit _ <- [vsFocus st]]
       <> [keyHint "e" " edit" | hasEdit]
-      <> [keyHint "n" " next error", keyHint "g" " graph", keyHint "c" " critical path", keyHint "d" " diags", keyHint "h" " history", keyHint "/" " find", keyHint "f" " failed", keyHint "q" " quit"]
+      <> [keyHint "n" " err", keyHint "g" " graph", keyHint "c" " path", keyHint "d" " diag", keyHint "h" " hist", keyHint "/" " find", keyHint "f" " fail", keyHint "q" " quit"]
   compactItems =
-    [seg RoleChromeAccent "↑↓", keyHint "→" " open", keyHint "←" " back"]
+    [seg RoleChromeAccent "↑↓", keyHint "Tab" " pane", keyHint "↵" " in", keyHint "←" " back"]
       <> [keyHint "e" " edit" | hasEdit]
       <> [keyHint "n" " err", keyHint "g" " graph", keyHint "c" " path", keyHint "d" " diag", keyHint "h" " hist", keyHint "/" " find", keyHint "f" " fail", keyHint "q" " quit"]
 

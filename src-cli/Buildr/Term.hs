@@ -63,7 +63,8 @@ import Buildr.View.Render
   , wrapStyledLine
   )
 import Buildr.View.State
-  ( FocusNode
+  ( ActivePane (..)
+  , FocusNode
   , ViewAction (..)
   , ViewState (..)
   , applyViewAction
@@ -123,11 +124,17 @@ inspRoleAttr r = attrName ("insp." <> T.unpack (roleLabel r))
 focusRoleAttr :: SemanticRole -> AttrName
 focusRoleAttr r = attrName ("focus." <> T.unpack (roleLabel r))
 
+leafFocusRoleAttr :: SemanticRole -> AttrName
+leafFocusRoleAttr r = attrName ("leaf." <> T.unpack (roleLabel r))
+
 inspBgAttrName :: AttrName
 inspBgAttrName = attrName "insp.bg"
 
 focusBgAttrName :: AttrName
 focusBgAttrName = attrName "focus.bg"
+
+leafFocusBgAttrName :: AttrName
+leafFocusBgAttrName = attrName "leaf.bg"
 
 focusedAttrName :: AttrName
 focusedAttrName = attrName "focused"
@@ -205,12 +212,21 @@ buildThemeAttrMap theme depth
         , (inspRoleAttr RoleChromeTextStrong, withStyle defAttr bold)
         , (focusedAttrName, withStyle defAttr standout)
         , (focusBgAttrName, withStyle defAttr standout)
+        , (leafFocusBgAttrName, withStyle (withStyle defAttr standout) bold)
         ]
   | otherwise =
       let hasBg = depth == DepthTrueColor24 || depth == DepthPalette256
           bgCol = if hasBg then toVtyColor depth RoleChromeBackground (themeBackground theme) else Nothing
           surfCol = if hasBg then toVtyColor depth RoleChromeSurface (themeColorOf theme RoleChromeSurface) else Nothing
           raisedCol = if hasBg then toVtyColor depth RoleChromeRaised (themeColorOf theme RoleChromeRaised) else Nothing
+          leafBgCol =
+            if hasBg
+              then
+                let RgbColor br bg bb = themeColorOf theme RoleChromeRaised
+                    RgbColor ar ag ab = themeColorOf theme RoleDiagAdvice
+                    mix x y = max 0 (min 255 ((x * 3 + y) `div` 4))
+                 in toVtyColor depth RoleChromeRaised (RgbColor (mix br ar) (mix bg ag) (mix bb ab))
+              else Nothing
           fgBase = toVtyColor depth RoleChromeText (themeColorOf theme RoleChromeText)
           baseAttr = applyBg bgCol (applyFg fgBase defAttr)
           inspBaseAttr = applyBg surfCol (applyFg fgBase defAttr)
@@ -218,6 +234,10 @@ buildThemeAttrMap theme depth
             if hasBg
               then applyBg raisedCol (applyFg fgBase defAttr)
               else withStyle baseAttr standout
+          leafBaseAttr =
+            if hasBg
+              then applyBg leafBgCol (applyFg fgBase defAttr)
+              else withStyle (withStyle baseAttr standout) bold
           roleEntry attrFn bAttr role =
             let fg = toVtyColor depth role (themeColorOf theme role)
                 a0 = applyFg fg bAttr
@@ -231,17 +251,27 @@ buildThemeAttrMap theme depth
                     a1 = if role == RoleChromeTextStrong || role == RoleSynFunction then withStyle a0 bold else a0
                  in (focusRoleAttr role, a1)
               else (focusRoleAttr role, focusBaseAttr)
+          leafEntry role =
+            if hasBg
+              then
+                let fg = toVtyColor depth role (themeColorOf theme role)
+                    a0 = applyFg fg leafBaseAttr
+                    a1 = if role == RoleChromeTextStrong || role == RoleSynFunction then withStyle a0 bold else a0
+                 in (leafFocusRoleAttr role, a1)
+              else (leafFocusRoleAttr role, leafBaseAttr)
           borderCol = toVtyColor depth RoleDiagFrame (themeColorOf theme RoleDiagFrame)
           borderA = applyFg borderCol baseAttr
        in attrMap
             baseAttr
             ( (focusedAttrName, focusBaseAttr)
                 : (focusBgAttrName, focusBaseAttr)
+                : (leafFocusBgAttrName, leafBaseAttr)
                 : (inspBgAttrName, inspBaseAttr)
                 : (borderAttr, borderA)
                 : map (roleEntry roleAttr baseAttr) allSemanticRoles
                 ++ map (roleEntry inspRoleAttr inspBaseAttr) allSemanticRoles
                 ++ map focusEntry allSemanticRoles
+                ++ map leafEntry allSemanticRoles
             )
  where
   applyFg Nothing a = a
@@ -274,20 +304,26 @@ drawApp st =
   let frame = renderUnifiedStyledFrame (tsReport st) (tsView st)
       cols = max 1 (vsCols (tsView st))
       leftPct = 48
+      treeActive = vsActivePane (tsView st) == PaneTree
       inspCols =
         if svfSideBySide frame
           then max 10 (cols - ((cols * leftPct) `div` 100) - 1)
           else cols
       headerW = vBox (map drawStyledLine (svfHeader frame))
-      treeRows = map drawTreeRow (svfTree frame)
+      treeRows = map (drawTreeRow treeActive) (svfTree frame)
       treeW =
         if null treeRows
           then withAttr (roleAttr RoleChromeMuted) (txt "No modules discovered yet.")
           else viewport RnTree Vertical (vBox treeRows)
-      inspLines = concatMap (wrapStyledLine inspCols) (svfInspector frame)
+      inspRows =
+        concatMap
+          ( \(ln, isHi, isLeaf) ->
+              map (\wl -> (wl, isHi, isLeaf)) (wrapStyledLine inspCols ln)
+          )
+          (svfInspectorRows frame)
       inspW =
         withAttr inspBgAttrName $
-          viewport RnInspector Vertical (vBox (map drawInspectorStyledLine inspLines))
+          viewport RnInspector Vertical (vBox (map drawInspectorRow inspRows))
       bodyW
         | svfSideBySide frame =
             hBox [hLimitPercent leftPct treeW, vBorder, inspW]
@@ -305,17 +341,30 @@ drawStyledLineWith attrFn chunks = hBox [withAttr (attrFn r) (txt t) | (r, t) <-
 drawStyledLine :: StyledLine -> Widget TermName
 drawStyledLine = drawStyledLineWith roleAttr
 
-drawInspectorStyledLine :: StyledLine -> Widget TermName
-drawInspectorStyledLine chunks =
-  withAttr inspBgAttrName (padRight Max (drawStyledLineWith inspRoleAttr chunks))
+drawInspectorRow :: (StyledLine, Bool, Bool) -> Widget TermName
+drawInspectorRow (chunks, isHi, isLeaf)
+  | isHi && isLeaf =
+      visible
+        $ withAttr leafFocusBgAttrName
+        $ padRight Max
+        $ hBox [withAttr (leafFocusRoleAttr RoleDiagAdvice) (txt "▪ "), drawStyledLineWith leafFocusRoleAttr chunks]
+  | isHi =
+      visible
+        $ withAttr focusBgAttrName
+        $ padRight Max
+        $ hBox [withAttr (focusRoleAttr RoleChromeMark) (txt "▎ "), drawStyledLineWith focusRoleAttr chunks]
+  | otherwise =
+      withAttr inspBgAttrName (padRight Max (hBox [txt "  ", drawStyledLineWith inspRoleAttr chunks]))
 
-drawTreeRow :: (FocusNode, StyledLine, Bool) -> Widget TermName
-drawTreeRow (_node, chunks, isFocused)
-  | isFocused =
+drawTreeRow :: Bool -> (FocusNode, StyledLine, Bool) -> Widget TermName
+drawTreeRow treeActive (_node, chunks, isFocused)
+  | isFocused && treeActive =
       visible
         $ withAttr focusBgAttrName
         $ padRight Max
         $ hBox [withAttr (focusRoleAttr RoleChromeMark) (txt "▎"), drawStyledLineWith focusRoleAttr chunks]
+  | isFocused =
+      padRight Max (hBox [withAttr (roleAttr RoleChromeMuted) (txt "│"), drawStyledLine chunks])
   | otherwise =
       padRight Max (hBox [txt " ", drawStyledLine chunks])
 
@@ -390,6 +439,8 @@ translateKey searching key mods
       KEnter -> Just VaOpen
       KLeft -> Just VaBack
       KEsc -> Just VaBack
+      KChar '\t' -> Just VaSwitchPane
+      KChar ' ' -> Just VaToggleExpand
       KChar 'q' -> Just VaQuit
       KChar 'e' -> Just VaOpenEditor
       KChar 'n' -> Just VaNextError

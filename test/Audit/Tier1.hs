@@ -63,13 +63,15 @@ import Buildr.View.Render
   , wrapStyledLine
   )
 import Buildr.View.State
-  ( DrillLevel (..)
+  ( ActivePane (..)
+  , DrillLevel (..)
   , FocusNode (..)
   , ViewAction (..)
   , ViewState (..)
   , applyViewAction
   , focusDrillLevel
   , initialViewState
+  , isLeafFocus
   , syncRowOrder
   , visibleTreeRows
   )
@@ -212,6 +214,12 @@ runTier1Tests = do
       stBack1 = applyViewAction rep VaBack stOpenSrc
       stCrit = applyViewAction rep VaCriticalPath st0
       stGraph = applyViewAction rep VaGraph st0
+      stTab = applyViewAction rep VaSwitchPane st0
+      stGraphDown = applyViewAction rep VaDown stGraph
+      stDiagTab = applyViewAction rep VaOpen (applyViewAction rep VaNextError st0)
+      stLeaf = applyViewAction rep VaOpen stDiagTab
+      stLeafAgain = applyViewAction rep VaOpen stLeaf
+      leafFrame = renderUnifiedStyledFrame rep stLeaf
       graphFrame = renderUnifiedFrame rep stGraph
       mRun = case Map.lookup u1 (bmUnits sampleModel) of
         Just u ->
@@ -266,6 +274,10 @@ runTier1Tests = do
         , ("drill-down next error -> diagnostic -> source -> back", vsFocus stNextErr == FnModule u1 "Alpha.Core" && focusDrillLevel (vsFocus stOpenDiag) == LevelDetail && focusDrillLevel (vsFocus stOpenSrc) == LevelSource && vsFocus stBack1 == vsFocus stOpenDiag)
         , ("critical path hotkey focuses critical path", vsFocus stCrit == FnCriticalPath)
         , ("graph hotkey focuses package graph view", vsFocus stGraph == FnGraph && any ("Package graph" `T.isInfixOf`) (vfInspector graphFrame))
+        , ("Tab switches focus to inspector pane", vsActivePane stTab == PaneInspector)
+        , ("Down inside FnGraph stays in inspector pane", vsFocus stGraphDown == FnGraph && vsActivePane stGraphDown == PaneInspector)
+        , ("repeated Enter reaches leaf with leaf highlight row", isLeafFocus rep stLeaf && vsFocus stLeafAgain == vsFocus stLeaf && any (\(_, hi, lf) -> hi && lf) (svfInspectorRows leafFrame))
+        , ("Space toggles unit expand/collapse", let uSt = st0{vsFocus = FnUnit u1} in Set.member u1 (vsExpandedUnits uSt) && not (Set.member u1 (vsExpandedUnits (applyViewAction rep VaToggleExpand uSt))))
         , ("unit rows render Cargo-style progress bar", "[" `T.isInfixOf` treeDoneText && "]" `T.isInfixOf` treeDoneText && "1/3" `T.isInfixOf` treeDoneText && "1/1" `T.isInfixOf` treeDoneText)
         , ("module rows render mini bars for compiling/compiled", "==>" `T.isInfixOf` treeText && "█" `T.isInfixOf` treeDoneText && "······" `T.isInfixOf` treeDoneText)
         , ("search swallows q instead of quitting", not (vsShouldQuit stSearch) && vsSearchQuery stSearch == "q" && T.null (vsSearchQuery stSearchCancel))

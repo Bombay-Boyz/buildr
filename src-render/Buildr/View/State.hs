@@ -10,13 +10,16 @@
 -- across live updates, and implements total keyboard state transitions across
 -- the Build -> Unit -> Module -> Phase/Diagnostic -> Source drill-down hierarchy.
 module Buildr.View.State
-  ( FocusNode (..)
+  ( ActivePane (..)
+  , FocusNode (..)
   , DrillLevel (..)
   , TreeRow (..)
   , ViewAction (..)
   , ViewState (..)
   , initialViewState
   , focusDrillLevel
+  , inspectorItems
+  , isLeafFocus
   , syncRowOrder
   , visibleTreeRows
   , applyViewAction
@@ -33,7 +36,7 @@ import Buildr.Analytics
   , UnitReport (..)
   , isModuleStateFailed
   )
-import Buildr.Event (DiagnosticPayload (diagSpan), ModuleName (..), PackageName (..), SourceSpan (..), UnitId (..))
+import Buildr.Event (DiagnosticPayload (diagSeverity, diagSpan), DiagnosticSeverity (SeverityWarning), ModuleName (..), PackageName (..), SourceSpan (..), UnitId (..))
 import Buildr.Model (UnitStatus (UnitPlanned))
 import Data.List (find)
 import Data.Map.Strict (Map)
@@ -43,6 +46,12 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
+
+-- | Which pane currently owns Up/Down/Enter navigation.
+data ActivePane
+  = PaneTree
+  | PaneInspector
+  deriving stock (Eq, Ord, Show)
 
 -- | Stable node identity used for focus and drill-down across updates.
 data FocusNode
@@ -105,6 +114,8 @@ data ViewAction
   | VaSearchCancel
   | VaToggleWarnings
   | VaToggleFailedOnly
+  | VaToggleExpand
+  | VaSwitchPane
   | VaOpenEditor
   | VaResize !Int !Int
   | VaQuit
@@ -113,6 +124,8 @@ data ViewAction
 -- | Pure state for the unified interactive view.
 data ViewState = ViewState
   { vsFocus :: !FocusNode
+  , vsActivePane :: !ActivePane
+  , vsInspectorIdx :: !Int
   , vsBreadcrumb :: ![FocusNode]
   , vsExpandedUnits :: !(Set UnitId)
   , vsUnitOrder :: ![UnitId]
@@ -136,6 +149,8 @@ initialViewState :: Int -> Int -> ViewState
 initialViewState cols rows =
   ViewState
     { vsFocus = FnBuild
+    , vsActivePane = PaneTree
+    , vsInspectorIdx = 0
     , vsBreadcrumb = []
     , vsExpandedUnits = Set.empty
     , vsUnitOrder = []
@@ -259,24 +274,85 @@ applyViewAction rep action st
         let nf = not (vsFailedOnly st)
             st' = st{vsFailedOnly = nf, vsStatusNotice = Just (if nf then "filter: failed modules only" else "filter: all modules")}
          in if nf then focusFirstModuleOrRow rep st' else st'
+      VaToggleExpand -> toggleExpandUnit st
+      VaSwitchPane -> switchPane rep st
       VaOpenEditor -> requestEditorLaunch rep st
       VaSearchStart -> st{vsSearchActive = True, vsStatusNotice = Just "search modules/packages (Enter to keep, Esc to clear)"}
       VaSearchChar _ -> st
       VaSearchBackspace -> st
       VaSearchAccept -> st
       VaSearchCancel -> st{vsSearchQuery = "", vsStatusNotice = Nothing}
-      VaGraph -> pushFocus FnGraph st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+      VaGraph -> pushFocus FnGraph st{vsActivePane = PaneInspector, vsInspectorIdx = 0, vsInspectorOpen = True, vsStatusNotice = Nothing}
       VaCriticalPath ->
         case brCriticalPath rep of
           CprEmpty -> st{vsStatusNotice = Just "no critical path measurements yet"}
-          _ -> pushFocus FnCriticalPath st{vsInspectorOpen = True, vsStatusNotice = Nothing}
-      VaDiagnostics -> pushFocus FnDiagnostics st{vsInspectorOpen = True, vsStatusNotice = Nothing}
-      VaHistory -> pushFocus FnHistory st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+          _ -> pushFocus FnCriticalPath st{vsActivePane = PaneInspector, vsInspectorIdx = 0, vsInspectorOpen = True, vsStatusNotice = Nothing}
+      VaDiagnostics -> pushFocus FnDiagnostics st{vsActivePane = PaneInspector, vsInspectorIdx = 0, vsInspectorOpen = True, vsStatusNotice = Nothing}
+      VaHistory -> pushFocus FnHistory st{vsActivePane = PaneInspector, vsInspectorIdx = 0, vsInspectorOpen = True, vsStatusNotice = Nothing}
       VaNextError -> nextErrorFocus rep st
       VaUp -> moveFocus rep (-1) st
       VaDown -> moveFocus rep 1 st
       VaOpen -> openFocus rep st
       VaBack -> backFocus st
+
+-- | Drillable child nodes displayed inside the right inspector pane for the current focus.
+inspectorItems :: BuildReport -> ViewState -> [FocusNode]
+inspectorItems rep st = case vsFocus st of
+  FnBuild ->
+    [FnGraph, FnDiagnostics, FnHistory]
+      <> [FnCriticalPath | case brCriticalPath rep of CprEmpty -> False; _ -> True]
+  FnGraph ->
+    let localUnits = [u | u <- brUnits rep, not (null (urModules u))]
+        shownUnits = if null localUnits then brUnits rep else localUnits
+     in [FnUnit (urId u) | u <- shownUnits]
+  FnCriticalPath -> case brCriticalPath rep of
+    CprChain steps _ _ _ -> [FnModule (cpsUnit s) (cpsModule s) | s <- steps]
+    CprSingle s _ -> [FnModule (cpsUnit s) (cpsModule s)]
+    _ -> []
+  FnDiagnostics ->
+    let ds =
+          if vsShowWarnings st
+            then brDiagnostics rep
+            else filter (\g -> diagSeverity (dgPayload g) /= SeverityWarning) (brDiagnostics rep)
+     in [FnDiagnostic (dgId g) | g <- ds]
+  FnHistory -> []
+  FnUnit uid -> case find (\u -> urId u == uid) (brUnits rep) of
+    Nothing -> []
+    Just u -> [FnModule uid (mrName m) | m <- urModules u]
+  FnModule uid mn -> case findModule rep uid mn of
+    Nothing -> []
+    Just mr ->
+      [FnDiagnostic (dgId d) | d <- mrDiagnostics mr]
+        <> [FnPhase uid mn (prName p) | p <- mrPhases mr]
+  FnPhase{} -> []
+  FnDiagnostic dId -> case find (\g -> dgId g == dId) (brDiagnostics rep) of
+    Just g | Just uid <- dgUnit g ->
+      case firstModuleForDiag rep g of
+        Just mn -> [FnSource uid mn dId]
+        Nothing -> []
+    _ -> []
+  FnSource{} -> []
+
+-- | True when the current focus node cannot be drilled down any further.
+isLeafFocus :: BuildReport -> ViewState -> Bool
+isLeafFocus rep st = null (inspectorItems rep st)
+
+toggleExpandUnit :: ViewState -> ViewState
+toggleExpandUnit st = case vsFocus st of
+  FnUnit uid ->
+    let expSet = vsExpandedUnits st
+        exp' = if Set.member uid expSet then Set.delete uid expSet else Set.insert uid expSet
+     in st{vsExpandedUnits = exp', vsStatusNotice = Nothing}
+  _ -> st
+
+switchPane :: BuildReport -> ViewState -> ViewState
+switchPane rep st = case vsActivePane st of
+  PaneTree ->
+    let items = inspectorItems rep st
+        idx' = if null items then 0 else max 0 (min (length items - 1) (vsInspectorIdx st))
+     in st{vsActivePane = PaneInspector, vsInspectorIdx = idx', vsInspectorOpen = True, vsStatusNotice = Nothing}
+  PaneInspector ->
+    st{vsActivePane = PaneTree, vsStatusNotice = Nothing}
 
 requestEditorLaunch :: BuildReport -> ViewState -> ViewState
 requestEditorLaunch rep st =
@@ -321,7 +397,7 @@ focusFirstModuleOrRow rep st =
 pushFocus :: FocusNode -> ViewState -> ViewState
 pushFocus target st
   | vsFocus st == target = st
-  | otherwise = st{vsFocus = target, vsBreadcrumb = vsFocus st : vsBreadcrumb st}
+  | otherwise = st{vsFocus = target, vsInspectorIdx = 0, vsBreadcrumb = vsFocus st : vsBreadcrumb st}
 
 backFocus :: ViewState -> ViewState
 backFocus st = case vsBreadcrumb st of
@@ -329,44 +405,28 @@ backFocus st = case vsBreadcrumb st of
     st
       { vsFocus = prev
       , vsBreadcrumb = rest
+      , vsInspectorIdx = 0
       , vsInspectorOpen = vsCols st >= 100 || focusDrillLevel prev /= LevelBuild
       , vsStatusNotice = Nothing
       }
   [] ->
-    if vsCols st < 100 && vsInspectorOpen st
-      then st{vsInspectorOpen = False, vsStatusNotice = Nothing}
-      else st{vsStatusNotice = Nothing}
+    if vsActivePane st == PaneInspector
+      then st{vsActivePane = PaneTree, vsStatusNotice = Nothing}
+      else
+        if vsCols st < 100 && vsInspectorOpen st
+          then st{vsInspectorOpen = False, vsStatusNotice = Nothing}
+          else st{vsStatusNotice = Nothing}
 
 moveFocus :: BuildReport -> Int -> ViewState -> ViewState
-moveFocus rep delta st =
-  case vsFocus st of
-    FnUnit _ -> moveInTree
-    FnModule _ _ -> moveInTree
-    FnPhase uid mn curPh ->
-      case findModule rep uid mn of
-        Nothing -> st
-        Just mr ->
-          let items = map prName (mrPhases mr)
-           in case stepList items curPh delta of
-                Just nm -> st{vsFocus = FnPhase uid mn nm}
-                Nothing -> st
-    FnDiagnostic curId ->
-      let ids = map dgId (brDiagnostics rep)
-       in case stepList ids curId delta of
-            Just nid -> st{vsFocus = FnDiagnostic nid}
-            Nothing -> st
-    FnCriticalPath ->
-      case brCriticalPath rep of
-        CprChain (step0 : _) _ _ _ ->
-          if delta > 0
-            then pushFocus (FnModule (cpsUnit step0) (cpsModule step0)) st
-            else st
-        CprSingle step0 _ ->
-          if delta > 0
-            then pushFocus (FnModule (cpsUnit step0) (cpsModule step0)) st
-            else st
-        _ -> st
-    _ -> moveInTree
+moveFocus rep delta st
+  | vsActivePane st == PaneInspector =
+      let items = inspectorItems rep st
+       in if null items
+            then st{vsInspectorIdx = 0}
+            else
+              let j = max 0 (min (length items - 1) (vsInspectorIdx st + delta))
+               in st{vsInspectorIdx = j, vsStatusNotice = Nothing}
+  | otherwise = moveInTree
  where
   moveInTree =
     let rows = visibleTreeRows rep st
@@ -378,41 +438,39 @@ moveFocus rep delta st =
             Just i ->
               let j = max 0 (min (length focuses - 1) (i + delta))
                in case drop j focuses of
-                    (f : _) -> st{vsFocus = f, vsStatusNotice = Nothing}
+                    (f : _) -> st{vsFocus = f, vsInspectorIdx = 0, vsStatusNotice = Nothing}
                     [] -> st
 
 openFocus :: BuildReport -> ViewState -> ViewState
-openFocus rep st = case vsFocus st of
-  FnUnit uid ->
-    let expSet = vsExpandedUnits st
-        exp' = if Set.member uid expSet then Set.delete uid expSet else Set.insert uid expSet
-     in st{vsExpandedUnits = exp', vsInspectorOpen = True, vsStatusNotice = Nothing}
-  FnModule uid mn ->
-    case findModule rep uid mn of
-      Nothing -> st
-      Just mr ->
-        case mrDiagnostics mr of
-          (d : _) -> pushFocus (FnDiagnostic (dgId d)) st{vsInspectorOpen = True}
-          [] -> case mrPhases mr of
-            (p : _) -> pushFocus (FnPhase uid mn (prName p)) st{vsInspectorOpen = True}
-            [] -> st{vsInspectorOpen = True}
-  FnDiagnostic dId ->
-    case find (\g -> dgId g == dId) (brDiagnostics rep) of
-      Just g | Just uid <- dgUnit g ->
-        case firstModuleForDiag rep g of
-          Just mn -> pushFocus (FnSource uid mn dId) st{vsInspectorOpen = True}
-          Nothing -> st{vsInspectorOpen = True}
-      _ -> st{vsInspectorOpen = True}
-  FnCriticalPath ->
-    case brCriticalPath rep of
-      CprChain (s : _) _ _ _ -> pushFocus (FnModule (cpsUnit s) (cpsModule s)) st{vsInspectorOpen = True}
-      CprSingle s _ -> pushFocus (FnModule (cpsUnit s) (cpsModule s)) st{vsInspectorOpen = True}
-      _ -> st
-  FnBuild ->
-    case visibleTreeRows rep st of
-      (r : _) -> pushFocus (rowToFocus r) st{vsInspectorOpen = True}
-      [] -> st
-  _ -> st{vsInspectorOpen = True}
+openFocus rep st
+  | vsActivePane st == PaneInspector =
+      let items = inspectorItems rep st
+       in case drop (max 0 (vsInspectorIdx st)) items of
+            (target : _) ->
+              pushFocus target st{vsActivePane = PaneInspector, vsInspectorIdx = 0, vsInspectorOpen = True, vsStatusNotice = Nothing}
+            [] ->
+              st{vsStatusNotice = Just "leaf level — no further drill-down (Esc/← back)"}
+  | otherwise = case vsFocus st of
+      FnUnit uid ->
+        st
+          { vsExpandedUnits = Set.insert uid (vsExpandedUnits st)
+          , vsActivePane = PaneInspector
+          , vsInspectorIdx = 0
+          , vsInspectorOpen = True
+          , vsStatusNotice = Nothing
+          }
+      FnModule _ _ ->
+        st
+          { vsActivePane = PaneInspector
+          , vsInspectorIdx = 0
+          , vsInspectorOpen = True
+          , vsStatusNotice = Nothing
+          }
+      FnBuild ->
+        case visibleTreeRows rep st of
+          (r : _) -> pushFocus (rowToFocus r) st{vsInspectorOpen = True}
+          [] -> st
+      _ -> st{vsActivePane = PaneInspector, vsInspectorOpen = True}
 
 nextErrorFocus :: BuildReport -> ViewState -> ViewState
 nextErrorFocus rep st =
@@ -428,7 +486,7 @@ nextErrorFocus rep st =
                   (t : _) -> t
                   [] -> t0
                 Nothing -> t0
-           in pushFocus nextTarget st{vsInspectorOpen = True, vsStatusNotice = Nothing}
+           in pushFocus nextTarget st{vsActivePane = PaneInspector, vsInspectorIdx = 0, vsInspectorOpen = True, vsStatusNotice = Nothing}
 
 findModule :: BuildReport -> UnitId -> ModuleName -> Maybe ModuleReport
 findModule rep uid mn = do
@@ -448,11 +506,3 @@ elemIdx target = go 0
   go i (x : xs)
     | x == target = Just i
     | otherwise = go (i + 1) xs
-
-stepList :: (Eq a) => [a] -> a -> Int -> Maybe a
-stepList xs cur delta = do
-  i <- elemIdx cur xs
-  let j = max 0 (min (length xs - 1) (i + delta))
-  case drop j xs of
-    (y : _) -> Just y
-    [] -> Nothing

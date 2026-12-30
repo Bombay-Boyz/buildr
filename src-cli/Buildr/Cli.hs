@@ -19,6 +19,7 @@ module Buildr.Cli
   , WhyOpts (..)
   , ReplayOpts (..)
   , StatsOpts (..)
+  , TestOpts (..)
   , ThemeOpts (..)
   , CliInvocation (..)
 
@@ -84,6 +85,7 @@ import Buildr.Cli.Args
   , Command (..)
   , ReplayOpts (..)
   , StatsOpts (..)
+  , TestOpts (..)
   , ThemeOpts (..)
   , TimelineOpts (..)
   , WatchOpts (..)
@@ -167,6 +169,7 @@ import Buildr.Terminal
 import Buildr.Text (renderBuildReportTextWithTheme)
 import Buildr.Theme
   ( ColorDepth (..)
+  , SemanticRole (..)
   , Theme (..)
   , builtinThemes
   , checkThemeContrast
@@ -174,6 +177,8 @@ import Buildr.Theme
   , parseThemeToml
   , previewTheme
   , rasikaTheme
+  , renderColorByDepth
+  , themeColorOf
   )
 import Buildr.Utf8 (readUtf8File, readUtf8Strict, writeFileAtomic)
 import Buildr.View.Render (renderBuildSparkline)
@@ -285,6 +290,7 @@ runCommand = runCommandWith ioConsole
 runCommandWith :: Console -> Command -> IO ()
 runCommandWith con = \case
   CmdDoctor -> runDoctorWith con
+  CmdTest opts -> runTestWith con opts
   CmdCompletions sh -> case parseShell (T.pack sh) of
     Left err -> do
       conErrLn con err
@@ -392,10 +398,57 @@ roundTo1dp x = fromIntegral (round (x * 10.0) :: Int) / 10.0
 runDoctor :: IO ()
 runDoctor = runDoctorWith ioConsole
 
+paintWith :: TerminalCaps -> Theme -> SemanticRole -> Text -> Text
+paintWith caps theme role txt
+  | themeName theme == "plain" || tcColorDepth caps == DepthMonochrome || T.null txt = txt
+  | otherwise =
+      let code = renderColorByDepth (tcColorDepth caps) (themeColorOf theme role) role
+       in if T.null code then txt else code <> txt <> "\ESC[0m"
+
+-- | Runs @cabal test@ and renders results in the active @buildr@ theme
+-- (honouring @--no-color@, @NO_COLOR@, and @TERM=dumb@).
+runTestWith :: Console -> TestOpts -> IO ()
+runTestWith con (TestOpts cliTheme rawArgs) = do
+  caps <- detectTerminalCaps
+  eTheme <- maybe (pure (Right rasikaTheme)) loadThemeSpec cliTheme
+  theme <- case eTheme of
+    Right t -> pure t
+    Left err -> conErrLn con ("buildr test: " <> err) >> exitWith (ExitFailure 2)
+  let p = paintWith caps theme
+      hasShowDetails = any (("--test-show-details" `T.isPrefixOf`) . T.pack) rawArgs
+      cabalArgs =
+        ["test"]
+          <> ["--test-show-details=direct" | not hasShowDetails]
+          <> rawArgs
+  conOutLn con (p RoleChromeTextStrong "buildr  " <> p RoleStateCompiling "◐ TEST  " <> p RoleChromeMuted (T.intercalate " " (map T.pack cabalArgs)))
+  eRes <- tryIO (readProcessWithExitCode "cabal" cabalArgs "")
+  case eRes of
+    Left err -> do
+      conErrLn con (p RoleDiagError ("buildr test: failed to invoke cabal: " <> T.pack (show err)))
+      exitFailure
+    Right (exitCode, outStr, errStr) -> do
+      let allLines = T.lines (T.pack outStr) <> filter (not . T.null . T.strip) (T.lines (T.pack errStr))
+          styleLine ln
+            | "Test suite " `T.isPrefixOf` ln && ": PASS" `T.isInfixOf` ln = p RoleStateDone ("  ● " <> ln)
+            | "Test suite " `T.isPrefixOf` ln && ": FAIL" `T.isInfixOf` ln = p RoleStateFailed ("  ✖ " <> ln)
+            | "Test suite " `T.isPrefixOf` ln && ": RUNNING" `T.isInfixOf` ln = p RoleStateCompiling ("  ◐ " <> ln)
+            | "PASS" `T.isInfixOf` ln || "OK" `T.isInfixOf` ln = p RoleStateDone ("  " <> ln)
+            | "FAIL" `T.isInfixOf` ln || "error:" `T.isInfixOf` ln || "Error:" `T.isInfixOf` ln = p RoleStateFailed ("  " <> ln)
+            | "Running " `T.isPrefixOf` ln = p RoleChromeAccent ("  " <> ln)
+            | "Build profile:" `T.isPrefixOf` ln || "Resolving" `T.isPrefixOf` ln = p RoleChromeMuted ("  " <> ln)
+            | otherwise = p RoleChromeText ("  " <> ln)
+      mapM_ (conOutLn con . styleLine) allLines
+      case exitCode of
+        ExitSuccess -> conOutLn con (p RoleStateDone "● TEST SUCCESS")
+        ExitFailure c -> conOutLn con (p RoleStateFailed ("✖ TEST FAILED (exit " <> T.pack (show c) <> ")"))
+      exitWith exitCode
+
 -- | Environment diagnostic using the provided 'Console' sink.
 runDoctorWith :: Console -> IO ()
 runDoctorWith con = do
-  conOutLn con "buildr doctor: running environment health check..."
+  caps <- detectTerminalCaps
+  let p = paintWith caps rasikaTheme
+  conOutLn con (p RoleChromeTextStrong "buildr  " <> p RoleChromeAccent "doctor" <> p RoleChromeMuted " · environment health check")
   resCabal <- trySync (readProcessWithExitCode "cabal" ["--numeric-version"] "")
   resGhc <- trySync (readProcessWithExitCode "ghc" ["--numeric-version"] "")
   let cabalVer = case resCabal of
@@ -426,11 +479,11 @@ runDoctorWith con = do
           SupportUnknown reason -> (DocWarning, "GHC", reason <> "; passthrough fallback active")
         _ -> (DocBlocker, "GHC", "not found on PATH (required: >= 9.10)")
 
-  let checkExec p = do
-        ex <- doesFileExist p
+  let checkExec path = do
+        ex <- doesFileExist path
         if not ex
           then pure False
-          else either (const False) executable <$> tryIO (getPermissions p)
+          else either (const False) executable <$> tryIO (getPermissions path)
   -- Check cabal-buildr discovery on PATH or companion directory
   cabalBuildrCandidate <- resolveCompanionBinary "cabal-buildr"
   cabalBuildrExists <- checkExec cabalBuildrCandidate
@@ -449,12 +502,12 @@ runDoctorWith con = do
 
   let checks = [cabalCheck, ghcCheck, pluginCheck, wrapperCheck]
       statusTag = \case
-        DocPass -> "PASS"
-        DocWarning -> "WARN"
-        DocBlocker -> "BLOCKER"
+        DocPass -> p RoleStateDone "[PASS]"
+        DocWarning -> p RoleDiagWarning "[WARN]"
+        DocBlocker -> p RoleStateFailed "[BLOCKER]"
   mapM_
     ( \(st, name, detail) ->
-        conOutLn con ("  [" <> statusTag st <> "] " <> name <> ": " <> detail)
+        conOutLn con ("  " <> statusTag st <> " " <> p RoleChromeTextStrong name <> p RoleChromeMuted ": " <> p RoleChromeText detail)
     )
     checks
 
@@ -464,18 +517,17 @@ runDoctorWith con = do
       ipcDesc = case ipcTransport of
         TransportWindowsNamedPipe -> "Windows Named Pipe per session (\\\\.\\pipe\\buildr-<session>; untested on Windows)"
         TransportUnixSocket -> "Unix domain socket per session, in a private (0700) per-user directory"
-  conOutLn con ("  IPC transport: " <> ipcDesc)
+  conOutLn con (p RoleChromeMuted "  IPC transport: " <> p RoleChromeText ipcDesc)
 
   -- Check Terminal Dimensions and VT Sequence Capabilities
   dims <- getTerminalDimensions
-  caps <- detectTerminalCaps
-  conOutLn con ("  Terminal size: " <> T.pack (show (tdCols dims)) <> " cols x " <> T.pack (show (tdRows dims)) <> " rows")
+  conOutLn con (p RoleChromeMuted "  Terminal size: " <> p RoleChromeText (T.pack (show (tdCols dims)) <> " cols x " <> T.pack (show (tdRows dims)) <> " rows"))
   let colorDesc = case tcColorDepth caps of
         DepthTrueColor24 -> "24-bit TrueColor"
         DepthPalette256 -> "ANSI 256 color (automatic downgrade)"
         DepthAnsi16 -> "ANSI 16 color (high-intensity)"
         DepthMonochrome -> "monochrome (NO_COLOR set)"
-  conOutLn con ("  Color support: " <> colorDesc)
+  conOutLn con (p RoleChromeMuted "  Color support: " <> p RoleChromeAccent colorDesc)
   let vtFeatures =
         filter
           (not . null)
@@ -484,11 +536,11 @@ runDoctorWith con = do
           , if tcUndercurl caps then "SGR 4:3 Undercurl" else ""
           ]
       vtDesc = if null vtFeatures then "standard ANSI escapes" else intercalate ", " vtFeatures
-  conOutLn con ("  VT features:   " <> T.pack vtDesc)
+  conOutLn con (p RoleChromeMuted "  VT features:   " <> p RoleChromeText (T.pack vtDesc))
 
   -- hinsight exact version gate verification
   gate <- checkHinsightGate (T.pack ghcVer)
-  conOutLn con ("  hinsight:      " <> formatGateNote gate)
+  conOutLn con (p RoleChromeMuted "  hinsight:      " <> p RoleChromeText (formatGateNote gate))
 
   let blockers = length [() | (DocBlocker, _, _) <- checks]
       warnings = length [() | (DocWarning, _, _) <- checks]
@@ -639,12 +691,12 @@ runWhy = runWhyWith ioConsole
 -- | Why mode using the provided 'Console' sink.
 runWhyWith :: Console -> String -> Maybe String -> IO ()
 runWhyWith con modName maybeUnit = do
-  conOutLn con "================================================================================"
-  conOutLn con ("=== buildr why: Inspecting Rebuild Reasons for " <> T.pack modName <> " ===")
-  conOutLn con "================================================================================"
+  caps <- detectTerminalCaps
+  let p = paintWith caps rasikaTheme
+  conOutLn con (p RoleChromeTextStrong "buildr  " <> p RoleChromeAccent "why" <> p RoleChromeMuted (" · rebuild reasons for " <> T.pack modName))
   case maybeUnit of
     Just u | "-" `T.isPrefixOf` T.pack u -> do
-      conErrLn con ("buildr why: invalid unit target '" <> T.pack u <> "' (must not start with '-')")
+      conErrLn con (p RoleDiagError ("buildr why: invalid unit target '" <> T.pack u <> "' (must not start with '-')"))
       exitWith (ExitFailure 2)
     _ -> pure ()
   curEnv <- getEnvironment
@@ -655,13 +707,12 @@ runWhyWith con modName maybeUnit = do
   eRes <- tryIO (readCreateProcessWithExitCode cabalProc "")
   case eRes of
     Left err -> do
-      conErrLn con ("buildr why: failed to invoke cabal: " <> T.pack (show err))
+      conErrLn con (p RoleDiagError ("buildr why: failed to invoke cabal: " <> T.pack (show err)))
       exitFailure
     Right (exitCode, stdoutStr, stderrStr) -> do
       let fullOutput = T.pack (stdoutStr <> "\n" <> stderrStr)
           diffs = parseHiDiffs fullOutput
-      conOut con (formatRebuildDiff (T.pack modName) diffs)
-      conOutLn con "================================================================================"
+      conOut con (p RoleChromeText (formatRebuildDiff (T.pack modName) diffs))
       exitWith exitCode
 
 -- | Stats mode displaying estimate accuracy and timing statistics.
@@ -671,20 +722,20 @@ runStats = runStatsWith ioConsole
 -- | Stats mode using the provided 'Console' sink.
 runStatsWith :: Console -> Maybe FilePath -> IO ()
 runStatsWith con maybeDir = do
+  caps <- detectTerminalCaps
+  let p = paintWith caps rasikaTheme
   histPath <- case maybeDir of
     Just d -> pure (d </> "history.json")
     Nothing -> defaultHistoryPath
   cache <- loadHistoryCache histPath
   let entries = Map.toList (hcEntries cache)
-  conOutLn con "================================================================================"
-  conOutLn con "=== buildr: Compilation Timing & Estimate Accuracy Statistics ==="
-  conOutLn con "================================================================================"
-  conOutLn con ("History file: " <> T.pack histPath)
-  conOutLn con ("Total recorded modules: " <> T.pack (show (length entries)))
-  conOutLn con "\n--- Top Slowest Modules (by median compile time) ---"
+  conOutLn con (p RoleChromeTextStrong "buildr  " <> p RoleChromeAccent "stats" <> p RoleChromeMuted " · timing & estimate accuracy")
+  conOutLn con (p RoleChromeMuted "  History file: " <> p RoleDiagFilename (T.pack histPath))
+  conOutLn con (p RoleChromeMuted "  Recorded modules: " <> p RoleChromeText (T.pack (show (length entries))))
+  conOutLn con (p RoleChromeAccent "\n  Slowest modules (median compile time)")
   let slowest = take 5 (getSlowestModules cache)
   if null slowest
-    then conOutLn con "  No module timings recorded yet."
+    then conOutLn con (p RoleChromeMuted "    No module timings recorded yet.")
     else
       mapM_
         ( \(k, dur) -> do
@@ -693,21 +744,24 @@ runStatsWith con maybeDir = do
                     | not (null (mthDurationsMs entry)) ->
                         let samples = reverse (mthDurationsMs entry)
                          in "  "
-                              <> renderBuildSparkline samples
-                              <> " ("
-                              <> T.pack (show (length samples))
-                              <> (if length samples == 1 then " run)" else " runs)")
+                              <> p RoleChromeAccent (renderBuildSparkline samples)
+                              <> p
+                                RoleChromeMuted
+                                ( " ("
+                                    <> T.pack (show (length samples))
+                                    <> (if length samples == 1 then " run)" else " runs)")
+                                )
                   _ -> ""
-            conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show dur) <> " ms" <> trend)
+            conOutLn con ("    " <> p RoleSynType (hkModule k) <> p RoleChromeMuted ": " <> p RoleDiagFilename (T.pack (show dur) <> " ms") <> trend)
         )
         slowest
-  conOutLn con "\n--- Top Heaviest Modules (by peak allocation) ---"
+  conOutLn con (p RoleChromeAccent "\n  Heaviest modules (peak allocation)")
   let heaviest = take 5 (getHeaviestModules cache)
   if null heaviest
-    then conOutLn con "  No module allocations recorded yet."
-    else mapM_ (\(k, bytes) -> conOutLn con ("  " <> hkModule k <> ": " <> T.pack (show (bytes `div` 1048576)) <> " MB")) heaviest
+    then conOutLn con (p RoleChromeMuted "    No module allocations recorded yet.")
+    else mapM_ (\(k, bytes) -> conOutLn con ("    " <> p RoleSynType (hkModule k) <> p RoleChromeMuted ": " <> p RoleDiagFilename (T.pack (show (bytes `div` 1048576)) <> " MB"))) heaviest
 
-  conOutLn con "\n--- Estimate Quality & Accuracy Metrics ---"
+  conOutLn con (p RoleChromeAccent "\n  Estimate quality & accuracy")
   let mMae = computeMedianAbsoluteError cache
       mMape = computeMedianAbsolutePercentageError cache
       overruns = countHistoricalOverruns cache
@@ -715,16 +769,15 @@ runStatsWith con maybeDir = do
     (Just mae, Just mape) -> do
       let maeVal = roundTo1dp mae
           mapeVal = roundTo1dp mape
-      conOutLn con ("  Median Absolute Error (MAE):       " <> T.pack (show maeVal) <> " ms")
-      conOutLn con ("  Median Absolute Pct Error (MAPE):   " <> T.pack (show mapeVal) <> "%")
+      conOutLn con (p RoleChromeMuted "    Median Absolute Error (MAE):      " <> p RoleChromeText (T.pack (show maeVal) <> " ms"))
+      conOutLn con (p RoleChromeMuted "    Median Absolute Pct Error (MAPE): " <> p RoleChromeText (T.pack (show mapeVal) <> "%"))
       let b6Status =
             if mapeVal < 20.0
-              then "PASS (< 20.0% error target)"
-              else "FAIL (>= 20.0% error target)"
-      conOutLn con ("  Benchmark Criterion B6 Status:      " <> b6Status)
-    _ -> conOutLn con "  Estimate Accuracy (MAE / MAPE):    Insufficient historical samples (requires >= 2 runs per module)"
-  conOutLn con ("  Historical Overruns (> 1.5x usual): " <> T.pack (show overruns) <> " occurrences recorded")
-  conOutLn con "================================================================================"
+              then p RoleStateDone "PASS (< 20.0% error target)"
+              else p RoleStateFailed "FAIL (>= 20.0% error target)"
+      conOutLn con (p RoleChromeMuted "    Benchmark Criterion B6 Status:    " <> b6Status)
+    _ -> conOutLn con (p RoleChromeMuted "    Estimate Accuracy (MAE / MAPE):   Insufficient historical samples (requires >= 2 runs per module)")
+  conOutLn con (p RoleChromeMuted "    Historical Overruns (> 1.5x):     " <> p (if overruns > 0 then RoleStateOverrun else RoleChromeText) (T.pack (show overruns) <> " occurrences recorded"))
 
 -- | Theme management subcommand router.
 runTheme :: [String] -> IO ()

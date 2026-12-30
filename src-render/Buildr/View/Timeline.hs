@@ -29,7 +29,7 @@ import Buildr.Model
   )
 import Buildr.Theme
   ( ColorDepth (DepthMonochrome)
-  , SemanticRole (RoleChromeAccent, RoleStateCompiling, RoleStateDone)
+  , SemanticRole (RoleChromeAccent, RoleChromeMuted, RoleStateCompiling, RoleStateDone)
   , Theme (themeName, themePalette)
   , renderColorByDepth
   , semanticRoleToAnsi16
@@ -222,14 +222,19 @@ renderTimeline caps theme totalCols events =
                               else idleCh
                       | c <- [0 .. chartW - 1]
                       ]
-                    label = T.justifyRight 7 ' ' ("slot " <> T.pack (show (idx :: Int))) <> "  "
+                    label = paintRoleWithCaps caps theme RoleChromeMuted (T.justifyRight 7 ' ' ("slot " <> T.pack (show (idx :: Int))) <> "  ")
                     body = paintRoleWithCaps caps theme (if any tsCritical laneSpans then RoleStateDone else RoleStateCompiling) (T.pack cells)
                  in label <> body
               axisStart = "0s"
               axisEnd = formatDurationMs (maxEndNs `div` 1_000_000)
               gap = max 1 (chartW - T.length axisStart - T.length axisEnd)
-              axis = T.replicate 9 " " <> axisStart <> T.replicate gap " " <> axisEnd
+              axis = paintRoleWithCaps caps theme RoleChromeMuted (T.replicate 9 " " <> axisStart <> T.replicate gap " " <> axisEnd)
               critLbl = if isChain then " critical path   " else " longest span   "
-              legend = T.replicate 9 " " <> T.singleton critCh <> critLbl <> T.singleton normCh <> " compiling"
+              legend =
+                T.replicate 9 " "
+                  <> paintRoleWithCaps caps theme RoleStateDone (T.singleton critCh)
+                  <> paintRoleWithCaps caps theme RoleChromeMuted critLbl
+                  <> paintRoleWithCaps caps theme RoleStateCompiling (T.singleton normCh)
+                  <> paintRoleWithCaps caps theme RoleChromeMuted " compiling"
               linesOut = [header] <> zipWith renderLane [1 ..] lanes <> [axis, legend]
            in asciiFor gs (T.unlines linesOut)
