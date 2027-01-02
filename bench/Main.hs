@@ -44,15 +44,17 @@ import Buildr.Ipc
 import Buildr.Model (BuildModel, applyEvent, initialModel)
 import Buildr.Render.Diagnostic (formatDiagnostic)
 import Buildr.Text (renderBuildReportText)
-import Buildr.View.Render (ViewFrame (..), renderUnifiedFrame)
-import Buildr.View.State (initialViewState)
+import Buildr.View.Render (StyledViewFrame (..), ViewFrame (..), plainStyledLine, renderUnifiedFrame, renderUnifiedStyledFrame)
+import Buildr.View.State (initialViewState, syncRowOrder)
+import Control.DeepSeq (NFData (..))
+import Fixture (buildEvents, modelOf)
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, evaluate, throwIO)
 import Data.Int (Int64)
 import Data.Text qualified as T
 import System.Directory (removeDirectoryRecursive)
 import System.Timeout (timeout)
-import Test.Tasty.Bench (bench, bgroup, defaultMain, whnf, whnfIO)
+import Test.Tasty.Bench (bench, bgroup, defaultMain, env, whnf, whnfIO)
 
 main :: IO ()
 main = do
@@ -69,11 +71,34 @@ main = do
       , bench "B2-ipc-event-roundtrip-100" $
           whnfIO (runB2RoundTrips (sessionEndpoint sessDir) var 100)
       , bgroup
+          "S1-scaling"
+          [ bgroup (show (10 * n) <> "-modules")
+              [ bench "ingest-events" $ whnf modelOf (buildEvents 10 n)
+              , env (pure (TickInput (modelOf (buildEvents 10 n)))) $ \ ~(TickInput m) ->
+                  bench "one-ui-tick" $ whnf tick m
+              ]
+          | n <- [10, 100, 500]
+          ]
+      , bgroup
           "B8-render-1000-modules"
           [ bench "text-report" $ whnf (T.length . renderBuildReportText defaultCaps . buildReport defaultAnalyticsOptions) model1000
           , bench "unified-frame" $ whnf (\m -> length (vfTree (renderUnifiedFrame (buildReport defaultAnalyticsOptions m) (initialViewState 120 40)))) model1000
           ]
       ]
+
+newtype TickInput = TickInput BuildModel
+
+instance NFData TickInput where
+  rnf (TickInput m) = m `seq` ()
+
+-- | What the live UI does every 80 ms: rebuild the report, lay out the frame
+-- and force every visible character.
+tick :: BuildModel -> Int
+tick m =
+  let r = buildReport defaultAnalyticsOptions m
+      f = renderUnifiedStyledFrame r (syncRowOrder r (initialViewState 120 40))
+      ls = svfHeader f <> [l | (_, l, _) <- svfTree f] <> [l | (l, _, _) <- svfInspectorRows f]
+   in sum [T.length (plainStyledLine l) | l <- ls]
 
 sampleDiag :: DiagnosticPayload
 sampleDiag =

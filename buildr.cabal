@@ -320,10 +320,12 @@ benchmark buildr-bench
     import:           warnings
     type:             exitcode-stdio-1.0
     main-is:          Main.hs
+    other-modules:    Fixture
     hs-source-dirs:   bench
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
     build-depends:
         base,
+        deepseq,
         buildr-core,
         buildr-ipc,
         buildr-protocol,
@@ -359,6 +361,7 @@ test-suite buildr-test
     ghc-options:      -threaded -rtsopts "-with-rtsopts=-T"
     build-depends:
         base,
+        deepseq,
         buildr,
         buildr-cli,
         buildr-core,
@@ -378,3 +381,17 @@ test-suite buildr-test
         text
     if !os(windows)
         build-depends: unix
+
+benchmark buildr-ux
+    import:           warnings
+    type:             exitcode-stdio-1.0
+    main-is:          Ux.hs
+    other-modules:    Fixture
+    hs-source-dirs:   bench
+    build-depends:
+        base,
+        buildr-core,
+        buildr-protocol,
+        buildr-render,
+        containers,
+        text
